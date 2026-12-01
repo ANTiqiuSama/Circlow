@@ -378,6 +378,20 @@ class QuotaTests(unittest.TestCase):
             self.assertEqual(scheduler.due["gemini"], plain.due["gemini"])
             self.assertEqual(scheduler.failures["gemini"], 0)
 
+    def test_the_snapshot_cache_is_written_only_when_a_reading_changed(self):
+        snapshot = quota_sources.QuotaSnapshot("codex", "Codex", 300, 10, 90, 5000, 100.0, False, None)
+        with tempfile.TemporaryDirectory() as folder, patch.object(quota_sources, "CACHE_PATH", Path(folder, "state.json")), \
+                patch.dict(quota_sources._SAVED_CACHE, clear=True):
+            quota_sources.save_cached_snapshots({"codex": snapshot})
+            first = quota_sources.CACHE_PATH.stat().st_mtime_ns
+            os.utime(quota_sources.CACHE_PATH, ns=(1, 1))
+            quota_sources.save_cached_snapshots({"codex": snapshot})
+            self.assertEqual(quota_sources.CACHE_PATH.stat().st_mtime_ns, 1)          # unchanged: not written
+            quota_sources.save_cached_snapshots({"codex": quota_sources.replace(snapshot, updated_at=200.0)})
+            self.assertNotEqual(quota_sources.CACHE_PATH.stat().st_mtime_ns, 1)
+            self.assertEqual(quota_sources.load_cached_snapshots()["codex"].updated_at, 200.0)
+            del first
+
     def test_cached_gemini_account_survives_a_restart(self):
         snapshot = quota_sources.QuotaSnapshot("gemini", "Gemini", 10080, 53, 47, 5000, 100.0, False, None, account="mine")
         with tempfile.TemporaryDirectory() as folder, patch.object(quota_sources, "CACHE_PATH", Path(folder, "state.json")):

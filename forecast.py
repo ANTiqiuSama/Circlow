@@ -7,7 +7,9 @@ never looks like negative usage. Nothing beyond these numbers is stored.
 from __future__ import annotations
 
 import json
+import math
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
@@ -344,6 +346,13 @@ def _back_to_reset_level(clean: list[Sample], item: Sample) -> bool:
     return False
 
 
+# history.json is written whole (a few hundred KB); with every source read
+# every few seconds while a panel is open, saving each new sample wrote
+# ~100 KB/s (8.6 GB a day; macOS reported the app for it). New samples are
+# kept in memory and written at most this often, and on quitting.
+HISTORY_SAVE_SECONDS = 60
+
+
 class QuotaHistory:
     """Small persisted series keyed by "provider" and "provider:secondary"."""
 
@@ -351,6 +360,8 @@ class QuotaHistory:
         self.path = path
         self.lock = Lock()
         self.series: dict[str, list[Sample]] = {}
+        self.dirty = False
+        self.saved_at = -math.inf
         self._load()
 
     def _load(self) -> None:
@@ -383,16 +394,25 @@ class QuotaHistory:
             clean.append(item)
         return clean
 
-    def save(self) -> None:
+    def save(self, force: bool = False, now: float | None = None) -> bool:
+        """Write what changed, unless the last write was under
+        HISTORY_SAVE_SECONDS ago (`force`: regardless). True when written."""
+        now = time.monotonic() if now is None else now
         with self.lock:
+            if not self.dirty or (not force and now - self.saved_at < HISTORY_SAVE_SECONDS):
+                return False
             payload = {"series": {k: [[s.at, s.used, s.resets_at] for s in v] for k, v in self.series.items()}}
+            self.dirty, self.saved_at = False, now
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.path.with_suffix(".tmp")
             temporary.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
             temporary.replace(self.path)
         except OSError:
-            pass
+            with self.lock:
+                self.dirty = True
+            return False
+        return True
 
     def add(self, name: str, at: float | None, used: float | None, resets_at: int | None) -> bool:
         if at is None or used is None:
@@ -421,6 +441,7 @@ class QuotaHistory:
                 series.sort(key=lambda s: s.at)
             cutoff = at - KEEP_SECONDS
             self.series[name] = [s for s in series if s.at >= cutoff][-KEEP_SAMPLES:]
+            self.dirty = True
         return True
 
     def clear(self, provider: str) -> None:
@@ -429,6 +450,7 @@ class QuotaHistory:
             for name in list(self.series):
                 if name == provider or name.startswith(provider + ":"):
                     self.series.pop(name)
+                    self.dirty = True
 
     def record(self, snapshot: Any) -> bool:
         """Store a fresh snapshot (stale or failed reads are ignored)."""

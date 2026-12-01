@@ -917,6 +917,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                 self.follow_accounts(now)
                 if now - getattr(self, "weeks_noted_at", 0.0) >= 60:
                     self.weeks_noted_at = now
+                    if self.history is not None:
+                        self.history.save()         # the samples of the last minute, if any
                     self.note_weeks()
                 if now - getattr(self, "registered_at", 0.0) >= 30:
                     self.registered_at = now
@@ -1469,6 +1471,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         self.wake.set()
         if getattr(self, "usage", None) is not None:
             self.usage.save(force=True)
+        if getattr(self, "history", None) is not None:
+            self.history.save(force=True)
         if getattr(self, "settings_ui", None):
             self.settings_ui.close()
         for icon in self.icons.values():

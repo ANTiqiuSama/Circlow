@@ -123,6 +123,28 @@ class ForecastTests(unittest.TestCase):
             self.assertEqual(loaded.samples("codex"), [Sample(1_000_000, 20, 2_000_000)])
             self.assertEqual(loaded.samples("codex:secondary"), [Sample(1_000_000, 30, 2_500_000)])
 
+    def test_history_is_written_at_most_once_a_minute_and_on_quitting(self):
+        import forecast
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "history.json"
+            history = QuotaHistory(path)
+            self.assertFalse(history.save(now=0))                         # nothing new
+            history.add("codex", 1000, 10, 5000)
+            self.assertTrue(history.save(now=0))
+            written = path.stat().st_mtime_ns
+            for minute in range(1, 6):
+                history.add("codex", 1000 + minute * 10, 10 + minute, 5000)
+                self.assertFalse(history.save(now=minute))                  # within the minute: in memory
+            self.assertEqual(path.stat().st_mtime_ns, written)
+            self.assertTrue(history.save(now=forecast.HISTORY_SAVE_SECONDS))
+            self.assertEqual(QuotaHistory(path).samples("codex")[-1].used, 15)
+            history.add("codex", 2000, 30, 5000)
+            self.assertTrue(history.save(force=True, now=forecast.HISTORY_SAVE_SECONDS + 1))   # quitting
+            self.assertEqual(QuotaHistory(path).samples("codex")[-1].used, 30)
+            history.clear("codex")
+            self.assertTrue(history.save(force=True, now=forecast.HISTORY_SAVE_SECONDS + 2))
+            self.assertEqual(QuotaHistory(path).samples("codex"), [])
+
     def test_claude_history_repairs_false_peak_with_unchanged_reset(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "history.json"

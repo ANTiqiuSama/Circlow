@@ -692,11 +692,20 @@ def load_cached_snapshots() -> dict[str, QuotaSnapshot]:
         return {}
 
 
+_SAVED_CACHE: dict[str, Any] = {}
+
+
 def save_cached_snapshots(snapshots: dict[str, QuotaSnapshot]) -> None:
+    """state.json, rewritten only when a reading in it changed (every UI
+    update asks; most change nothing)."""
+    readings = [snapshot.to_dict() for snapshot in snapshots.values()]
+    if _SAVED_CACHE.get("path") == CACHE_PATH and _SAVED_CACHE.get("readings") == readings:
+        return
     try:
         CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
         temporary = CACHE_PATH.with_suffix(".tmp")
         temporary.write_text(dump_snapshot(snapshots), encoding="utf-8")
         temporary.replace(CACHE_PATH)
     except OSError:
-        pass
+        return
+    _SAVED_CACHE.update(path=CACHE_PATH, readings=readings)
