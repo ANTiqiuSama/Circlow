@@ -974,6 +974,26 @@ def _wait_browser_port(port_file: Path, deadline: float) -> list[str]:
     raise RuntimeError("浏览器未开启调试端口（请检查 MiMo 专用浏览器窗口及配置是否被占用）")
 
 
+def end_leftover_browser(processes=None) -> int:
+    """End a browser still running on the login profile: one whose reader was
+    itself ended mid-read (Circlow quit or updated) keeps the profile, and
+    every later login or renewal then fails. The profile is Circlow's own,
+    so nothing of the user's browser is touched. Returns how many."""
+    import psutil
+    marker = f"--user-data-dir={PROFILE_DIR}"
+    ended = 0
+    for process in processes if processes is not None else psutil.process_iter(["cmdline"]):
+        try:
+            if marker in (process.info.get("cmdline") or []):
+                process.kill()
+                ended += 1
+        except (psutil.Error, OSError):
+            continue
+    if ended:
+        _log(f"ended {ended} leftover browser process(es) on the login profile")
+    return ended
+
+
 def login(interactive: bool = True, timeout: float = 600.0, raw: dict | None = None) -> PlanStatus:
     """Open the console in an app-owned Edge profile and read the plan from
     inside the page once logged in.  Saves what a direct read needs (platform
@@ -984,6 +1004,7 @@ def login(interactive: bool = True, timeout: float = 600.0, raw: dict | None = N
     if not browser:
         raise RuntimeError("未找到 Microsoft Edge / Chrome，无法打开登录窗口")
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    end_leftover_browser()
     port_file = PROFILE_DIR / "DevToolsActivePort"
     try:
         port_file.unlink()
@@ -1026,6 +1047,8 @@ def login(interactive: bool = True, timeout: float = 600.0, raw: dict | None = N
                 try:
                     plan = parse_plan(data.get("usage"), data.get("detail"))
                 except LoginRequired:
+                    if not interactive and data.get("usageStatus") in (401, 403):
+                        raise LoginRequired("MiMo 控制台会话已过期") from None   # signed out: waiting cannot help
                     plan = None
                 except (ValueError, RuntimeError, AttributeError) as exc:
                     if data.get("usageStatus") == 200 and isinstance(data.get("usage"), dict):
@@ -1045,7 +1068,7 @@ def login(interactive: bool = True, timeout: float = 600.0, raw: dict | None = N
                         raw.update({"via": "browser", "usage": data.get("usage"), "detail": data.get("detail"),
                                     "status": {k: data.get(k) for k in ("usageStatus", "detailStatus")}})
                     plan.fetched_at = time.time()
-                    globals()["_headless_failed_at"] = 0.0
+                    _note_headless(False, time.time())
                     return plan
             time.sleep(2.0)
         raise LoginRequired("登录超时（详情见数据文件夹中的 mimo-login.log）" if interactive else
@@ -1067,6 +1090,45 @@ def login(interactive: bool = True, timeout: float = 600.0, raw: dict | None = N
 _browser_lock = threading.Lock()
 _headless_failed_at = 0.0
 HEADLESS_RETRY = 6 * 3600   # a logged-out profile is not retried on every refresh
+# A headless read that found the profile signed out is not tried again,
+# restart or not, until the profile's cookies change (a sign-in in the login
+# window) or this long has passed.
+HEADLESS_SIGNED_OUT = 24 * 3600
+HEADLESS_STATE = DATA_DIR / "mimo-headless.json"
+
+
+def _profile_stamp() -> float:
+    """When the login profile's cookies last changed (0 when it has none)."""
+    stamps = []
+    for name in ("Default/Cookies", "Default/Network/Cookies"):
+        try:
+            stamps.append((PROFILE_DIR / name).stat().st_mtime)
+        except OSError:
+            pass
+    return max(stamps, default=0.0)
+
+
+def _headless_worth_trying(now: float) -> bool:
+    if now - _headless_failed_at < HEADLESS_RETRY:
+        return False
+    try:
+        state = json.loads(HEADLESS_STATE.read_text(encoding="utf-8"))
+        failed, stamp = float(state["failed_at"]), float(state["profile_stamp"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+    return _profile_stamp() != stamp or now - failed >= HEADLESS_SIGNED_OUT
+
+
+def _note_headless(failed: bool, now: float) -> None:
+    global _headless_failed_at
+    _headless_failed_at = now if failed else 0.0
+    try:
+        if failed:
+            HEADLESS_STATE.write_text(json.dumps({"failed_at": now, "profile_stamp": _profile_stamp()}), encoding="utf-8")
+        else:
+            HEADLESS_STATE.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def fetch_with_renewal(raw: dict | None = None) -> PlanStatus:
@@ -1077,14 +1139,13 @@ def fetch_with_renewal(raw: dict | None = None) -> PlanStatus:
     except LoginRequired as exc:
         if not PROFILE_DIR.is_dir() or not edge_path():
             raise
-        _log(f"direct read rejected ({exc}); trying headless profile")
-        global _headless_failed_at
-        if time.time() - _headless_failed_at < HEADLESS_RETRY or not _browser_lock.acquire(blocking=False):
+        if not _headless_worth_trying(time.time()) or not _browser_lock.acquire(blocking=False):
             raise
+        _log(f"direct read rejected ({exc}); trying headless profile")
         try:
             return login(interactive=False, raw=raw)
-        except LoginRequired:
-            _headless_failed_at = time.time()
+        except Exception:
+            _note_headless(True, time.time())       # whatever stopped it, not again every refresh
             raise
         finally:
             _browser_lock.release()

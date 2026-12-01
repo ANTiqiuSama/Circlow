@@ -179,7 +179,8 @@ SPECS: tuple[ProviderSpec, ...] = (
         source_note="Codex App Server account/rateLimits/read（5 小时 + 每周）",
     ),
     ProviderSpec(
-        # Each read opens a whole Grok CLI session (up to ~35 s): widest intervals.
+        # Grok 2 prints its limit in ~5 s (`grok usage --json`); Grok 1 opened a
+        # whole CLI session for each read (up to ~35 s). Widest intervals still.
         "grok", "X", "Grok", 10080, (203, 208, 216, 255), 10 * 60, 2 * 60, 20,
         ("cli", lambda: Path.home() / ".grok/bin/grok.exe"), hover_seconds=30, battery_idle_seconds=30 * 60,
         source_note="Grok CLI /usage（每周）",

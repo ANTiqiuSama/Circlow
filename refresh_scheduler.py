@@ -53,6 +53,18 @@ HELD_RECHECK = 10            # a reading set aside as doubtful is checked again 
 # Sources whose set-aside readings are checked that soon. Gemini's (another
 # agy account) only change when the login swaps back, so it keeps its pace.
 HELD_SOON = frozenset({"claude"})
+# Signed out: reading again cannot help until someone signs in, and is read
+# at once then (local_sync.follow_accounts, the settings window's sign-in).
+# agy's sign-in shows only in its reads, so Gemini looks again sooner.
+SIGNED_OUT_MARKERS = ("未登录", "not logged in", "not signed in", "authentication required", "登录未成功")
+SIGNED_OUT = {spec.key: 30 * 60 if spec.key == "gemini" else 6 * 3600 for spec in SPECS}
+
+
+def signed_out(error: str | None) -> bool:
+    text = (error or "").lower()
+    return any(marker.lower() in text for marker in SIGNED_OUT_MARKERS)
+
+
 # Errors meaning "this account has no such quota": retrying cannot help.
 NO_PLAN_MARKERS = ("未找到订阅额度", "API Key 计费", "未找到 Claude Code", "未登录", "not logged in", "no subscription")
 
@@ -228,7 +240,10 @@ class RefreshScheduler:
                 self.failures[provider] += 1
                 delay = min(RETRY[min(self.failures[provider], len(RETRY)) - 1], IDLE[provider])
                 reason = "重试"
-                if GIVE_UP[provider] and (no_plan(error) or self.failures[provider] > GIVE_UP_AFTER):
+                if signed_out(error):
+                    delay, reason = max(SIGNED_OUT[provider], GIVE_UP[provider] or 0), "未登录"
+                    self.dormant[provider] = True
+                elif GIVE_UP[provider] and (no_plan(error) or self.failures[provider] > GIVE_UP_AFTER):
                     delay, reason = GIVE_UP[provider], ("无可用额度" if no_plan(error) else "多次失败")
                     self.dormant[provider] = True
                 self.due[provider] = now + delay

@@ -10,7 +10,7 @@ import time
 import unittest
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import mimo_usage
 import providers
@@ -547,6 +547,48 @@ class ProviderTests(unittest.TestCase):
             (Path(root) / "config.toml").write_text('base_url = "https://token-plan-cn.xiaomimimo.com/v1"\n')
             self.assertTrue(providers._mimo_used())
 
+
+
+class HeadlessRenewalTests(unittest.TestCase):
+    def test_a_browser_left_on_the_login_profile_is_ended(self):
+        from types import SimpleNamespace
+        mine = SimpleNamespace(info={"cmdline": ["Chrome", f"--user-data-dir={mimo_usage.PROFILE_DIR}", "--headless=new"]},
+                               kill=Mock())
+        users = SimpleNamespace(info={"cmdline": ["Chrome", "--restart"]}, kill=Mock(side_effect=AssertionError("not ours")))
+        gone = SimpleNamespace(info={"cmdline": None}, kill=Mock())
+        with patch.object(mimo_usage, "_log"):
+            self.assertEqual(mimo_usage.end_leftover_browser([users, mine, gone]), 1)
+        mine.kill.assert_called_once()
+
+    def test_any_failed_renewal_waits(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(mimo_usage, "fetch_plan", side_effect=mimo_usage.LoginRequired("HTTP 401")), \
+                patch.object(mimo_usage, "PROFILE_DIR", Path(folder)), patch.object(mimo_usage, "edge_path", return_value="chrome"), \
+                patch.object(mimo_usage, "HEADLESS_STATE", Path(folder, "headless.json")), \
+                patch.object(mimo_usage, "_headless_failed_at", 0.0), patch.object(mimo_usage, "_log"), \
+                patch.object(mimo_usage, "login", side_effect=RuntimeError("浏览器未开启调试端口")) as login:
+            for _ in range(3):
+                with self.assertRaises((RuntimeError, mimo_usage.LoginRequired)):
+                    mimo_usage.fetch_with_renewal()
+        login.assert_called_once()
+
+    def test_a_signed_out_profile_is_not_opened_again_until_its_cookies_change(self):
+        with tempfile.TemporaryDirectory() as folder:
+            profile = Path(folder, "profile")
+            (profile / "Default").mkdir(parents=True)
+            cookies = profile / "Default" / "Cookies"
+            cookies.write_text("x")
+            with patch.object(mimo_usage, "PROFILE_DIR", profile), \
+                    patch.object(mimo_usage, "HEADLESS_STATE", Path(folder, "headless.json")), \
+                    patch.object(mimo_usage, "_headless_failed_at", 0.0):
+                self.assertTrue(mimo_usage._headless_worth_trying(100000.0))
+                mimo_usage._note_headless(True, 100000.0)
+                mimo_usage._headless_failed_at = 0.0                        # as after a restart
+                self.assertFalse(mimo_usage._headless_worth_trying(100000.0 + 7 * 3600))
+                os.utime(cookies, (5000, 5000))                             # signed in in the login window
+                self.assertTrue(mimo_usage._headless_worth_trying(100000.0 + 7 * 3600))
+                mimo_usage._note_headless(False, 200000.0)
+                self.assertFalse(Path(folder, "headless.json").exists())
 
 if __name__ == "__main__":
     unittest.main()

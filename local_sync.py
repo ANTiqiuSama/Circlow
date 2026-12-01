@@ -68,16 +68,17 @@ class LocalSync:
         if now - getattr(self, "accounts_checked_at", 0.0) < ACCOUNT_CHECK_SECONDS or self.scheduler is None:
             return
         self.accounts_checked_at = now
-        asked = self.__dict__.setdefault("accounts_asked", {})
+        seen = self.__dict__.setdefault("accounts_seen", {})
         for provider in accounts.FILES:
-            shown = self.snapshots.get(provider)
-            account = accounts.key(provider) if shown is not None and shown.account else None
-            if account is None or account == shown.account:
-                asked.pop(provider, None)
-            elif asked.get(provider) != account:
-                asked[provider] = account
+            if provider not in self.snapshots:
+                continue
+            account = accounts.key(provider)
+            if account and provider in seen and seen[provider] != account:
+                # Signed in (again, or to another account): also ends the
+                # long wait of a source that was signed out.
                 self.scheduler.request([provider], now, "账号已切换")
                 self.wake.set()
+            seen[provider] = account
 
     def account_changed(self, provider: str, old, fresh) -> None:
         """Figures of the account before are no trend of this one's."""

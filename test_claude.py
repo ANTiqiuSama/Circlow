@@ -156,7 +156,7 @@ class ReaderIsolationTests(unittest.TestCase):
         scheduler = RefreshScheduler(["claude"], 100)
         scheduler.completed("claude", snapshot, 100)
         self.assertEqual(scheduler.due["claude"], 100 + 12 * 3600)
-        self.assertEqual(scheduler.reason["claude"], "无可用额度")
+        self.assertEqual(scheduler.reason["claude"], "未登录")
 
     def test_free_and_api_accounts_have_no_subscription_quota(self):
         for fields in ({"loggedIn": True, "subscriptionType": "free"},

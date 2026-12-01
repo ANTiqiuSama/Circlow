@@ -326,6 +326,49 @@ def parse_grok_usage(text: str) -> dict[str, Any]:
     }
 
 
+# Grok 2 prints the plan's limit itself (`grok usage --json`), without
+# opening a session: the 1.x reader (run_temporary_usage) started a whole
+# Grok session for each read (Grok, its daemon and MCP servers, ~0.9 GB) and
+# typed /usage, which Grok 2 queues as a chat message, and its welcome screen
+# offered a browser sign-in on every read while signed out.
+GROK_SIGNED_OUT = "未登录 Grok，可在设置 → 来源登录"
+GROK_WINDOWS = {"weekly": 10080, "daily": 1440, "monthly": 43200}
+GROK_OLD_RE = re.compile(r"unrecognized subcommand|unexpected argument|wasn't expected|found argument", re.I)
+
+
+def parse_grok_usage_json(payload: dict[str, Any]) -> dict[str, Any]:
+    if payload.get("status") != "ok":
+        problem = payload.get("partialFailure") or payload.get("error") or payload.get("message")
+        raise RuntimeError(f"Grok 额度服务未返回额度{f'：{problem}' if problem else ''}")
+    used = max(0.0, min(100.0, float(payload["usedPercent"])))
+    reset = None
+    if payload.get("resetsAt"):
+        reset = int(datetime.fromisoformat(str(payload["resetsAt"]).replace("Z", "+00:00")).timestamp())
+    return {"used_percent": used, "remaining_percent": 100.0 - used, "resets_at": reset,
+            "window_minutes": GROK_WINDOWS.get(str(payload.get("period") or "weekly"), 10080)}
+
+
+def run_grok_usage(executable: str, timeout: float = 30.0) -> dict[str, Any] | None:
+    """The plan's limit from `grok usage --json`; None from a Grok without
+    that command (1.x), which is read the old way."""
+    import process_jail
+    process = process_jail.run(
+        [executable, "usage", "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", timeout=timeout,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=agy_env())
+    said = f"{process.stdout or ''}\n{process.stderr or ''}"
+    if re.search(r"not\s+signed\s+in|not\s+logged\s+in", said, re.I):
+        raise RuntimeError(GROK_SIGNED_OUT)
+    try:
+        payload = json.loads(process.stdout or "")
+    except ValueError:
+        if GROK_OLD_RE.search(said):
+            return None
+        line = next((part.strip() for part in said.splitlines() if part.strip()), "")
+        raise RuntimeError(line[:200] or f"grok 退出码 {process.returncode}") from None
+    return parse_grok_usage_json(payload)
+
+
 # Antigravity reports separate quota pools; the tray ring shows the first one
 # present in this order. Matched against group name + bucket id/name.
 AGY_POOLS = (
@@ -521,7 +564,8 @@ def agy_quiet_folder(folder: Path | str | None = None) -> Path | None:
 
 def agy_env(folder: Path | str | None = None) -> dict[str, str]:
     """The environment of a background read: no self-update (one cut short by
-    our time limit fails half-way; only "true" counts) and no sign-in page."""
+    our time limit fails half-way; only "true" counts) and no sign-in page
+    (Grok's reads run in it too)."""
     env = os.environ.copy()
     env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     quiet = agy_quiet_folder(folder)

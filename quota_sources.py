@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import os
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ from typing import Any
 import accounts
 import providers
 import cli_quota
+import cli_usage
 import process_jail
 from cli_usage import run_agy_usage
 
@@ -242,6 +244,10 @@ def parse_codex_session_limits(limits: dict[str, Any], moment: float) -> QuotaSn
                          credits_balance=_codex_credits(limits.get("credits"), "has_credits", "balance"))
 
 
+CODEX_SIGNED_OUT = "未登录 Codex，可在设置 → 来源登录"
+CODEX_SIGNED_OUT_RE = re.compile(r"authentication required|not logged in|not signed in", re.I)
+
+
 def get_codex_quota(raw: dict | None = None) -> QuotaSnapshot:
     executable = _codex_executable()
     if not executable:
@@ -263,6 +269,8 @@ def get_codex_quota(raw: dict | None = None) -> QuotaSnapshot:
         bucket = buckets.get("codex") or result.get("rateLimits") or {}
         return parse_codex_rate_limits(bucket, (result.get("rateLimitResetCredits") or {}).get("availableCount"))
     except Exception as exc:
+        if CODEX_SIGNED_OUT_RE.search(str(exc)):
+            return _unknown("codex", "Codex", None, CODEX_SIGNED_OUT)
         return _unknown("codex", "Codex", None, f"读取失败：{type(exc).__name__}: {exc}")
     finally:
         if rpc:
@@ -273,9 +281,11 @@ def get_grok_quota(raw: dict | None = None) -> QuotaSnapshot:
     default = "grok" if sys.platform == "darwin" else "grok.exe"
     executable = os.environ.get("CIRCLOW_GROK_EXE") or shutil.which("grok") or str(Path.home() / ".grok/bin" / default)
     try:
-        parsed = cli_quota.read_usage(executable, "grok", raw)
+        parsed = cli_usage.run_grok_usage(executable) or cli_quota.read_usage(executable, "grok", raw)
         return QuotaSnapshot("grok", "Grok", parsed["window_minutes"], parsed["used_percent"], parsed["remaining_percent"], parsed["resets_at"], time.time(), False, None)
     except Exception as exc:
+        if str(exc) == cli_usage.GROK_SIGNED_OUT:
+            return _unknown("grok", "Grok", 10080, cli_usage.GROK_SIGNED_OUT)
         return _unknown("grok", "Grok", 10080, f"读取 /usage 失败：{type(exc).__name__}: {exc}")
 
 

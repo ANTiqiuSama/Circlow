@@ -74,10 +74,50 @@ else:
 
 
 class GrokIsolationTests(unittest.TestCase):
+    def test_grok_2_prints_its_limit_without_a_session(self):
+        out = json.dumps({"status": "ok", "plan": "Premium", "period": "weekly", "usedPercent": 1.56,
+                          "resetsAt": "2026-12-08T03:02:55Z", "payAsYouGo": {"mode": "unlimited", "usedCents": 0}})
+        done = subprocess.CompletedProcess([], 0, out, "")
+        with patch.object(cli_quota.process_jail, "run", return_value=done) as run, \
+                patch.object(cli_quota, "read_usage", side_effect=AssertionError("no session")):
+            snapshot = quota_sources.get_grok_quota()
+        self.assertEqual(run.call_args.args[0][1:], ["usage", "--json"])
+        self.assertEqual(run.call_args.kwargs["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"], "true")
+        self.assertEqual((snapshot.used_percent, snapshot.resets_at, snapshot.window_minutes, snapshot.error),
+                         (1.56, 1796698975, 10080, None))
+
+    def test_signed_out_grok_says_so_and_is_not_read_again_until_a_sign_in(self):
+        from refresh_scheduler import RefreshScheduler
+        said = subprocess.CompletedProcess([], 1, "", "Error: Not signed in. To authenticate without a browser, run:\n"
+                                                     "  grok login --device-code\n")
+        with patch.object(cli_quota.process_jail, "run", return_value=said), \
+                patch.object(cli_quota, "read_usage", side_effect=AssertionError("no session")):
+            snapshot = quota_sources.get_grok_quota()
+        self.assertEqual(snapshot.error, cli_usage.GROK_SIGNED_OUT)
+        scheduler = RefreshScheduler(["grok"], 100)
+        scheduler.completed("grok", snapshot, 100)
+        self.assertEqual((scheduler.due["grok"], scheduler.reason["grok"]), (100 + 6 * 3600, "未登录"))
+        self.assertFalse(scheduler.hover("grok", True, 200))            # looking at it does not read it either
+        scheduler.request(["grok"], 300, "账号已切换")                     # a sign-in does
+        self.assertEqual(scheduler.due["grok"], 300)
+
+    def test_an_old_grok_is_read_the_old_way(self):
+        old = subprocess.CompletedProcess([], 2, "", "error: unrecognized subcommand 'usage'\n")
+        quota = {"used_percent": 30.0, "remaining_percent": 70.0, "resets_at": 5, "window_minutes": 10080}
+        with patch.object(cli_quota.process_jail, "run", return_value=old), \
+                patch.object(cli_quota, "read_usage", return_value=quota) as session:
+            self.assertEqual(quota_sources.get_grok_quota().remaining_percent, 70.0)
+        session.assert_called_once()
+        broken = subprocess.CompletedProcess([], 1, "{\"status\": \"error\", \"partialFailure\": \"billing\"}", "")
+        with patch.object(cli_quota.process_jail, "run", return_value=broken), \
+                patch.object(cli_quota, "read_usage", side_effect=AssertionError("not for a working Grok 2")):
+            self.assertIn("billing", quota_sources.get_grok_quota().error)
+
     def test_native_startup_hang_is_bounded_and_preserves_last_good_quota(self):
         process = Mock()
         process.wait.side_effect = subprocess.TimeoutExpired("worker", 35)
         with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"LOCALAPPDATA": folder}), \
+                patch.object(cli_usage, "run_grok_usage", return_value=None), \
                 patch.object(cli_quota, "no_quota_reason") as claude_status, \
                 patch.object(cli_quota.process_jail, "popen", return_value=process), \
                 patch.object(cli_quota, "stop_worker") as stop:

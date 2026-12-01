@@ -153,6 +153,8 @@ class FollowingTests(unittest.TestCase):
 
     def test_a_new_sign_in_is_read_at_once_and_only_once(self):
         tray = self.tray()
+        with patch.object(accounts, "key", return_value="old"):
+            tray.follow_accounts(5)                                          # what is signed in at start
         with patch.object(accounts, "key", return_value="new"):
             for now in (10, 11, 20, 30):
                 tray.follow_accounts(now)
@@ -164,6 +166,9 @@ class FollowingTests(unittest.TestCase):
         with patch.object(accounts, "key", return_value=None):              # signed out
             same.follow_accounts(20)
         same.scheduler.request.assert_not_called()
+        with patch.object(accounts, "key", return_value="old"):              # signed in again
+            same.follow_accounts(30)
+        self.assertEqual(same.scheduler.request.call_count, 1)
 
     def test_the_trend_starts_over_with_the_account(self):
         tray = self.tray()
