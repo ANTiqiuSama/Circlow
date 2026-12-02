@@ -16,6 +16,40 @@ final class CirclowPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
+    /// Whether the press of the click under way reached the card.
+    private var pressSeen = false
+    /// The last release, to tell the same one handed over twice.
+    private var lastRelease: TimeInterval = -1
+
+    /// On macOS 26 and later the press of a click on the card often never
+    /// arrives (while the status item shows pressed, the menu bar seems to
+    /// keep it), only the release does, sometimes twice. A release without
+    /// its press gets the press put back in front of it, so the gear and the
+    /// card's other controls see a whole click.
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            pressSeen = true
+        case .leftMouseUp:
+            let repeated = abs(event.timestamp - lastRelease) < 0.001
+            lastRelease = event.timestamp
+            if !pressSeen, !repeated,
+               let press = NSEvent.mouseEvent(with: .leftMouseDown, location: event.locationInWindow,
+                                              modifierFlags: event.modifierFlags, timestamp: event.timestamp,
+                                              windowNumber: windowNumber, context: nil,
+                                              eventNumber: event.eventNumber, clickCount: max(event.clickCount, 1),
+                                              pressure: 1) {
+                Log.debug("card: a release without its press at \(convertPoint(toScreen: event.locationInWindow)), press put back")
+                super.sendEvent(press)
+            }
+            pressSeen = false
+            if repeated { return }
+        default:
+            break
+        }
+        super.sendEvent(event)
+    }
 }
 
 /// The click-to-open card under a status item. A click on the item opens
@@ -352,7 +386,9 @@ final class PanelController {
         let mouse: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mouse, handler: { [weak self] event in
             let right = event.type == .rightMouseDown
-            MainActor.assumeIsolated { self?.pressed(right: right) }
+            // Another app's press has no window here: its location is on screen.
+            let location = event.locationInWindow
+            MainActor.assumeIsolated { self?.pressed(right: right, at: location, elsewhere: true) }
         }) {
             monitors.append(global)
         }
@@ -361,8 +397,9 @@ final class PanelController {
             let type = event.type
             let keyCode = event.keyCode
             let windowNumber = event.windowNumber
+            let location = event.window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
             let consumed = MainActor.assumeIsolated {
-                self?.handleLocal(type: type, keyCode: keyCode, windowNumber: windowNumber) ?? false
+                self?.handleLocal(type: type, keyCode: keyCode, windowNumber: windowNumber, location: location) ?? false
             }
             return consumed ? nil : event
         }) {
@@ -371,29 +408,39 @@ final class PanelController {
     }
 
     /// Returns true when the event is consumed (Esc).
-    private func handleLocal(type: NSEvent.EventType, keyCode: UInt16, windowNumber: Int) -> Bool {
+    private func handleLocal(type: NSEvent.EventType, keyCode: UInt16, windowNumber: Int, location: NSPoint) -> Bool {
         if type == .keyDown {
             guard keyCode == 53 else { return false } // Esc
             close()
             return true
         }
         if let panel, windowNumber == panel.windowNumber {
-            Log.debug("press in the card (\(type.rawValue)) at \(NSEvent.mouseLocation) key=\(panel.isKeyWindow)")
+            Log.debug("press in the card (\(type.rawValue)) at \(location)")
             return false
         }
-        pressed(right: type == .rightMouseDown)
+        pressed(right: type == .rightMouseDown, at: location, elsewhere: false)
         return false
     }
 
     /// A press outside the card: on the open item it closes the card, on
     /// another of our items it switches to that one, elsewhere it closes.
     /// A right press on an item is left to its menu.
-    private func pressed(right: Bool) {
-        guard openKey != nil, !closing else { return }
+    ///
+    /// A press inside the card's frame that arrives here was meant for the
+    /// card (the window server handed it to what lies under it): it does
+    /// not close the card.
+    private func pressed(right: Bool, at location: NSPoint, elsewhere: Bool) {
+        guard let openKey, !closing else { return }
         let item = itemUnderPointer()
-        Log.debug("press outside the card on \(item ?? "-") at \(NSEvent.mouseLocation)")
+        let onCard = panel.map { $0.isVisible && $0.frame.contains(location) } ?? false
+        Log.debug("press \(elsewhere ? "in another app" : "in another window") on \(item ?? "-") at \(location)\(onCard ? " over the card" : "")")
+        if item == nil, onCard { return }
         guard let item else {
-            if let openKey { pressClosed = (openKey, ProcessInfo.processInfo.systemUptime) }
+            // Up in the menu bar, this may be the press on the open card's
+            // own item, not recognised as one: its click follows.
+            if let bar = button(openKey)?.window?.frame, location.y >= bar.minY - 2 {
+                pressClosed = (openKey, ProcessInfo.processInfo.systemUptime)
+            }
             close()
             return
         }
