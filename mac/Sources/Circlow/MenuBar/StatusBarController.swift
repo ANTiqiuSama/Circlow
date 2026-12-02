@@ -74,9 +74,20 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var itemUnderPointer: String? {
         let point = NSEvent.mouseLocation
         return entries.values.first { entry in
-            guard entry.item.isVisible, let frame = entry.item.button?.window?.frame else { return false }
+            guard entry.item.isVisible, let button = entry.item.button, let window = button.window else { return false }
+            // The button's own rectangle on screen (its window may be wider).
+            let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
             return frame.insetBy(dx: -2, dy: -2).contains(point)
         }?.key
+    }
+
+    /// Where each item is on screen, for the debug log.
+    var itemFrames: String {
+        entries.values.compactMap { entry in
+            guard let button = entry.item.button, let window = button.window else { return nil }
+            let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
+            return "\(entry.key) \(Int(frame.minX))-\(Int(frame.maxX))x\(Int(frame.minY))-\(Int(frame.maxY)) win \(Int(window.frame.minX)),\(Int(window.frame.width))"
+        }.joined(separator: "; ")
     }
 
     func removeAll() {

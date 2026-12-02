@@ -47,6 +47,9 @@ final class PanelController {
     /// has not come yet: the menu bar may hold it back and hand it over at
     /// the next click anywhere, which is then not a click on the item.
     private var held: String?
+    /// The card a press outside it closed, and when: the item's own click
+    /// that follows (on mouse-up) is that same press, not a new one.
+    private var pressClosed: (key: String, at: TimeInterval)?
     /// The panel is ordered in invisibly first, so SwiftUI lays it out; it
     /// fades in once the open source's content has reported its height.
     private var revealed = false
@@ -72,6 +75,14 @@ final class PanelController {
     func toggle(_ key: String) {
         Log.debug("panel toggle \(key): open=\(openKey ?? "-") closing=\(closing)")
         let now = ProcessInfo.processInfo.systemUptime
+        // A press on the open card's own item that was not recognised as
+        // one (it closed the card as a press outside it): its click must
+        // not open the card again.
+        if let closed = pressClosed, closed.key == key, now - closed.at < 1.0 {
+            pressClosed = nil
+            return
+        }
+        pressClosed = nil
         if held == key {
             held = nil
             if itemUnderPointer() != key { return }
@@ -377,8 +388,9 @@ final class PanelController {
     private func pressed(right: Bool) {
         guard openKey != nil, !closing else { return }
         let item = itemUnderPointer()
-        Log.debug("press outside the card on \(item ?? "-")")
+        Log.debug("press outside the card on \(item ?? "-") at \(NSEvent.mouseLocation)")
         guard let item else {
+            if let openKey { pressClosed = (openKey, ProcessInfo.processInfo.systemUptime) }
             close()
             return
         }
