@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// 概览, in the panel's language: headline tiles, then a card per source
-/// with its quota ring (the next reset inside) and a reading per window,
+/// 概览, in the panel's language: headline tiles, then the sources as a
+/// horizontal deck flipped through with the pointer (a grid when narrow),
 /// then the activity and daily charts (side by side when wide).
 struct OverviewPage: View {
     let model: OverviewModel
@@ -31,10 +31,14 @@ struct OverviewPage: View {
             }
 
             if !model.sources.isEmpty {
-                LazyVGrid(columns: FillColumns.make(width: width, minimum: 300, items: model.sources.count, spacing: 14),
-                          alignment: .leading, spacing: 14) {
-                    ForEach(model.sources) { source in
-                        SourceCard(source: source)
+                if SourceDeck.fits(width: width, count: model.sources.count) {
+                    SourceDeck(sources: model.sources, width: width)
+                } else {
+                    LazyVGrid(columns: FillColumns.make(width: width, minimum: 300, items: model.sources.count, spacing: 14),
+                              alignment: .leading, spacing: 14) {
+                        ForEach(model.sources) { source in
+                            SourceCard(source: source)
+                        }
                     }
                 }
             }
@@ -133,9 +137,78 @@ struct MetricCard: View {
 
 // MARK: Sources
 
-/// One source, like the panel's top: name and status chip, the quota ring
-/// with the next reset inside, and a reading with a bar per window.
-private struct SourceCard: View {
+extension SourceQuota {
+    /// The source colour, fainter for each further window.
+    func shade(_ index: Int) -> String {
+        let alpha = ["FF", "B8", "85", "66"][min(index, 3)]
+        return color.count == 7 ? color + alpha : color
+    }
+
+    /// The windows as ring columns (a window at 25 % or less in amber).
+    var ringColumns: [QuotaColumn] {
+        rows.map { row in
+            QuotaColumn(label: row.label, name: row.label, resetAt: row.resetAt, value: row.value,
+                        fraction: row.fraction, color: row.warn ? "#F2BE5C" : shade(row.id))
+        }
+    }
+}
+
+/// A source's face, like the panel's top: name and status chip, the quota
+/// ring with the next reset inside, and a reading with a bar per window.
+struct SourceCardFace: View {
+    let source: SourceQuota
+    let grown: Bool
+    var hovering = false
+    /// In the deck: the ring is drawn by the card and glides between its
+    /// face and its spine; the face only keeps its place.
+    var ringSlot: Namespace.ID? = nil
+    var ringActive = true
+
+    var body: some View {
+        let color = Color.hex(source.color, Palette.text)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Circle().fill(color).frame(width: 8, height: 8)
+                Text(source.name)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                if !source.note.isEmpty {
+                    ToneChip(text: source.note,
+                             tone: source.warn ? Palette.warning : (source.working ? color : Palette.text2),
+                             live: source.working)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(hovering ? Palette.text2 : Palette.text3)
+                    .offset(x: hovering ? 2 : 0)
+            }
+            if !source.rows.isEmpty {
+                HStack(alignment: .center, spacing: 16) {
+                    if let ringSlot {
+                        Color.clear
+                            .frame(width: 82, height: 82)
+                            .matchedGeometryEffect(id: "ring", in: ringSlot, isSource: ringActive)
+                    } else {
+                        QuotaRing(columns: source.ringColumns, grown: grown)
+                    }
+                    VStack(alignment: .leading, spacing: source.rows.count > 2 ? 6 : 10) {
+                        ForEach(source.rows) { row in
+                            RowReading(row: row, color: Color.hex(source.shade(row.id), Palette.text),
+                                       compact: source.rows.count > 2, grown: grown)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(18)
+    }
+}
+
+/// One source in the grid (narrow windows): its face as a button that
+/// opens the source's detail.
+struct SourceCard: View {
     let source: SourceQuota
     @Environment(SettingsNav.self) private var nav
     @LocalState private var hovering = false
@@ -143,43 +216,12 @@ private struct SourceCard: View {
 
     var body: some View {
         let color = Color.hex(source.color, Palette.text)
-        let columns = ringColumns
         Button { nav.showDetail(source.key) } label: {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 8) {
-                    Circle().fill(color).frame(width: 8, height: 8)
-                    Text(source.name)
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(Palette.text)
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                    if !source.note.isEmpty {
-                        ToneChip(text: source.note,
-                                 tone: source.warn ? Palette.warning : (source.working ? color : Palette.text2),
-                                 live: source.working)
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(hovering ? Palette.text2 : Palette.text3)
-                        .offset(x: hovering ? 2 : 0)
-                }
-                if !source.rows.isEmpty {
-                    HStack(alignment: .center, spacing: 16) {
-                        QuotaRing(columns: columns, grown: grown)
-                        VStack(alignment: .leading, spacing: source.rows.count > 2 ? 6 : 10) {
-                            ForEach(source.rows) { row in
-                                RowReading(row: row, color: Color.hex(shade(row.id), Palette.text),
-                                           compact: source.rows.count > 2, grown: grown)
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(18)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .surfaceCard(radius: 18, tint: source.working ? color : nil,
-                         fill: hovering ? Palette.surfaceHi : Palette.surface)
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            SourceCardFace(source: source, grown: grown, hovering: hovering)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .surfaceCard(radius: 18, tint: source.working ? color : nil,
+                             fill: hovering ? Palette.surfaceHi : Palette.surface)
+                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
@@ -190,24 +232,11 @@ private struct SourceCard: View {
             grown = true
         }
     }
-
-    /// The source colour, fainter for each further window.
-    private func shade(_ index: Int) -> String {
-        let alpha = ["FF", "B8", "85", "66"][min(index, 3)]
-        return source.color.count == 7 ? source.color + alpha : source.color
-    }
-
-    private var ringColumns: [QuotaColumn] {
-        source.rows.map { row in
-            QuotaColumn(label: row.label, name: row.label, resetAt: row.resetAt, value: row.value,
-                        fraction: row.fraction, color: row.warn ? "#F2BE5C" : shade(row.id))
-        }
-    }
 }
 
-/// A window beside the rings: a dot and its name, the value on the right,
+/// A window beside the ring: a dot and its name, the value on the right,
 /// a bar under them.
-private struct RowReading: View {
+struct RowReading: View {
     let row: QuotaRow
     let color: Color
     let compact: Bool
