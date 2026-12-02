@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// 概览, in the panel's language: headline tiles, then the sources as a
-/// horizontal deck flipped through with the pointer (a grid when narrow),
+/// deck of cards in perspective, flipped through with the pointer like
+/// pages (a grid when narrow),
 /// then the activity and daily charts (side by side when wide).
 struct OverviewPage: View {
     let model: OverviewModel
@@ -159,10 +160,6 @@ struct SourceCardFace: View {
     let source: SourceQuota
     let grown: Bool
     var hovering = false
-    /// In the deck: the ring is drawn by the card and glides between its
-    /// face and its spine; the face only keeps its place.
-    var ringSlot: Namespace.ID? = nil
-    var ringActive = true
 
     var body: some View {
         let color = Color.hex(source.color, Palette.text)
@@ -186,13 +183,7 @@ struct SourceCardFace: View {
             }
             if !source.rows.isEmpty {
                 HStack(alignment: .center, spacing: 16) {
-                    if let ringSlot {
-                        Color.clear
-                            .frame(width: 82, height: 82)
-                            .matchedGeometryEffect(id: "ring", in: ringSlot, isSource: ringActive)
-                    } else {
-                        QuotaRing(columns: source.ringColumns, grown: grown)
-                    }
+                    QuotaRing(columns: source.ringColumns, grown: grown)
                     VStack(alignment: .leading, spacing: source.rows.count > 2 ? 6 : 10) {
                         ForEach(source.rows) { row in
                             RowReading(row: row, color: Color.hex(source.shade(row.id), Palette.text),

@@ -5,31 +5,32 @@ import SwiftUI
 /// reported to the controller so the window fits it, with the source it
 /// measured and whether its panel (not the placeholder) was in it.
 /// Switching providers cross-fades.
+///
+/// No scroll view: the panel never becomes key, so every click in it is a
+/// first click, and a scroll view does not take first clicks; the buttons
+/// inside it (the gear) would never hear a thing. The card fits the screen.
 struct PanelRoot: View {
     @Environment(AppStore.self) private var store
     let onHeight: (_ height: CGFloat, _ key: String?, _ ready: Bool) -> Void
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PanelMetrics.radius, style: .continuous)
-        ScrollView(.vertical) {
-            ZStack(alignment: .top) {
-                content
-                    .id(store.openPanelKey ?? "")
-                    .transition(.opacity.combined(with: .offset(y: -4)))
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 15)
-            .padding(.bottom, 14)
-            .frame(width: PanelMetrics.width)
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.size.height
-            } action: { height in
-                let key = store.openPanelKey
-                onHeight(height, key, key.flatMap { store.panels[$0] } != nil)
-            }
+        ZStack(alignment: .top) {
+            content
+                .id(store.openPanelKey ?? "")
+                .transition(.opacity.combined(with: .offset(y: -4)))
         }
-        .scrollIndicators(.never)
-        .scrollBounceBehavior(.basedOnSize)
+        .padding(.horizontal, 18)
+        .padding(.top, 15)
+        .padding(.bottom, 14)
+        .frame(width: PanelMetrics.width)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { height in
+            let key = store.openPanelKey
+            onHeight(height, key, key.flatMap { store.panels[$0] } != nil)
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(PanelFallbackTint())
         .overlay(GlassRim(radius: PanelMetrics.radius))
