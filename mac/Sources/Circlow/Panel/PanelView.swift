@@ -39,7 +39,10 @@ struct PanelView: View {
                 InsightList(insights: insights)
                     .padding(.leading, 2)
                 Spacer(minLength: 0)
-                GearButton { actions.openSettings(.overview) }
+                GearButton {
+                    Log.debug("gear pressed")
+                    actions.openSettings(.overview)
+                }
             }
             .padding(.top, insights.isEmpty ? 4 : 8)
 
@@ -118,22 +121,73 @@ struct ToneChip: View {
     }
 }
 
+/// The gear: opens the settings. The click is taken by an AppKit view, not
+/// a SwiftUI button: the panel never becomes key, so every click in it is a
+/// first click on a window that is not active, and a SwiftUI button there
+/// may let it go.
 private struct GearButton: View {
     let action: () -> Void
     @LocalState private var hovering = false
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: "gearshape.fill")
-                .font(.system(size: 15))
-                .foregroundStyle(hovering ? Palette.text : Palette.text3)
-                .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
+        Image(systemName: "gearshape.fill")
+            .font(.system(size: 15))
+            .foregroundStyle(hovering ? Palette.text : Palette.text3)
+            .frame(width: 28, height: 28)
+            .overlay(FirstClickTarget(action: action, hover: { hovering = $0 }))
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .help("打开设置")
+            .accessibilityElement()
+            .accessibilityLabel("打开设置")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
+    }
+}
+
+/// A click target that takes the first click even in a window that is not
+/// key or active, and reports the pointer coming and going.
+private struct FirstClickTarget: NSViewRepresentable {
+    var action: () -> Void
+    var hover: (Bool) -> Void
+
+    func makeNSView(context: Context) -> TargetView {
+        let view = TargetView()
+        view.action = action
+        view.hover = hover
+        return view
+    }
+
+    func updateNSView(_ view: TargetView, context: Context) {
+        view.action = action
+        view.hover = hover
+    }
+
+    final class TargetView: NSView {
+        var action: () -> Void = {}
+        var hover: (Bool) -> Void = { _ in }
+        private var pressed = false
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            pressed = true
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovering)
-        .help("打开设置")
+
+        override func mouseUp(with event: NSEvent) {
+            defer { pressed = false }
+            guard pressed, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            action()
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            for area in trackingAreas { removeTrackingArea(area) }
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                           owner: self))
+        }
+
+        override func mouseEntered(with event: NSEvent) { hover(true) }
+        override func mouseExited(with event: NSEvent) { hover(false) }
     }
 }
 

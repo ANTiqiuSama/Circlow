@@ -377,7 +377,10 @@ final class PanelController {
             close()
             return true
         }
-        if let panel, windowNumber == panel.windowNumber { return false }
+        if let panel, windowNumber == panel.windowNumber {
+            Log.debug("press in the card (\(type.rawValue)) at \(NSEvent.mouseLocation) key=\(panel.isKeyWindow)")
+            return false
+        }
         pressed(right: type == .rightMouseDown)
         return false
     }

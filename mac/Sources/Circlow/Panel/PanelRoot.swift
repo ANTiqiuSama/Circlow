@@ -25,6 +25,7 @@ struct PanelRoot: View {
         .padding(.bottom, 14)
         .frame(width: PanelMetrics.width)
         .fixedSize(horizontal: false, vertical: true)
+        .modifier(FirstClicks())
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height
         } action: { height in
@@ -62,5 +63,17 @@ private struct PanelFallbackTint: View {
         #else
         Color.black.opacity(0.30)
         #endif
+    }
+}
+
+/// Every click in the panel is the first click on a window that is not
+/// active: let the views in it take such clicks (macOS 15 and later).
+private struct FirstClicks: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.allowsWindowActivationEvents(true)
+        } else {
+            content
+        }
     }
 }
