@@ -681,6 +681,9 @@ def run_mac() -> int:
 
 
 def main() -> int:
+    if len(sys.argv) == 2 and sys.argv[1] == "--engine":
+        import mac_engine                        # the readers behind the SwiftUI app (mac/PROTOCOL.md)
+        return mac_engine.run_engine()
     if len(sys.argv) == 2 and sys.argv[1] == "--smoke-menu":
         return smoke_menu()
     if len(sys.argv) == 2 and sys.argv[1] == "--notify-test":

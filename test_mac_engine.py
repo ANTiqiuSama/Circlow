@@ -1,0 +1,219 @@
+"""The macOS engine behind the SwiftUI app: its messages and commands (mac/PROTOCOL.md)."""
+import io
+import json
+import queue
+import threading
+import unittest
+from types import SimpleNamespace
+
+import agent_panel
+import mac_engine
+
+
+class FakeScheduler:
+    def __init__(self):
+        self.requests = []
+
+    def request(self, keys, now, reason=""):
+        self.requests.append((keys, reason))
+
+    def describe(self, key, now):
+        return "下次刷新约 1 分钟后（空闲）"
+
+
+class FakeTray:
+    def __init__(self):
+        self.snapshots = {"codex": object(), "grok": object()}
+        self.scheduler = FakeScheduler()
+        self.wake = threading.Event()
+        self.stop_event = threading.Event()
+        self.saved = []
+        self.startup = False
+
+    def save_preferences(self, prefs):
+        self.saved.append(prefs)
+
+    def startup_enabled(self):
+        return self.startup
+
+    def toggle_startup(self):
+        self.startup = not self.startup
+
+
+def icons():
+    return {key: SimpleNamespace(details_visible=False, hover_open=False) for key in ("codex", "grok")}
+
+
+class OutputTest(unittest.TestCase):
+    def test_one_compact_json_object_per_line(self):
+        stream = io.StringIO()
+        output = mac_engine.Output(stream)
+        self.assertTrue(output.send("notify", title="环流", body="已重置"))
+        line = stream.getvalue()
+        self.assertTrue(line.endswith("\n"))
+        self.assertEqual(json.loads(line), {"type": "notify", "title": "环流", "body": "已重置"})
+        self.assertNotIn("\\u", line)                 # Chinese stays readable
+
+    def test_a_closed_pipe_stops_sending_quietly(self):
+        class Broken(io.StringIO):
+            def write(self, _text):
+                raise BrokenPipeError
+        output = mac_engine.Output(Broken())
+        self.assertFalse(output.send("state"))
+        self.assertFalse(output.send("state"))
+
+
+class HelpersTest(unittest.TestCase):
+    def test_clean_drops_empty_values_but_keeps_false_and_zero(self):
+        cleaned = mac_engine.clean({"a": "", "b": None, "c": [], "d": {}, "e": False, "f": 0, "g": {"h": ""},
+                                    "i": [{"j": None, "k": 1}], "l": float("nan")})
+        self.assertEqual(cleaned, {"e": False, "f": 0, "i": [{"k": 1}]})
+
+    def test_colours_are_hex(self):
+        self.assertEqual(mac_engine.hex_rgb((116, 217, 236, 255)), "#74d9ec")
+        self.assertEqual(mac_engine.hex_rgb("#ffcb80"), "#ffcb80")
+
+
+class PanelTest(unittest.TestCase):
+    def model(self, **changes):
+        values = dict(provider="codex", letter="X", title="Codex", status="2 个在工作",
+                      quota=(("2小时", 62.0, ""), ("6天", None, "")), tps=41.24, bubbles=(),
+                      status_tone="live", forecast="按当前速度可用到重置", forecast_tone="ok",
+                      today_tokens=1.2e9, today_cost=97.3, local_tps=5.06)
+        values.update(changes)
+        return agent_panel.PanelModel(**values)
+
+    def test_columns_tps_and_status(self):
+        view = mac_engine.panel_view(self.model(), 1000.0)
+        first, second = view["columns"]
+        self.assertEqual((first["label"], first["value"], first["unit"], first["fraction"]), ("2小时", "62", "%", 0.62))
+        self.assertEqual((second["value"], second["fraction"]), ("—", None))
+        self.assertTrue(first["color"].startswith("#"))
+        self.assertEqual(view["tps"], {"label": "总 TPS", "value": "41.2", "unit": "tok/s", "note": "本机 5.1"})
+        self.assertEqual(view["tone_color"], mac_engine.STATUS_COLORS["live"])
+        self.assertIn("$", view["tokens"])
+
+    def test_credits_replace_the_used_up_figure(self):
+        view = mac_engine.panel_view(self.model(quota=(("2小时", 0.0, "购买额度"),), quota_figures=(("58.9", "K"),),
+                                                quota_tones=("paid",)), 1000.0)
+        column = view["columns"][0]
+        self.assertEqual((column["value"], column["unit"], column["note"], column["tone"]), ("58.9", "K", "购买额度", "paid"))
+
+    def test_gemini_has_no_tps_column(self):
+        self.assertIsNone(mac_engine.panel_view(self.model(provider="gemini", letter="G"), 1000.0)["tps"])
+
+    def test_bubbles_carry_their_source_colour(self):
+        bubble = agent_panel.BubbleModel("k", "重构设置页", "编辑", "X", True, members=(("X", True), ("X", False)),
+                                         waiting="asked")
+        view = mac_engine.panel_view(self.model(bubbles=(bubble,)), 1000.0)
+        self.assertEqual(view["bubbles"][0]["count"], 2)
+        self.assertEqual(view["bubbles"][0]["waiting"], "asked")
+        self.assertTrue(view["bubbles"][0]["color"].startswith("#"))
+
+    def test_chart_carries_the_pace_forward_to_empty_or_reset(self):
+        line = agent_panel.BurnSeries("5 小时", 0, ((0.0, 80.0), (3600.0, 60.0)), rate=20.0, reset_at=5400.0, letter="X")
+        chart = agent_panel.BurnChart(0.0, 7200.0, 3600.0, (line,))
+        series = mac_engine.chart_view(chart, 3600.0)["series"][0]
+        self.assertEqual(series["points"][-1], [3600.0, 60.0])
+        self.assertEqual(series["forecast"], [[3600.0, 60.0], [5400.0, 50.0]])     # stops at the reset
+
+    def test_idle_lines_have_no_forecast_and_empty_charts_none(self):
+        line = agent_panel.BurnSeries("每周", 1, ((0.0, 90.0),), rate=5.0, letter="X", idle=True)
+        chart = agent_panel.BurnChart(0.0, 7200.0, 3600.0, (line,))
+        self.assertEqual(mac_engine.chart_view(chart, 0.0)["series"][0]["forecast"], [])
+        self.assertIsNone(mac_engine.chart_view(agent_panel.BurnChart(0.0, 1.0, 0.0, ()), 0.0))
+        self.assertIsNone(mac_engine.chart_view(None, 0.0))
+
+
+class CommandTest(unittest.TestCase):
+    def setUp(self):
+        self.stream = io.StringIO()
+        self.tray, self.icons = FakeTray(), icons()
+        self.engine = mac_engine.Engine(self.tray, self.icons, mac_engine.Output(self.stream))
+        self.engine.prefs = {}
+
+    def sent(self):
+        return [json.loads(line) for line in self.stream.getvalue().splitlines()]
+
+    def test_an_open_panel_puts_its_source_on_the_fastest_tier(self):
+        self.engine.handle({"cmd": "panel", "provider": "grok"}, 1.0)
+        self.assertTrue(self.icons["grok"].details_visible)
+        self.assertFalse(self.icons["codex"].details_visible)
+        self.assertTrue(self.tray.wake.is_set())
+        self.engine.handle({"cmd": "panel", "provider": None}, 2.0)
+        self.assertFalse(self.icons["grok"].details_visible)
+
+    def test_an_open_menu_does_too(self):
+        self.engine.handle({"cmd": "menu", "provider": "codex", "open": True}, 1.0)
+        self.assertTrue(self.icons["codex"].hover_open)
+        self.engine.handle({"cmd": "menu", "provider": "codex", "open": False}, 1.0)
+        self.assertFalse(self.icons["codex"].hover_open)
+
+    def test_refresh_reads_only_running_sources(self):
+        self.engine.handle({"cmd": "refresh", "providers": ["grok", "mimo"]}, 1.0)
+        self.engine.handle({"cmd": "refresh", "providers": ["mimo"]}, 1.0)
+        self.engine.handle({"cmd": "refresh", "providers": None}, 1.0)
+        self.assertEqual([keys for keys, _ in self.tray.scheduler.requests], [["grok"], None])
+
+    def test_settings_requests_are_checked(self):
+        self.engine.handle({"cmd": "settings", "open": True, "page": "detail", "detail": "nope", "range": 7}, 1.0)
+        self.assertEqual(self.engine.settings, {"page": "detail", "detail": None, "range": 30})
+        self.engine.handle({"cmd": "settings", "open": True, "page": "overview", "range": 1440}, 1.0)
+        self.assertEqual(self.engine.settings["range"], 1440)
+        self.engine.handle({"cmd": "settings", "open": False}, 1.0)
+        self.assertIsNone(self.engine.settings)
+
+    def test_startup_follows_the_switch(self):
+        self.engine.handle({"cmd": "set_startup", "on": True}, 1.0)
+        self.engine.handle({"cmd": "set_startup", "on": True}, 1.0)
+        self.assertTrue(self.tray.startup)
+
+    def test_a_refused_change_answers_with_its_reason(self):
+        import providers
+        original = providers.enabled_keys
+        providers.enabled_keys = lambda *args: ["codex"]
+        try:
+            self.engine.handle({"cmd": "set_menu_bar", "keys": ["mimo"], "id": "a"}, 1.0)
+            self.engine.handle({"cmd": "set_menu_bar", "keys": ["codex"], "id": "b"}, 1.0)
+        finally:
+            providers.enabled_keys = original
+        replies = {message["id"]: message for message in self.sent() if message["type"] == "result"}
+        self.assertFalse(replies["a"]["ok"])
+        self.assertTrue(replies["b"]["ok"])
+        self.assertEqual(self.tray.saved, [{"menu_bar": ["codex"]}])
+        self.assertEqual(self.engine.prefs["menu_bar"], ["codex"])
+
+    def test_bubbles_merge_and_split_through_the_tray(self):
+        calls = []
+        self.tray.merge = lambda first, second: calls.append(("merge", first, second)) or "m1"
+        self.tray.split = lambda key: calls.append(("split", key)) or ["a", "b"]
+        self.engine.handle({"cmd": "merge", "first": "a", "second": "b", "id": 1}, 1.0)
+        self.engine.handle({"cmd": "split", "key": "m1", "id": 2}, 1.0)
+        self.assertEqual(calls, [("merge", "a", "b"), ("split", "m1")])
+        self.assertEqual([m["text"] for m in self.sent() if m["type"] == "result"], ["m1", "2"])
+
+    def test_unknown_commands_and_quit(self):
+        self.engine.handle({"cmd": "fly"}, 1.0)
+        self.assertFalse(self.engine.done)
+        self.engine.handle({"cmd": "quit"}, 1.0)
+        self.assertTrue(self.engine.done)
+
+    def test_state_is_sent_only_when_it_changed(self):
+        views = iter([{"items": [1]}, {"items": [1]}, {"items": [2]}])
+        self.engine.state = lambda now: next(views)
+        self.engine.send_icons = lambda now: None
+        for moment in (1.0, 2.0, 3.0):
+            self.engine.publish(moment)
+        states = [message for message in self.sent() if message["type"] == "state"]
+        self.assertEqual([message["items"] for message in states], [[1], [2]])
+
+
+class ReaderTest(unittest.TestCase):
+    def test_lines_become_commands_and_the_end_is_none(self):
+        inbox = queue.Queue()
+        mac_engine.read_commands(io.StringIO('{"cmd":"panel"}\n\nnot json\n[1]\n{"cmd":"quit"}\n'), inbox)
+        self.assertEqual([inbox.get_nowait() for _ in range(3)], [{"cmd": "panel"}, {"cmd": "quit"}, None])
+
+
+if __name__ == "__main__":
+    unittest.main()
