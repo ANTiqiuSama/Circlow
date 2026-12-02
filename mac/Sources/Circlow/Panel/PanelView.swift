@@ -4,8 +4,8 @@ import SwiftUI
 ///
 ///     ● Codex                                  [可用购买额度]
 ///     (ring)    ● 5 小时        ● 每周
-///     3:11      58.9 K          84 %
-///     后重置     ▬▬▬▬            ▬▬▬▬
+///      2.9h     58.9 K          84 %
+///               ▬▬▬▬            ▬▬▬▬
 ///               购买额度         6天22小时后重置
 ///     ┌ 剩余 ─────────────────── 41.2 tok/s · 28.5M · $5.64 ┐
 ///     └ chart ──────────────────────────────────────────────┘
@@ -190,7 +190,7 @@ struct Insight: Equatable, Identifiable {
             out.append(Insight(id: "banner", symbol: "info.circle.fill", color: Palette.text3, text: model.banner))
         }
         if !model.intel.isEmpty {
-            let text = model.intel.prefix(3).map { "\($0.name) \($0.score)" }.joined(separator: " · ")
+            let text = model.intel.prefix(2).map { "\($0.name) \($0.score)" }.joined(separator: " · ")
             out.append(Insight(id: "iq", symbol: "brain.head.profile", color: Palette.text3, text: "智商 " + text))
         }
         return Array(out.prefix(3))

@@ -125,8 +125,8 @@ struct QuotaRing: View {
     }
 }
 
-/// The ring's centre: when its window resets ("3:11" / "6.9天" over
-/// "后重置"); without a reset time, the share left.
+/// The ring's centre: when its window resets ("2.9h", "45m", "5.8d");
+/// without a reset time, the share left.
 private struct CenterReading: View {
     let column: QuotaColumn?
     let now: Double
@@ -135,25 +135,15 @@ private struct CenterReading: View {
     var body: some View {
         VStack(spacing: 0) {
             if let reset = column?.resetAt, reset > now {
-                let parts = ResetText.parts(reset - now)
-                // The largest unit big ("2小时", "5天"); the next one with the caption ("50分后重置").
-                (Text("\(parts[0].number)").font(.digits(24 * scale))
-                    + Text(parts[0].unit).font(.system(size: 11 * scale, weight: .semibold)))
+                let figure = ResetText.short(reset - now)
+                (Text(figure.number).font(.digits(28 * scale))
+                    + Text(figure.unit).font(.system(size: 14 * scale, weight: .semibold)))
                     .foregroundStyle(Palette.text)
                     .contentTransition(.numericText())
-                Text(parts.dropFirst().map { "\($0.number)\($0.unit)" }.joined() + "后重置")
-                    .font(.system(size: 9, weight: .medium).monospacedDigit())
-                    .foregroundStyle(Palette.text3)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .frame(maxWidth: 50 * scale)     // the circle is narrower below its centre
             } else if let fraction = column?.fraction {
-                Text("\(Int((fraction * 100).rounded()))")
-                    .font(.digits(24 * scale))
+                (Text("\(Int((fraction * 100).rounded()))").font(.digits(28 * scale))
+                    + Text("%").font(.system(size: 14 * scale, weight: .semibold)))
                     .foregroundStyle(Palette.text)
-                Text("% 剩余")
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(Palette.text3)
             } else {
                 Text("—").font(.digits(24 * scale)).foregroundStyle(Palette.text3)
             }
@@ -164,16 +154,21 @@ private struct CenterReading: View {
 }
 
 enum ResetText {
-    /// A reset `seconds` away in its two largest units, never a clock-like
-    /// "2:58": (2, "小时") (58, "分"), (4, "天") (2, "小时"), or (45, "分钟").
-    /// Rounded up, so it never suggests an early reset.
-    static func parts(_ seconds: Double) -> [(number: Int, unit: String)] {
+    /// A reset `seconds` away as one figure and one unit letter, never a
+    /// clock-like "2:58": "45m", "2.9h", "17h", "5.8d". Rounded up, so it
+    /// never promises an earlier reset than the real one.
+    static func short(_ seconds: Double) -> (number: String, unit: String) {
         let minutes = max(1, Int((seconds / 60).rounded(.up)))
-        if minutes < 60 { return [(minutes, "分钟")] }
-        let hours = minutes / 60, rest = minutes % 60
-        if hours < 24 { return rest == 0 ? [(hours, "小时")] : [(hours, "小时"), (rest, "分")] }
-        let days = hours / 24, spare = hours % 24
-        return spare == 0 ? [(days, "天")] : [(days, "天"), (spare, "小时")]
+        if minutes < 60 { return ("\(minutes)", "m") }
+        let hours = Double(minutes) / 60
+        if hours < 48 { return (figure(hours), "h") }
+        return (figure(hours / 24), "d")
+    }
+
+    /// One decimal below ten ("2.9"), whole numbers above ("17").
+    private static func figure(_ value: Double) -> String {
+        let tenths = (value * 10).rounded(.up) / 10
+        return tenths < 10 ? String(format: "%.1f", tenths) : "\(Int(value.rounded(.up)))"
     }
 }
 

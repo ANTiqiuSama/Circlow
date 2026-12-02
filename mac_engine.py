@@ -167,9 +167,48 @@ def panel_forecast(model, snapshot) -> tuple[str, str]:
     return model.forecast, model.forecast_tone
 
 
-def panel_view(model, now: float, snapshot=None) -> dict:
+# Each source's models, by the IQ board's maker names (model_iq.maker).
+SOURCE_MAKERS = {"claude": ("anthropic",), "codex": ("openai",), "gemini": ("google",), "grok": ("xai",),
+                 "mimo": ("xiaomi",)}
+INTEL_SHOWN = 2        # models on the panel's IQ line
+
+
+def usable_makers(tray) -> set[str]:
+    """Makers whose models can be used now: an enabled source not waiting for
+    a reset (bought credit or work still going counts), and not signed out
+    unless it is plainly at work."""
+    from refresh_scheduler import signed_out
+    makers: set[str] = set()
+    for key, snapshot in tray.snapshots.items():
+        state, _empty = tray.exhausted_state(key)
+        if state == "blocked":
+            continue
+        if signed_out(snapshot.error) and not tray.source_working(key):
+            continue
+        makers.update(SOURCE_MAKERS.get(key, ()))
+    return makers
+
+
+def usable_intel(tray, model) -> list[dict] | None:
+    """The IQ line: the best coding score of each maker the user can use now,
+    the top INTEL_SHOWN. None leaves tray_app's line (no scores read yet)."""
+    import model_iq
+    import settings_view as view
+    state = getattr(tray, "iq_state", None)
+    if state is None or not model.intel:
+        return None
+    running = {item[0] for item in model.intel if len(item) > 3 and item[3]}
+    makers = usable_makers(tray)
+    best = [score for score in model_iq.best_per_maker(state.scores()) if model_iq.maker(score) in makers]
+    return [{"name": score.short, "score": model_iq.score_text(score),
+             "color": view.GREEN if score.short in running else view.INK_2, "running": score.short in running}
+            for score in best[:INTEL_SHOWN]]
+
+
+def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None) -> dict:
     """mac/PROTOCOL.md `panel` from tray_app's PanelModel (and the source's
-    snapshot, which says whether it is signed out)."""
+    snapshot, which says whether it is signed out; the IQ line when the
+    engine chose it)."""
     import agent_panel
     import settings_view as view
     from icon_art import window_shade
@@ -205,8 +244,9 @@ def panel_view(model, now: float, snapshot=None) -> dict:
     elif model.column_iq:
         label, figure, caption, unit = (tuple(model.column_iq) + ("", "", "", ""))[:4]
         extra = {"label": label, "value": figure, "unit": unit, "note": caption}
-    intel = [{"name": name, "score": score, "color": view.GREEN if running else view.INK_2, "running": bool(running)}
-             for name, score, _tone, running in ((tuple(item) + ("", "", "", False))[:4] for item in model.intel)]
+    if intel is None:
+        intel = [{"name": name, "score": score, "color": view.GREEN if running else view.INK_2, "running": bool(running)}
+                 for name, score, _tone, running in ((tuple(item) + ("", "", "", False))[:4] for item in model.intel)]
     hints = [{"kind": kind, "text": text, "color": HINT_COLORS.get(kind, color_of(letter))}
              for kind, letter, text in (tuple(row)[:3] for row in model.hints) if text]
     bubbles = [{"key": bubble.key, "title": bubble.title, "doing": bubble.doing, "detail": bubble.detail,
@@ -736,7 +776,7 @@ class Engine:
         if self.panel is not None:
             try:                                  # a broken panel must not hold back the menu bar
                 model = self.tray.panel(self.panel)
-                panel = (panel_view(model, now, self.tray.snapshots.get(self.panel))
+                panel = (panel_view(model, now, self.tray.snapshots.get(self.panel), usable_intel(self.tray, model))
                          if model is not None else None)
             except Exception:
                 log.exception("engine: the %s panel could not be built", self.panel)

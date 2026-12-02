@@ -80,6 +80,7 @@ empty string, empty list and null.
   "banner": "",                     // a notice line (the Codex reset outlook, only at a 24 h chance of 50 % or more)
   "banner_alert": "",               // non-empty: the banner is highlighted, this is its badge
   "intel": [{"name": "GPT-5.5", "score": "71", "color": "#…", "running": true}],
+                                    // the two best coding scores among makers usable now, one per maker
   "intel_note": "",
   "columns": [                      // quota windows, at most 3, then TPS
     {"label": "2 小时 10 分", "name": "5 小时", "reset_at": 1764667800.0,

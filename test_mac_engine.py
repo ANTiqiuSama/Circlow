@@ -135,6 +135,30 @@ class PanelTest(unittest.TestCase):
         fresh = SimpleNamespace(stale=False, error=None)
         self.assertEqual(mac_engine.panel_view(self.model(), 1000.0, fresh)["forecast"], "按当前速度可用到重置")
 
+    def test_iq_line_keeps_the_two_best_usable_makers(self):
+        import model_iq
+        scores = [model_iq.ModelScore("a", "claude-opus-5.5", "anthropic", 96.0),
+                  model_iq.ModelScore("b", "gpt-6.2-astra", "openai", 97.0),
+                  model_iq.ModelScore("c", "claude-sonnet-5.5", "anthropic", 95.0),
+                  model_iq.ModelScore("d", "gemini-4-pro", "google", 94.0),
+                  model_iq.ModelScore("e", "grok-5", "xai", 90.0),
+                  model_iq.ModelScore("f", "deepseek-v4", "deepseek", 99.0)]
+        states = {"claude": None, "codex": "blocked", "gemini": None, "grok": None}
+        signed = {"grok": "未登录 Grok，可在设置 → 来源登录"}
+        tray = SimpleNamespace(
+            snapshots={key: SimpleNamespace(error=signed.get(key)) for key in states},
+            exhausted_state=lambda key: (states[key], ()), source_working=lambda key: False,
+            iq_state=SimpleNamespace(scores=lambda: scores))
+        model = self.model(intel=(("Opus 5.5", "96", "ok", True), ("GPT-6.2 Astra", "97", "ok", False)))
+        intel = mac_engine.usable_intel(tray, model)
+        # Codex waits for its reset, Grok is signed out, DeepSeek is no source here; one model per maker.
+        self.assertEqual([(item["name"], item["running"]) for item in intel], [("Opus 5.5", True), ("Gemini 4 Pro", False)])
+        view = mac_engine.panel_view(model, 1000.0, None, intel)
+        self.assertEqual([item["name"] for item in view["intel"]], ["Opus 5.5", "Gemini 4 Pro"])
+        states["codex"] = "paid"                    # bought credit: GPT can be used
+        self.assertEqual([item["name"] for item in mac_engine.usable_intel(tray, model)], ["GPT-6.2 Astra", "Opus 5.5"])
+        self.assertIsNone(mac_engine.usable_intel(tray, self.model()))     # nothing read yet: tray_app's note stays
+
     def test_chart_carries_the_pace_forward_to_empty_or_reset(self):
         line = agent_panel.BurnSeries("5 小时", 0, ((0.0, 80.0), (3600.0, 60.0)), rate=20.0, reset_at=5400.0, letter="X")
         chart = agent_panel.BurnChart(0.0, 7200.0, 3600.0, (line,))
