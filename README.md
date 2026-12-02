@@ -94,19 +94,25 @@ python -m venv .venv
 
 ### macOS 菜单栏版本
 
-macOS 12+、Python 3.12：
+macOS 14+、Python 3.12、Swift 6（Xcode 或命令行工具）：
 
 ```bash
-git clone https://github.com/ANTiqiuSama/CodexQuotaTray.git
-cd CodexQuotaTray
+git clone https://github.com/ANTiqiuSama/Circlow.git
+cd Circlow
 python3 -m venv .venv-macos
 .venv-macos/bin/python -m pip install -r requirements-macos.txt
-.venv-macos/bin/python -X utf8 mac_menu.py
 
-# 在 Mac 上测试并构建 CodexQuotaTray.app
+# 在 Mac 上测试并构建 Circlow.app
 bash build-macos.sh
-open dist-macos/CodexQuotaTray.app
+open dist-macos/Circlow.app
 ```
+
+Mac 版由两个程序组成，打包在同一个 `.app` 里（消息格式见 `mac/PROTOCOL.md`）：
+
+- **界面**（`mac/`，SwiftUI + AppKit）：菜单栏图标、点击展开的 Liquid Glass 面板、右键菜单、设置窗口和系统通知。它本身不读额度，只显示引擎发来的内容。
+- **引擎**（`mac_engine.py`，与 Windows 托盘同一套 Python 读取代码）：由界面作为子进程启动（`Contents/MacOS/circlow-engine --engine`），经标准输入输出逐行收发 JSON；只在内容变化时发送，交换过程不写磁盘。界面退出时引擎随之保存并结束；引擎意外退出时界面会自动重启它。
+
+所以 Windows 端更新的读取逻辑，同步到 Mac 后直接生效，不用改界面。开发时可以用 `CIRCLOW_ENGINE_CMD` 让界面启动源码里的引擎，例如 `CIRCLOW_ENGINE_CMD=".venv-macos/bin/python -X utf8 mac_menu.py --engine" mac/.build/debug/Circlow`。
 
 也可从仓库的 **Actions → macOS menu bar build** 下载 Apple Silicon（arm64）或 Intel（x86_64）构建产物。工作流在 macOS runner 上生成 `.app` 并上传 ZIP；当前构建使用临时签名，未做 Apple 公证，首次打开可能需要在 macOS 安全设置中允许。该版本的实际菜单栏交互仍需 Mac 实机验收。
 
@@ -611,7 +617,9 @@ settings_view.py      设置页的可视化：来源卡片、输出柱状图、�
 hover_check.py        任务面板窗口显示自检
 mimo_usage.py         MiMo 控制台读取、登录、Credits 账本与年度节奏
 tray_app.py           程序入口、菜单、线程协调与登录启动项
-mac_menu.py           macOS 原生菜单栏入口、后台读取与菜单明细
+mac/                  macOS 界面（SwiftUI）：菜单栏、面板、设置窗口；mac/PROTOCOL.md 是它与引擎的消息格式
+mac_engine.py         macOS 引擎：无界面运行同一套读取代码，经管道向 SwiftUI 界面发送显示内容
+mac_menu.py           macOS 命令行入口（--engine 等）与菜单明细；旧的 AppKit 菜单栏入口保留作后备
 tray_icons.py         托盘 / 菜单栏共用的图标状态：分环、倒计时、TPS 与旧数据说明
 build-macos.sh        macOS 测试与 .app 构建入口
 macos-signing-identity.sh  为本机构建创建固定的代码签名身份（一次性，见上文）

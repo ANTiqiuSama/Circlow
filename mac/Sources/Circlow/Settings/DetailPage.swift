@@ -1,0 +1,187 @@
+import SwiftUI
+
+/// One source's 额度详情, pushed over 概览.
+struct DetailPage: View {
+    let model: DetailModel
+    @Environment(SettingsNav.self) private var nav
+    @Environment(\.layoutWidth) private var width
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                BackButton { nav.back() }
+                Spacer(minLength: 8)
+                if model.options.count > 1 {
+                    ViewThatFits(in: .horizontal) {
+                        PillPicker(options: model.options.map { ($0.key, $0.name) }, selection: sourceBinding)
+                        sourceMenu
+                    }
+                }
+            }
+
+            header
+
+            if !model.windows.isEmpty {
+                LazyVGrid(columns: FillColumns.make(width: width, minimum: 280, items: model.windows.count),
+                          alignment: .leading, spacing: 12) {
+                    ForEach(model.windows) { window in
+                        WindowCard(window: window, color: .hex(model.color))
+                    }
+                }
+            }
+
+            if !model.forecast.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "chart.line.downtrend.xyaxis")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.hex(model.forecastColor, Palette.text2))
+                    Text(model.forecast)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .surfaceCard(radius: 12)
+            }
+
+            if !model.metrics.isEmpty {
+                LazyVGrid(columns: FillColumns.make(width: width, minimum: 170, items: model.metrics.count),
+                          alignment: .leading, spacing: 12) {
+                    ForEach(model.metrics) { metric in
+                        MetricCard(metric: metric, prominent: false)
+                    }
+                }
+            }
+
+            if !model.groups.isEmpty {
+                LazyVGrid(columns: FillColumns.make(width: width, minimum: 320, items: model.groups.count),
+                          alignment: .leading, spacing: 12) {
+                    ForEach(model.groups) { group in
+                        GroupCard(group: group)
+                    }
+                }
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 12) {
+            SourceMark(color: .hex(model.color, Palette.text), letter: model.name, size: 40)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(model.name)
+                    .font(.system(size: 24, weight: .bold))
+                    .tracking(-0.3)
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                if !model.status.isEmpty {
+                    HStack(spacing: 6) {
+                        ColorDot(color: .hex(model.statusColor, Palette.text2), size: 6)
+                        Text(model.status)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.text2)
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+    }
+
+    private var sourceMenu: some View {
+        Menu {
+            ForEach(model.options) { option in
+                Button(option.name) { nav.showDetail(option.key) }
+            }
+        } label: {
+            Text(model.options.first { $0.key == (nav.detailKey ?? model.key) }?.name ?? model.name)
+        }
+        .menuStyle(.button)
+        .circlowButton(.secondary)
+        .fixedSize()
+    }
+
+    private var sourceBinding: Binding<String> {
+        Binding(get: { nav.detailKey ?? model.key }, set: { nav.showDetail($0) })
+    }
+}
+
+/// A quota window: a large ring with the remaining value in it, the title
+/// and when it resets beside it.
+private struct WindowCard: View {
+    let window: DetailWindow
+    let color: Color
+
+    var body: some View {
+        let tint = window.warn ? Palette.warning : color
+        HStack(alignment: .center, spacing: 16) {
+            ZStack {
+                if let fraction = window.fraction {
+                    RingGauge(fraction: fraction, color: tint, lineWidth: 7)
+                } else {
+                    Circle().fill(Color.white.opacity(0.04))
+                }
+                Text(window.value)
+                    .font(.figure(window.value.count > 4 ? 15 : 19))
+                    .foregroundStyle(window.warn ? Palette.warning : Palette.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .padding(.horizontal, 10)
+                    .contentTransition(.numericText())
+            }
+            .frame(width: 84, height: 84)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(window.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(2)
+                NoteText(window.reset, color: window.warn ? Palette.warning.opacity(0.9) : Palette.text3,
+                         font: .system(size: 12))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .surfaceCard(radius: 14)
+    }
+}
+
+private struct GroupCard: View {
+    let group: DetailGroup
+
+    var body: some View {
+        SectionCard(title: group.title.isEmpty ? nil : group.title) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(group.rows) { row in
+                    if row.id > 0 { Hairline() }
+                    LabeledValueRow(row: row)
+                        .padding(.vertical, 7)
+                }
+            }
+        }
+    }
+}
+
+/// label on the left, value on the right (wrapping under the label when
+/// both don't fit on one line).
+struct LabeledValueRow: View {
+    let row: LabeledValue
+
+    var body: some View {
+        let valueColor = row.warn ? Palette.warning : Palette.text
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(row.label).foregroundStyle(Palette.text2).lineLimit(1)
+                Spacer(minLength: 12)
+                Text(row.value).foregroundStyle(valueColor).lineLimit(1).monospacedDigit()
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(row.label).foregroundStyle(Palette.text2).lineLimit(1)
+                Text(row.value)
+                    .foregroundStyle(valueColor)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.system(size: 13))
+    }
+}

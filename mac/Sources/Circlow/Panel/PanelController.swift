@@ -1,0 +1,364 @@
+import AppKit
+import SwiftUI
+
+enum PanelMetrics {
+    static let width: CGFloat = 420
+    static let radius: CGFloat = 26
+    /// Gap between the menu bar and the panel's top edge.
+    static let gap: CGFloat = 6
+    static let screenMargin: CGFloat = 8
+}
+
+/// A borderless, non-activating panel that keeps the frame it is given.
+/// It never becomes key: Liquid Glass in a key window is drawn lighter, and
+/// the card should be as dark as LumaCenter's.
+final class CirclowPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
+/// The click-to-open card under a status item. A click on the item opens
+/// it; another click on the item or a click anywhere else closes it and the
+/// item returns to its normal, unpressed look. The card keeps its content
+/// while hidden, so opening it again shows at once.
+@MainActor
+final class PanelController {
+    /// The status item button of a key (nil when hidden or gone).
+    var button: (String) -> NSStatusBarButton? = { _ in nil }
+    /// Whether the pointer is over one of our status items.
+    var pointerOnItem: () -> Bool = { false }
+
+    private let store: AppStore
+    private let actions: AppActions
+    private var panel: CirclowPanel?
+    private var monitors: [Any] = []
+    private var contentHeight: CGFloat = 200
+    private var positionRetries = 0
+    private var retryWork: DispatchWorkItem?
+    private var closing = false
+    private var highlighted: NSStatusBarButton?
+    /// The panel is ordered in invisibly first, so SwiftUI lays it out; it
+    /// fades in once the open source's content has reported its height.
+    private var revealed = false
+    private var revealing = false
+    private var revealFallback: DispatchWorkItem?
+    /// Where the card was last sent (its frame mid-animation differs).
+    private var target: NSRect?
+    /// The last height report: which source it measured, and whether that
+    /// source's panel (not the placeholder) was in it.
+    private var measured: (key: String?, ready: Bool) = (nil, false)
+
+    /// Development: `CIRCLOW_PIN=1` keeps the panel open (no outside-click close).
+    private let pinned = ProcessInfo.processInfo.environment["CIRCLOW_PIN"] != nil
+    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    private(set) var openKey: String?
+
+    init(store: AppStore, actions: AppActions) {
+        self.store = store
+        self.actions = actions
+    }
+
+    func toggle(_ key: String) {
+        Log.debug("panel toggle \(key): open=\(openKey ?? "-") closing=\(closing)")
+        if openKey == key && !closing {
+            close()
+        } else {
+            open(key)
+        }
+    }
+
+    func open(_ key: String) {
+        guard button(key) != nil else { return }
+        let panel = self.panel ?? makePanel()
+        self.panel = panel
+        if closing {
+            closing = false
+            if store.openPanelKey == key, let frame = targetFrame(for: key) {
+                // Clicked again while fading out: fade straight back in.
+                openKey = key
+                target = frame
+                setHighlight(button(key))
+                installMonitors()
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = reduceMotion ? 0 : 0.12
+                    panel.animator().alphaValue = 1
+                    panel.animator().setFrame(frame, display: true)
+                }
+                actions.send(Cmd.panel(key))
+                return
+            }
+            panel.orderOut(nil)
+        }
+        if !panel.isVisible { revealed = false }
+        // Another source while the card is up cross-fades; otherwise no motion inside.
+        let switching = revealed && store.openPanelKey != key
+        openKey = key
+        if switching {
+            withAnimation(Motion.page) { store.openPanelKey = key }
+        } else {
+            store.openPanelKey = key
+        }
+        positionRetries = 0
+        setHighlight(button(key))
+        reposition()
+        actions.send(Cmd.panel(key))
+    }
+
+    /// Fades out (0.14 s, drifting 4 pt up), then hides.
+    func close() {
+        guard openKey != nil, !closing else { return }
+        openKey = nil
+        retryWork?.cancel()
+        retryWork = nil
+        removeMonitors()
+        setHighlight(nil)
+        actions.send(Cmd.panel(nil))
+        revealFallback?.cancel()
+        revealFallback = nil
+        target = nil
+        guard let panel, panel.isVisible, revealed else {
+            panel?.orderOut(nil)
+            return
+        }
+        closing = true
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = reduceMotion ? 0 : 0.14
+            panel.animator().alphaValue = 0
+            panel.animator().setFrame(panel.frame.offsetBy(dx: 0, dy: reduceMotion ? 0 : 4), display: true)
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.closing else { return }
+                self.closing = false
+                panel.orderOut(nil)
+            }
+        })
+    }
+
+    /// Items changed: close when the open item is gone or hidden, else
+    /// follow its button (other items may have changed width).
+    func itemsChanged() {
+        guard let key = openKey else { return }
+        if store.item(key)?.visible != true || button(key) == nil {
+            close()
+        } else {
+            setHighlight(button(key))
+            reposition()
+        }
+    }
+
+    private func setHighlight(_ button: NSStatusBarButton?) {
+        if highlighted !== button { highlighted?.highlight(false) }
+        highlighted = button
+        button?.highlight(true)
+    }
+
+    // MARK: Window
+
+    private func makePanel() -> CirclowPanel {
+        let panel = CirclowPanel(
+            contentRect: NSRect(x: 0, y: 0, width: PanelMetrics.width, height: contentHeight),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: true)
+        panel.isFloatingPanel = true
+        panel.level = .statusBar
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.hidesOnDeactivate = false
+        panel.isMovable = false
+        panel.isReleasedWhenClosed = false
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = true
+        panel.animationBehavior = .none
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        panel.appearance = NSAppearance(named: .darkAqua)
+
+        let root = PanelRoot(onHeight: { [weak self] height, key, ready in
+            self?.contentHeightChanged(height, key: key, ready: ready)
+        })
+        .environment(store)
+        .environment(\.appActions, actions)
+
+        let hosting = FirstMouseHostingView(rootView: root)
+        // The controller sizes the window itself (anchored at its top edge).
+        hosting.sizingOptions = []
+        hosting.frame = NSRect(x: 0, y: 0, width: PanelMetrics.width, height: contentHeight)
+        panel.contentView = PanelBackdrop.make(content: hosting, radius: PanelMetrics.radius)
+        return panel
+    }
+
+    private func contentHeightChanged(_ height: CGFloat, key: String?, ready: Bool) {
+        let rounded = height.rounded(.up)
+        let changed = abs(rounded - contentHeight) >= 0.5
+        if changed { contentHeight = rounded }
+        measured = (key, ready)
+        if !revealed, ready, key != nil, key == openKey, panel?.isVisible == true {
+            reveal()
+        } else if changed {
+            reposition()
+        }
+    }
+
+    /// Places the panel centred under the open item's button, clamped to
+    /// the visible frame of that screen, with its top edge fixed. The first
+    /// time, it is ordered in invisibly and revealed once its content has
+    /// its real height (so it never shows half-sized first). A status item
+    /// created a moment ago has no position yet: then try again shortly.
+    private func reposition() {
+        guard let panel, let key = openKey, !closing else { return }
+        guard let frame = targetFrame(for: key) else {
+            scheduleRetry()
+            return
+        }
+        if !panel.isVisible {
+            target = frame
+            panel.alphaValue = 0
+            panel.ignoresMouseEvents = true
+            panel.setFrame(frame, display: true)
+            panel.orderFrontRegardless()
+            installMonitors()
+            if measured.key == key && measured.ready {
+                // Laid out for this source before (re-opened): its height is known.
+                reveal()
+            } else {
+                scheduleRevealFallback()
+            }
+        } else if frame != target {
+            target = frame
+            if revealing {
+                // Still fading in: glide to the new frame instead of jumping.
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = reduceMotion ? 0 : 0.12
+                    panel.animator().setFrame(frame, display: true)
+                }
+            } else {
+                panel.setFrame(frame, display: true)
+                if revealed { panel.invalidateShadow() }
+            }
+        }
+    }
+
+    /// Fades in (0.2 s, rising 10 pt) at the measured height.
+    private func reveal() {
+        guard let panel, let key = openKey, !closing, !revealed, let frame = targetFrame(for: key) else { return }
+        revealed = true
+        revealing = true
+        target = frame
+        revealFallback?.cancel()
+        revealFallback = nil
+        panel.ignoresMouseEvents = false
+        panel.setFrame(reduceMotion ? frame : frame.offsetBy(dx: 0, dy: -10), display: true)
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = reduceMotion ? 0 : 0.2
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.33, 1, 0.68, 1)
+            panel.animator().alphaValue = 1
+            panel.animator().setFrame(frame, display: true)
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                self?.revealing = false
+                self?.panel?.invalidateShadow()
+            }
+        })
+    }
+
+    /// The source's panel has not arrived in time: show the placeholder.
+    private func scheduleRevealFallback() {
+        revealFallback?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.revealFallback = nil
+                self?.reveal()
+            }
+        }
+        revealFallback = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+    }
+
+    private func targetFrame(for key: String) -> NSRect? {
+        guard let button = button(key), let buttonWindow = button.window,
+              buttonWindow.frame.width > 0 else { return nil }
+        let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        guard let screen = buttonWindow.screen ?? NSScreen.screens.first(where: { $0.frame.intersects(anchor) })
+        else { return nil }
+        let visible = screen.visibleFrame
+        let margin = PanelMetrics.screenMargin
+        let width = PanelMetrics.width
+        let top = min(anchor.minY, visible.maxY) - PanelMetrics.gap
+        let available = top - visible.minY - margin
+        guard anchor.width > 0, available >= 120 else { return nil }
+        let height = min(max(contentHeight, 60), available)
+        var x = anchor.midX - width / 2
+        x = min(max(x, visible.minX + margin), visible.maxX - width - margin)
+        return NSRect(x: x.rounded(), y: (top - height).rounded(), width: width, height: height.rounded())
+    }
+
+    private func scheduleRetry() {
+        let limit = pinned ? 200 : 20
+        guard positionRetries < limit, retryWork == nil else {
+            if positionRetries >= limit { close() }
+            return
+        }
+        positionRetries += 1
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.retryWork = nil
+                self?.reposition()
+            }
+        }
+        retryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
+    }
+
+    // MARK: Closing on outside clicks (and Esc while the app is active)
+
+    private func installMonitors() {
+        removeMonitors()
+        let mouse: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if !pinned, let global = NSEvent.addGlobalMonitorForEvents(matching: mouse, handler: { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.pointerOnItem() else { return }
+                self.close()
+            }
+        }) {
+            monitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mouse.union(.keyDown), handler: { [weak self] event in
+            // Only plain values cross into the main-actor check.
+            let type = event.type
+            let keyCode = event.keyCode
+            let windowNumber = event.windowNumber
+            let consumed = MainActor.assumeIsolated {
+                self?.handleLocal(type: type, keyCode: keyCode, windowNumber: windowNumber) ?? false
+            }
+            return consumed ? nil : event
+        }) {
+            monitors.append(local)
+        }
+    }
+
+    /// Returns true when the event is consumed (Esc).
+    private func handleLocal(type: NSEvent.EventType, keyCode: UInt16, windowNumber: Int) -> Bool {
+        if type == .keyDown {
+            guard keyCode == 53 else { return false } // Esc
+            close()
+            return true
+        }
+        if let panel, windowNumber == panel.windowNumber { return false }
+        // A click on one of our items: its own action toggles or switches.
+        if pointerOnItem() || pinned { return false }
+        close()
+        return false
+    }
+
+    private func removeMonitors() {
+        for monitor in monitors { NSEvent.removeMonitor(monitor) }
+        monitors = []
+    }
+}
+
+/// Takes the first click even while the panel is not key.
+private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}

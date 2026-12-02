@@ -77,17 +77,23 @@ empty string, empty list and null.
   "tone": "live",                   // live | idle | stale | error | paid | blocked
   "tone_color": "#74d9ec",
   "tokens": "1.2B · $97.3",         // today's tokens and their cost beside the status
-  "banner": "",                     // a notice line across the top (e.g. Codex reset outlook)
+  "banner": "",                     // a notice line (the Codex reset outlook, only at a 24 h chance of 50 % or more)
   "banner_alert": "",               // non-empty: the banner is highlighted, this is its badge
   "intel": [{"name": "GPT-5.5", "score": "71", "color": "#…", "running": true}],
   "intel_note": "",
   "columns": [                      // quota windows, at most 3, then TPS
-    {"label": "2 小时 10 分", "value": "62", "unit": "%", "fraction": 0.62,
+    {"label": "2 小时 10 分", "name": "5 小时", "reset_at": 1764667800.0,
+     "value": "62", "unit": "%", "fraction": 0.62,
      "note": "", "color": "#…", "tone": ""}   // tone: "" | active | paid | blocked
+    // label: the countdown to the reset (or the window's name when none is known);
+    // name: the window's own name, omitted when it equals label;
+    // reset_at: when it resets, omitted when unknown. The app shows the soonest
+    // reset of all windows inside the quota rings and formats it itself.
   ],
   "tps": {"label": "TPS", "value": "41.2", "unit": "tok/s", "note": "本机 5.1"},   // or null
   "extra": {"label": "今日", "value": "1.2", "unit": "B", "note": ""},             // MiMo today / Grok IQ, or null
   "forecast": "按当前速度可用到重置", "forecast_tone": "ok", "forecast_color": "#…",
+                                    // old figures are not announced; a signed-out source says so here
   "hints": [{"kind": "wait", "text": "…", "color": "#…"}],
   "bubbles": [{"key": "c1", "title": "重构设置页", "doing": "编辑 settings_view.py", "detail": "",
                "color": "#…", "live": true, "waiting": "", "count": 1, "focus": true}],
@@ -109,12 +115,14 @@ Sent only while the window is open. `page` echoes what the app asked for.
   "page": "overview",
   "notice": "",                                       // e.g. "✓ 已自动保存", shown briefly in the footer
   "overview": {
-    "metrics": [{"title": "正在使用", "value": "Codex", "caption": "近 30 分钟 …", "color": "#…", "key": "codex"}],
+    "metrics": [{"title": "预计用尽", "value": "约 2 小时后用完", "caption": "Codex · 每周 · …", "color": "#…", "key": "codex"}],
+                                    // no "in use" tile: the source cards' chips say which one works
     "hidden": "",                                     // e.g. "菜单栏隐藏了 1 个来源图标"
     "sources": [                                      // 剩余额度, one row per source
       {"key": "codex", "name": "Codex", "color": "#…", "working": true,
        "note": "使用中", "warn": false,
-       "rows": [{"label": "5 小时", "value": "62%", "fraction": 0.62, "warn": false}]}
+       "rows": [{"label": "5 小时", "value": "62%", "fraction": 0.62, "warn": false,
+                 "reset_at": 1764667800.0}]}               // reset_at omitted when unknown
     ],
     "activity": {                                     // output tokens, stacked by source
       "range": 30, "ranges": [[30, "30 分钟"], [180, "3 小时"], [1440, "24 小时"]],

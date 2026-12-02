@@ -21,13 +21,27 @@ python3 -m venv .venv-macos
 
 bundle="dist-macos/Circlow.app"
 test -d "$bundle"
-# AppKit gives an app the macOS 26 Liquid Glass controls (the settings
-# window's NSSwitch) only when its executable says it was built with the 26
-# SDK; Python and PyInstaller's bootloader say 15. Record 26, keep the
-# minimum system version; older macOS ignores the field.
-executable="$bundle/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist")"
+# The app is two programs (mac/PROTOCOL.md): the SwiftUI front end (mac/)
+# is the bundle's executable, and PyInstaller's program, the quota readers,
+# becomes its child "circlow-engine" beside it. The bootloader finds its
+# Python files from the bundle, not from its own name.
+info="$bundle/Contents/Info.plist"
+executable_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info")"
+executable="$bundle/Contents/MacOS/$executable_name"
+mv "$executable" "$bundle/Contents/MacOS/circlow-engine"
+swift build -c release --package-path mac
+cp "$(swift build -c release --package-path mac --show-bin-path)/Circlow" "$executable"
+# AppKit gives an app the macOS 26 Liquid Glass look only when its
+# executable says it was built with the 26 SDK. An older SDK (CI's Xcode)
+# records less: record 26, keep the minimum system version; older macOS
+# ignores the field.
 minos="$(otool -l "$executable" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')"
-xcrun vtool -set-build-version macos "${minos:-11.0}" 26.0 -replace -output "$executable" "$executable"
+sdk="$(otool -l "$executable" | awk '/LC_BUILD_VERSION/{f=1} f&&/ sdk /{print $2; exit}')"
+if [[ "${sdk%%.*}" -lt 26 ]]; then
+  xcrun vtool -set-build-version macos "${minos:-14.0}" 26.0 -replace -output "$executable" "$executable"
+fi
+/usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion ${minos:-14.0}" "$info" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string ${minos:-14.0}" "$info"
 /usr/libexec/PlistBuddy -c 'Add :LSUIElement bool true' "$bundle/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName 环流' "$bundle/Contents/Info.plist" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c 'Add :CFBundleDisplayName string 环流' "$bundle/Contents/Info.plist"
@@ -37,7 +51,7 @@ xcrun vtool -set-build-version macos "${minos:-11.0}" 26.0 -replace -output "$ex
 # source, compiler, flags and output name, signed without a timestamp), so
 # its one "Always Allow" survives updates.
 mkdir -p work/keychain-helper
-clang -O2 -Wall -Wextra -Wno-deprecated-declarations -mmacosx-version-min="${minos:-11.0}" \
+clang -O2 -Wall -Wextra -Wno-deprecated-declarations -mmacosx-version-min=11.0 \
   -framework Security -framework CoreFoundation -o work/keychain-helper/circlow-keychain mac_keychain_helper.c
 cp work/keychain-helper/circlow-keychain "$bundle/Contents/MacOS/circlow-keychain"
 # Sign with the "Circlow Development" identity when the login keychain has

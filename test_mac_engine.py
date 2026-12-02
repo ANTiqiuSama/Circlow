@@ -99,6 +99,12 @@ class PanelTest(unittest.TestCase):
         column = view["columns"][0]
         self.assertEqual((column["value"], column["unit"], column["note"], column["tone"]), ("58.9", "K", "购买额度", "paid"))
 
+    def test_coding_scores_lead_with_the_running_model(self):
+        view = mac_engine.panel_view(self.model(intel=(("GPT-5.5", "71", "ok", True), ("Opus", "69", "ok", False))), 1000.0)
+        self.assertEqual([(item["name"], item["score"], item["running"]) for item in view["intel"]],
+                         [("GPT-5.5", "71", True), ("Opus", "69", False)])
+        self.assertNotEqual(view["intel"][0]["color"], view["intel"][1]["color"])
+
     def test_gemini_has_no_tps_column(self):
         self.assertIsNone(mac_engine.panel_view(self.model(provider="gemini", letter="G"), 1000.0)["tps"])
 
@@ -109,6 +115,25 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(view["bubbles"][0]["count"], 2)
         self.assertEqual(view["bubbles"][0]["waiting"], "asked")
         self.assertTrue(view["bubbles"][0]["color"].startswith("#"))
+
+    def test_codex_reset_notice_needs_half_a_chance(self):
+        low = mac_engine.panel_view(self.model(banner="Codex 重置 49%", banner_alert="官方预告"), 1000.0)
+        self.assertEqual((low["banner"], low["banner_alert"]), ("", ""))
+        high = mac_engine.panel_view(self.model(banner="Codex 重置 50%"), 1000.0)
+        self.assertEqual(high["banner"], "Codex 重置 50%")
+        self.assertEqual(mac_engine.panel_view(self.model(banner="Codex 重置 —"), 1000.0)["banner"], "")
+
+    def test_old_figures_are_not_announced_but_signing_out_is(self):
+        stale = SimpleNamespace(stale=True, error="读取超时")
+        view = mac_engine.panel_view(self.model(forecast="显示 09:12 的读数；读取超时", forecast_tone="warn"), 1000.0, stale)
+        self.assertEqual(view["forecast"], "")
+        view = mac_engine.panel_view(self.model(forecast="显示 12-01 09:12 的读数；读取超时"), 1000.0)
+        self.assertEqual(view["forecast"], "")
+        out = SimpleNamespace(stale=True, error="RuntimeError: 未登录 Codex，可在设置 → 来源登录")
+        view = mac_engine.panel_view(self.model(forecast="显示 09:12 的读数；未登录 Codex", forecast_tone="warn"), 1000.0, out)
+        self.assertEqual((view["forecast"], view["forecast_tone"]), ("未登录 Codex，可在设置 → 来源登录", "warn"))
+        fresh = SimpleNamespace(stale=False, error=None)
+        self.assertEqual(mac_engine.panel_view(self.model(), 1000.0, fresh)["forecast"], "按当前速度可用到重置")
 
     def test_chart_carries_the_pace_forward_to_empty_or_reset(self):
         line = agent_panel.BurnSeries("5 小时", 0, ((0.0, 80.0), (3600.0, 60.0)), rate=20.0, reset_at=5400.0, letter="X")

@@ -467,25 +467,35 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         snapshot = self.snapshots.get(provider)
         quota: list[tuple] = []
         tones: list[str] = []
+        names: list[str] = []          # per column: the window's name (the label is its countdown)
+        resets: list = []              # per column: when it resets (Unix time) or None
         # Window columns are titled by the time left until their reset; the
         # window name stays as a fallback when no reset is scheduled. Model
         # pools follow suit and name the model under the bar.
         if snapshot is not None and provider == "mimo":
             quota.append((reset_distance(snapshot.resets_at, now) or "套餐额度", snapshot.display_remaining, ""))
+            names.append("套餐额度")
+            resets.append(snapshot.resets_at)
         elif snapshot is not None and snapshot.pools and len(snapshot.pools) > 1:
             in_use = self.pool_keys(self.live_models(provider)) if self.source_working(provider) else set()
             for pool in snapshot.pools[:3]:
                 name = pool.get("label") or pool.get("key") or "额度"
                 countdown = reset_distance(pool.get("resets_at"), now)
                 quota.append((countdown or name, pool.get("remaining_percent"), name if countdown else ""))
+                names.append(name)
+                resets.append(pool.get("resets_at"))
                 tones.append("active" if countdown and pool.get("key") in in_use else "")
         elif snapshot is not None:
             quota.append((reset_distance(snapshot.resets_at, now) or window_label(snapshot.window_minutes) or "当前",
                           snapshot.remaining_percent, ""))
+            names.append(window_label(snapshot.window_minutes) or "当前")
+            resets.append(snapshot.resets_at)
             if snapshot.secondary_window_minutes or snapshot.secondary_remaining_percent is not None:
                 quota.append((reset_distance(snapshot.secondary_resets_at, now)
                               or window_label(snapshot.secondary_window_minutes) or "第二窗口",
                               snapshot.secondary_remaining_percent, ""))
+                names.append(window_label(snapshot.secondary_window_minutes) or "第二窗口")
+                resets.append(snapshot.secondary_resets_at)
         state, empty = self.exhausted_state(provider)
         figures: list = [None] * len(quota)
         if state:
@@ -550,7 +560,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                                       quota_tones=tuple(tones), quota_figures=tuple(figures), column_iq=column_iq,
                                       hints=hints,
                                       local_tps=self.local_tps(provider, data),
-                                      today_tokens=data.get("today_tokens"), today_cost=data.get("today_cost"))
+                                      today_tokens=data.get("today_tokens"), today_cost=data.get("today_cost"),
+                                      quota_names=tuple(names), quota_resets=tuple(resets))
 
     def open_session(self, key: str) -> None:
         """A click on a bubble: open its session where the user can answer

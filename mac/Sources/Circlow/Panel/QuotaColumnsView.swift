@@ -1,0 +1,269 @@
+import SwiftUI
+
+/// The panel's top row, laid out like LumaCenter's card: the source's quota
+/// ring on the left with its reset inside, and big readings with
+/// bars on the right (each quota window, then the extra figure and TPS
+/// when there is room).
+struct PanelTop: View {
+    let model: PanelModel
+    let grown: Bool
+
+    static let height: CGFloat = 86
+
+    var body: some View {
+        let readings = PanelTop.readings(model)
+        HStack(alignment: .top, spacing: 14) {
+            QuotaRing(columns: model.columns, grown: grown)
+            if !readings.isEmpty {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(readings) { reading in
+                        ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
+                                      size: readings.count >= 3 ? 26 : 34, grown: grown)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(.top, 1)
+            }
+        }
+        .frame(height: Self.height, alignment: .top)
+    }
+
+    struct Reading: Identifiable {
+        var column: QuotaColumn
+        var auxiliary: Bool
+        var id: String { "\(auxiliary ? "a" : "q")\(column.id)\(column.label)" }
+    }
+
+    /// Every quota window (at most three), then the extra figure and TPS
+    /// until there are two readings.
+    static func readings(_ model: PanelModel) -> [Reading] {
+        var out = model.columns.filter { !$0.isEmpty }.prefix(3).map { Reading(column: $0, auxiliary: false) }
+        for aux in [model.extra, model.tps].compactMap({ $0 }).filter({ !$0.isEmpty }) where out.count < 2 {
+            out.append(Reading(column: aux, auxiliary: true))
+        }
+        return out
+    }
+
+    /// TPS when it did not get a reading of its own (shown under the chart).
+    static func spareTPS(_ model: PanelModel) -> QuotaColumn? {
+        guard let tps = model.tps, !tps.isEmpty else { return nil }
+        return readings(model).contains { $0.auxiliary && $0.column == tps } ? nil : tps
+    }
+}
+
+// MARK: Ring
+
+/// One ring for the window that matters next, filled to what it has left,
+/// with its reset inside: a used-up window (it decides when work can go
+/// on), else the window that resets soonest (a weekly reset can come before
+/// the 5-hour one), else the lowest share left.
+struct QuotaRing: View {
+    let columns: [QuotaColumn]
+    let grown: Bool
+    var size: CGFloat = 82
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let now = context.date.timeIntervalSince1970
+            let focus = QuotaRing.focus(columns, now: now)
+            let line = 8 * size / 82
+            ZStack {
+                if let focus, let fraction = focus.fraction {
+                    let color = ringColor(focus)
+                    let to = grown ? CGFloat(fraction) : 0
+                    ZStack {
+                        Circle().stroke(color.opacity(0.18), lineWidth: line)
+                        Circle()
+                            .trim(from: 0, to: max(0.001, to))
+                            .stroke(color, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                            .opacity(to > 0 ? 1 : 0)
+                        if focus.tone == "paid" {
+                            Circle()
+                                .stroke(Palette.positive.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                        }
+                    }
+                    .rotationEffect(.degrees(-90))
+                    .padding(line / 2)
+                    .animation(.spring(duration: 0.9, bounce: 0.12), value: grown)
+                    .animation(.smooth(duration: 0.4), value: fraction)
+                } else {
+                    Circle().stroke(Color.white.opacity(0.08), lineWidth: line).padding(line / 2)
+                }
+                CenterReading(column: focus, now: now, scale: size / 82)
+                    .padding(.horizontal, line + 4)
+            }
+            .frame(width: size, height: size)
+            .help(help(focus))
+        }
+    }
+
+    /// The window the ring shows.
+    static func focus(_ columns: [QuotaColumn], now: Double) -> QuotaColumn? {
+        let rated = columns.filter { $0.fraction != nil }
+        let upcoming = { (column: QuotaColumn) -> Double? in
+            column.resetAt.flatMap { $0 > now ? $0 : nil }
+        }
+        let empty = rated.filter { ($0.fraction ?? 1) <= 0.005 || $0.tone == "blocked" }
+        if !empty.isEmpty {
+            return empty.max { (upcoming($0) ?? 0) < (upcoming($1) ?? 0) }
+        }
+        if let soonest = rated.filter({ upcoming($0) != nil }).min(by: { upcoming($0)! < upcoming($1)! }) {
+            return soonest
+        }
+        return rated.min { ($0.fraction ?? 1) < ($1.fraction ?? 1) }
+    }
+
+    private func ringColor(_ column: QuotaColumn) -> Color {
+        let color = Color.hex(column.color, Palette.text2)
+        return column.tone == "blocked" ? color.opacity(0.45) : color
+    }
+
+    private func help(_ focus: QuotaColumn?) -> String {
+        guard let focus else { return "" }
+        let name = focus.name.isEmpty ? focus.label : focus.name
+        return "\(name) 剩余 \(focus.value)\(focus.unit)" + (focus.name.isEmpty ? "" : " · \(focus.label)后重置")
+    }
+}
+
+/// The ring's centre: when its window resets ("3:11" / "6.9天" over
+/// "后重置"); without a reset time, the share left.
+private struct CenterReading: View {
+    let column: QuotaColumn?
+    let now: Double
+    var scale: CGFloat = 1
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let reset = column?.resetAt, reset > now {
+                let parts = ResetText.parts(reset - now)
+                // The largest unit big ("2小时", "5天"); the next one with the caption ("50分后重置").
+                (Text("\(parts[0].number)").font(.digits(24 * scale))
+                    + Text(parts[0].unit).font(.system(size: 11 * scale, weight: .semibold)))
+                    .foregroundStyle(Palette.text)
+                    .contentTransition(.numericText())
+                Text(parts.dropFirst().map { "\($0.number)\($0.unit)" }.joined() + "后重置")
+                    .font(.system(size: 9, weight: .medium).monospacedDigit())
+                    .foregroundStyle(Palette.text3)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(maxWidth: 50 * scale)     // the circle is narrower below its centre
+            } else if let fraction = column?.fraction {
+                Text("\(Int((fraction * 100).rounded()))")
+                    .font(.digits(24 * scale))
+                    .foregroundStyle(Palette.text)
+                Text("% 剩余")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(Palette.text3)
+            } else {
+                Text("—").font(.digits(24 * scale)).foregroundStyle(Palette.text3)
+            }
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
+    }
+}
+
+enum ResetText {
+    /// A reset `seconds` away in its two largest units, never a clock-like
+    /// "2:58": (2, "小时") (58, "分"), (4, "天") (2, "小时"), or (45, "分钟").
+    /// Rounded up, so it never suggests an early reset.
+    static func parts(_ seconds: Double) -> [(number: Int, unit: String)] {
+        let minutes = max(1, Int((seconds / 60).rounded(.up)))
+        if minutes < 60 { return [(minutes, "分钟")] }
+        let hours = minutes / 60, rest = minutes % 60
+        if hours < 24 { return rest == 0 ? [(hours, "小时")] : [(hours, "小时"), (rest, "分")] }
+        let days = hours / 24, spare = hours % 24
+        return spare == 0 ? [(days, "天")] : [(days, "天"), (spare, "小时")]
+    }
+}
+
+// MARK: Readings
+
+/// A reading: a dot and the window's name, the big figure and unit, a bar
+/// for quota windows, and under it the note (bought credit, or when it
+/// resets).
+struct ReadingColumn: View {
+    let column: QuotaColumn
+    let auxiliary: Bool
+    let size: CGFloat
+    let grown: Bool
+
+    var body: some View {
+        let color = Color.hex(column.color, auxiliary ? Palette.text2 : Palette.text2)
+        let blocked = column.tone == "blocked"
+        let paid = column.tone == "paid"
+        let active = column.tone == "active"
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 5) {
+                Circle().fill(auxiliary ? Palette.text3 : color).frame(width: 6, height: 6)
+                Text(caption)
+                    .font(.system(size: 12, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? Palette.text : Palette.text2)
+                    .lineLimit(1)
+            }
+            .frame(height: 17)
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(column.value.isEmpty ? "—" : column.value)
+                    .font(.digits(size))
+                    .foregroundStyle(blocked ? Palette.text3 : Palette.text)
+                    .contentTransition(.numericText())
+                if !column.unit.isEmpty {
+                    Text(column.unit)
+                        .font(.system(size: size >= 30 ? 15 : 12))
+                        .foregroundStyle(Palette.text2)
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .frame(height: size + 6, alignment: .bottomLeading)
+            .animation(Motion.fill, value: column.value)
+            if let fraction = column.fraction, !auxiliary {
+                BarTrack(value: grown ? fraction : 0, color: blocked ? color.opacity(0.45) : color)
+                    .padding(.top, 4)
+                    .animation(.spring(duration: 0.9, bounce: 0.12), value: grown)
+            }
+            if !note.isEmpty {
+                Text(note)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(paid ? Palette.positive : Palette.text3)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .padding(.top, 5)
+            }
+        }
+    }
+
+    /// The window's name; its countdown when the engine has no name.
+    private var caption: String {
+        column.name.isEmpty ? column.label : column.name
+    }
+
+    /// A note from the engine wins; else when the window resets.
+    private var note: String {
+        if !column.note.isEmpty { return column.note }
+        if !auxiliary && !column.name.isEmpty && !column.label.isEmpty { return "\(column.label)后重置" }
+        return ""
+    }
+}
+
+/// A 4 pt track with a coloured fill.
+struct BarTrack: View {
+    var value: Double
+    var color: Color
+    var height: CGFloat = 4
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Capsule().fill(color.opacity(0.18))
+            FillBarShape(fraction: value).fill(color)
+        }
+        .frame(height: height)
+    }
+}
+
+extension Font {
+    /// LumaCenter's figures: condensed semibold, tabular digits.
+    static func digits(_ size: CGFloat, weight: Font.Weight = .semibold) -> Font {
+        .system(size: size, weight: weight).width(.condensed).monospacedDigit()
+    }
+}

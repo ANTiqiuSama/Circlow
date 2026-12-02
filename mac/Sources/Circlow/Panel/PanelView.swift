@@ -1,0 +1,229 @@
+import SwiftUI
+
+/// One source's panel, laid out like LumaCenter's card:
+///
+///     ● Codex                                  [可用购买额度]
+///     (ring)    ● 5 小时        ● 每周
+///     3:11      58.9 K          84 %
+///     后重置     ▬▬▬▬            ▬▬▬▬
+///               购买额度         6天22小时后重置
+///     ┌ 剩余 ─────────────────── 41.2 tok/s · 28.5M · $5.64 ┐
+///     └ chart ──────────────────────────────────────────────┘
+///     ⚠ forecast / hints / notices, one line each        ⚙
+///     ─ tasks ─
+///
+/// Every empty field is hidden. The ring and bars fill as the card fades in.
+struct PanelView: View {
+    let model: PanelModel
+    @Environment(\.appActions) private var actions
+    @LocalState private var grown = false
+
+    var body: some View {
+        let insights = Insight.list(model)
+        let stats = statLine
+        VStack(alignment: .leading, spacing: 0) {
+            header
+                .frame(height: 24)
+
+            if hasTop {
+                PanelTop(model: model, grown: grown)
+                    .padding(.top, 13)
+            }
+
+            if model.chart?.hasData == true || !stats.isEmpty {
+                PanelChartView(chart: model.chart, stats: stats)
+                    .padding(.top, 12)
+            }
+
+            HStack(alignment: .bottom, spacing: 8) {
+                InsightList(insights: insights)
+                    .padding(.leading, 2)
+                Spacer(minLength: 0)
+                GearButton { actions.openSettings(.overview) }
+            }
+            .padding(.top, insights.isEmpty ? 4 : 8)
+
+            if !model.bubbles.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(model.bubbles) { bubble in
+                        BubbleRow(bubble: bubble)
+                    }
+                }
+                .padding(.top, 8)
+                .padding(.horizontal, -8)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(Color.white.opacity(0.07)).frame(height: 0.5).padding(.top, 2)
+                }
+                .padding(.top, 4)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task {
+            // The ring and bars fill in as the card fades in.
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            grown = true
+        }
+    }
+
+    private var hasTop: Bool {
+        !model.columns.isEmpty || model.tps != nil || model.extra != nil
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Circle().fill(Color.hex(model.color, Palette.text)).frame(width: 8, height: 8)
+            Text(model.title)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(Palette.text)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            if !model.status.isEmpty {
+                ToneChip(text: model.status, tone: .hex(model.toneColor, Palette.text2), live: model.tone == "live")
+            }
+        }
+    }
+
+    /// TPS (when it has no reading of its own) and today's tokens and cost.
+    private var statLine: [String] {
+        var out: [String] = []
+        if let tps = PanelTop.spareTPS(model) {
+            out.append([tps.value, tps.unit].filter { !$0.isEmpty }.joined(separator: " "))
+        }
+        if !model.tokens.isEmpty { out.append(model.tokens) }
+        return out
+    }
+}
+
+/// LumaCenter's status chip: the text in the tone's colour on a capsule
+/// tinted with it; a breathing dot while something is at work.
+struct ToneChip: View {
+    var text: String
+    var tone: Color
+    var live = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if live { LiveDot(color: tone, size: 5) }
+            Text(text)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(tone)
+                .lineLimit(1)
+                .contentTransition(.opacity)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(tone.opacity(0.16)))
+        .overlay(Capsule().strokeBorder(tone.opacity(0.18), lineWidth: 0.5))
+        .fixedSize()
+    }
+}
+
+private struct GearButton: View {
+    let action: () -> Void
+    @LocalState private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "gearshape.fill")
+                .font(.system(size: 15))
+                .foregroundStyle(hovering ? Palette.text : Palette.text3)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .help("打开设置")
+    }
+}
+
+// MARK: Insights
+
+/// One line under the chart: the forecast, a hint, a notice or the model
+/// scores, each with a glyph.
+struct Insight: Equatable, Identifiable {
+    var id: String
+    var symbol: String
+    var color: Color
+    var text: String
+    var badge = ""
+    var urgent = false
+
+    /// At most three lines, the most pressing first: an announced reset, a
+    /// stuck session, the forecast, the other hints, a plain notice, the
+    /// model scores.
+    static func list(_ model: PanelModel) -> [Insight] {
+        var out: [Insight] = []
+        let alert = !model.bannerAlert.isEmpty
+        if alert, !model.banner.isEmpty {
+            out.append(Insight(id: "banner", symbol: "megaphone.fill", color: Palette.warning,
+                               text: model.banner, badge: model.bannerAlert, urgent: true))
+        }
+        for hint in model.hints where hint.kind == "stuck" {
+            out.append(Insight(id: "hint\(hint.id)", symbol: "exclamationmark.triangle.fill", color: Palette.danger,
+                               text: hint.text, urgent: true))
+        }
+        if !model.forecast.isEmpty {
+            let color = Color.hex(model.forecastColor, Palette.text2)
+            let symbol: String
+            switch model.forecastTone {
+            case "ok": symbol = "checkmark.circle.fill"
+            case "warn": symbol = "exclamationmark.circle.fill"
+            case "danger": symbol = "xmark.circle.fill"
+            default: symbol = "chart.line.downtrend.xyaxis"
+            }
+            out.append(Insight(id: "forecast", symbol: symbol, color: color, text: model.forecast,
+                               urgent: model.forecastTone == "danger"))
+        }
+        for hint in model.hints where hint.kind != "stuck" {
+            let symbol: String
+            switch hint.kind {
+            case "wait": symbol = "hourglass"
+            case "spare": symbol = "sparkles"
+            case "idea": symbol = "lightbulb.fill"
+            default: symbol = "circle.fill"
+            }
+            out.append(Insight(id: "hint\(hint.id)", symbol: symbol, color: .hex(hint.color, Palette.text2),
+                               text: hint.text))
+        }
+        if !alert, !model.banner.isEmpty {
+            out.append(Insight(id: "banner", symbol: "info.circle.fill", color: Palette.text3, text: model.banner))
+        }
+        if !model.intel.isEmpty {
+            let text = model.intel.prefix(3).map { "\($0.name) \($0.score)" }.joined(separator: " · ")
+            out.append(Insight(id: "iq", symbol: "brain.head.profile", color: Palette.text3, text: "智商 " + text))
+        }
+        return Array(out.prefix(3))
+    }
+}
+
+/// The insight lines: the first in full strength, the rest secondary; a
+/// line's text cross-fades when it changes.
+struct InsightList: View {
+    let insights: [Insight]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(insights.enumerated()), id: \.element.id) { index, item in
+                HStack(spacing: 8) {
+                    Image(systemName: item.symbol)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(item.color)
+                        .frame(width: 15)
+                    if !item.badge.isEmpty {
+                        TintCapsule(text: item.badge, color: Palette.warning, strong: true)
+                    }
+                    Text(item.text)
+                        .font(.system(size: 13))
+                        .foregroundStyle(item.urgent ? item.color : (index == 0 ? Palette.text : Palette.text2))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .contentTransition(.opacity)
+                }
+                .frame(height: 24, alignment: .leading)
+                .help(item.text)
+            }
+        }
+        .animation(.smooth(duration: 0.3), value: insights)
+    }
+}

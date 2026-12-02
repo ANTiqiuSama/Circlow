@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'mac_menu.py'
+      - 'mac_engine.py'
+      - 'mac/**'
       - 'app_identity.py'
       - 'assets/circlow-fox-tray-mascot.icns'
       - 'test_app_identity.py'
@@ -62,6 +64,8 @@ on:
   pull_request:
     paths:
       - 'mac_menu.py'
+      - 'mac_engine.py'
+      - 'mac/**'
       - 'app_identity.py'
       - 'assets/circlow-fox-tray-mascot.icns'
       - 'test_app_identity.py'
@@ -144,7 +148,9 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' dist-macos/Circlow.app/Contents/Info.plist)" = true
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' dist-macos/Circlow.app/Contents/Info.plist)" = 环流
           file dist-macos/Circlow.app/Contents/MacOS/Circlow
-          dist-macos/Circlow.app/Contents/MacOS/Circlow --smoke-menu
+          file dist-macos/Circlow.app/Contents/MacOS/circlow-engine
+          dist-macos/Circlow.app/Contents/MacOS/circlow-engine --smoke-menu
+          dist-macos/Circlow.app/Contents/MacOS/Circlow --smoke
       - name: Package app
         run: ditto -c -k --sequesterRsrc --keepParent dist-macos/Circlow.app "Circlow-macos-${{ matrix.arch }}.zip"
       - uses: actions/upload-artifact@v4

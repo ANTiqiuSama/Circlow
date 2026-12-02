@@ -18,6 +18,7 @@ import logging
 import math
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -30,9 +31,9 @@ SETTINGS_EVERY = 2.0                 # seconds between settings rebuilds while n
 DAILY_EVERY = 30.0                   # the daily board reads the usage store at most this often
 log = logging.getLogger(app_identity.APP_NAME)
 
-STATUS_COLORS = {"live": "#74d9ec", "idle": "#8c9eb8", "stale": "#ffcb80", "error": "#ef8a7f",
+STATUS_COLORS = {"live": "#6fd3a0", "idle": "#8c9eb8", "stale": "#ffcb80", "error": "#ef8a7f",
                  "paid": "#9fd6a8", "blocked": "#ef8a7f"}
-HINT_COLORS = {"wait": "#ffcb80", "stuck": "#ef8a7f", "spare": "#74d9ec"}
+HINT_COLORS = {"wait": "#ffcb80", "stuck": "#ef8a7f", "spare": "#6fd3a0"}
 RANGES = (30, 120, 360, 1440, 10080)
 LATER = object()                     # a command whose `result` a worker sends when it is done
 
@@ -133,8 +134,42 @@ def letter_keys() -> dict[str, str]:
     return {spec.letter: spec.key for spec in providers.SPECS}
 
 
-def panel_view(model, now: float) -> dict:
-    """mac/PROTOCOL.md `panel` from tray_app's PanelModel."""
+def future_time(value, now: float) -> float | None:
+    """A reset time still ahead (Unix seconds), else None."""
+    try:
+        moment = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(moment, 1) if moment > now else None
+
+
+RESET_FLOOR = 50       # % in 24 h: a lower Codex reset chance is not shown on the panel
+RESET_PERCENT_RE = re.compile(r"(\d+)%")
+STALE_FORECAST_RE = re.compile(r"^显示 [\d:\- ]+ 的读数；")
+
+
+def panel_banner(banner: str, alert: str) -> tuple[str, str]:
+    """The Codex reset notice only once its 24 h chance reaches RESET_FLOOR."""
+    match = RESET_PERCENT_RE.search(banner or "")
+    return (banner, alert) if match and int(match.group(1)) >= RESET_FLOOR else ("", "")
+
+
+def panel_forecast(model, snapshot) -> tuple[str, str]:
+    """The forecast line. Old figures are not announced ("显示 HH:MM 的读数；…");
+    the one reading failure that is said is this agent being signed out."""
+    from refresh_scheduler import signed_out
+    from tray_icons import ERROR_PREFIX_RE
+    error = (getattr(snapshot, "error", None) or "") if snapshot is not None else ""
+    if signed_out(error):
+        return ERROR_PREFIX_RE.sub("", error).strip(), "warn"
+    if (snapshot is not None and snapshot.stale) or STALE_FORECAST_RE.match(model.forecast or ""):
+        return "", "unknown"
+    return model.forecast, model.forecast_tone
+
+
+def panel_view(model, now: float, snapshot=None) -> dict:
+    """mac/PROTOCOL.md `panel` from tray_app's PanelModel (and the source's
+    snapshot, which says whether it is signed out)."""
     import agent_panel
     import settings_view as view
     from icon_art import window_shade
@@ -153,7 +188,10 @@ def panel_view(model, now: float) -> dict:
         else:
             value, unit = f"{max(0.0, float(remaining)):.0f}", "%"
         fraction = None if remaining is None else max(0.0, min(1.0, float(remaining) / 100))
-        columns.append({"label": label, "value": value, "unit": unit, "fraction": fraction, "note": note,
+        name = model.quota_names[slot] if slot < len(model.quota_names) else ""
+        reset_at = future_time(model.quota_resets[slot] if slot < len(model.quota_resets) else None, now)
+        columns.append({"label": label, "name": name if name != label else "", "reset_at": reset_at,
+                        "value": value, "unit": unit, "fraction": fraction, "note": note,
                         "color": hex_rgb(window_shade(model.letter, slot, remaining, pooled)),
                         "tone": model.tone_of(slot)})
     tps = None
@@ -168,19 +206,21 @@ def panel_view(model, now: float) -> dict:
         label, figure, caption, unit = (tuple(model.column_iq) + ("", "", "", ""))[:4]
         extra = {"label": label, "value": figure, "unit": unit, "note": caption}
     intel = [{"name": name, "score": score, "color": view.GREEN if running else view.INK_2, "running": bool(running)}
-             for name, score, _tone, running in (tuple(item) + (False,) * 4 for item in model.intel)]
+             for name, score, _tone, running in ((tuple(item) + ("", "", "", False))[:4] for item in model.intel)]
     hints = [{"kind": kind, "text": text, "color": HINT_COLORS.get(kind, color_of(letter))}
              for kind, letter, text in (tuple(row)[:3] for row in model.hints) if text]
     bubbles = [{"key": bubble.key, "title": bubble.title, "doing": bubble.doing, "detail": bubble.detail,
                 "color": color_of(bubble.letter), "live": bubble.live, "waiting": bubble.waiting,
                 "count": max(1, len(bubble.members)), "focus": bubble.focus} for bubble in model.bubbles]
     tone = model.status_tone if model.status_tone in STATUS_COLORS else "idle"
-    forecast_tone = model.forecast_tone if model.forecast_tone in view.TONE_COLORS else "unknown"
+    forecast, forecast_tone = panel_forecast(model, snapshot)
+    forecast_tone = forecast_tone if forecast_tone in view.TONE_COLORS else "unknown"
+    banner, banner_alert = panel_banner(model.banner, model.banner_alert)
     return {"provider": model.provider, "title": model.title, "color": view.monitor_color(model.provider),
             "status": model.status, "tone": tone, "tone_color": STATUS_COLORS[tone], "tokens": model.tokens_text,
-            "banner": model.banner, "banner_alert": model.banner_alert, "intel": intel, "intel_note": model.intel_note,
+            "banner": banner, "banner_alert": banner_alert, "intel": intel, "intel_note": model.intel_note,
             "columns": columns, "tps": tps, "extra": extra,
-            "forecast": model.forecast, "forecast_tone": forecast_tone,
+            "forecast": forecast, "forecast_tone": forecast_tone,
             "forecast_color": hex_rgb(view.TONE_COLORS[forecast_tone]),
             "hints": hints, "bubbles": bubbles, "chart": chart_view(model.burn, now)}
 
@@ -233,8 +273,9 @@ def overview_view(tray, now: float, minutes: int, events, daily) -> dict:
             "读取失败" if snapshot.error and snapshot.error != "正在读取…" else "")
         rows = [{"label": label, "value": "—" if remaining is None else view.percent(remaining),
                  "fraction": None if remaining is None else max(0.0, min(1.0, remaining / 100)),
-                 "warn": remaining is not None and remaining <= 25}
-                for label, remaining, *_ in detail_windows(snapshot)]
+                 "warn": remaining is not None and remaining <= 25,
+                 "reset_at": future_time(reset_at, now)}
+                for label, remaining, reset_at, *_ in detail_windows(snapshot)]
         sources.append({"key": key, "name": names[key], "color": view.monitor_color(key), "working": working,
                         "note": " · ".join(part for part in ("使用中" if working else "", warning) if part),
                         "warn": bool(warning), "rows": rows})
@@ -248,8 +289,9 @@ def overview_view(tray, now: float, minutes: int, events, daily) -> dict:
                 "series": [{"key": key, "name": names[key], "color": view.monitor_color(key),
                             "values": [bar[index] for bar in chart.buckets]} for index, key in enumerate(keys)],
                 "total": f"近 {view.RANGE_NAMES[minutes]} {view.tokens_text(chart.total)} tokens"}
+    # The first tile (正在使用 / 最近使用) repeats what the source cards' chips say.
     return {"metrics": [{"title": metric.label, "value": metric.value, "caption": metric.context,
-                         "color": hex_rgb(metric.tone), "key": metric.provider} for metric in metrics],
+                         "color": hex_rgb(metric.tone), "key": metric.provider} for metric in metrics[1:]],
             "sources": sources, "activity": activity, "daily": daily}
 
 
@@ -692,8 +734,12 @@ class Engine:
         items = [item_view(self.tray, key, key in shown, now, sync) for key in item_order(self.keys)]
         panel = None
         if self.panel is not None:
-            model = self.tray.panel(self.panel)
-            panel = panel_view(model, now) if model is not None else None
+            try:                                  # a broken panel must not hold back the menu bar
+                model = self.tray.panel(self.panel)
+                panel = (panel_view(model, now, self.tray.snapshots.get(self.panel))
+                         if model is not None else None)
+            except Exception:
+                log.exception("engine: the %s panel could not be built", self.panel)
         return {"items": items, "panel": panel, "settings": self.settings_view(now)}
 
     def settings_view(self, now: float) -> dict | None:

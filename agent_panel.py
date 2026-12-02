@@ -127,6 +127,8 @@ class PanelModel:
     local_tps: float | None = None              # with multi-device sync: this device's own TPS, under the shared figure
     today_tokens: float | None = None           # tokens this device's agents of the source used today, left of the status pill
     today_cost: float | None = None             # the same in US dollars at list prices (pricing), after the tokens
+    quota_names: tuple = ()                      # per column: the window's own name ("5 小时", "每周", a model pool)
+    quota_resets: tuple = ()                     # per column: Unix time of its next reset, None when unknown
 
     def figure_of(self, slot: int) -> tuple[str, str] | None:
         return self.quota_figures[slot] if slot < len(self.quota_figures) else None
