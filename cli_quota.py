@@ -29,7 +29,11 @@ def no_quota_reason(executable: str) -> str | None:
     if not isinstance(status, dict):
         return None
     if status.get("loggedIn") is False:
-        return "Claude Code 未登录，未找到订阅额度"
+        # Signed in before (the account is still named) but the login lapsed,
+        # or never signed in; either way only the user can sign in.
+        import accounts
+        state = "登录已过期" if accounts.current("claude") is not None else "未登录"
+        return f"Claude Code {state}：在终端的 claude 里输入 /login"
     if str(status.get("authMethod", "")).lower() in {"api_key", "api-key"}:
         return "API Key 计费，未找到订阅额度"
     if str(status.get("subscriptionType", "")).lower() in {"free", "none"}:

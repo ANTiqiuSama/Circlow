@@ -12,6 +12,7 @@ the user signs in. Circlow copies and keeps no credentials.
 from __future__ import annotations
 
 import base64
+import calendar
 import json
 import logging
 import os
@@ -117,6 +118,56 @@ def current(provider: str) -> Account | None:
 def key(provider: str) -> str | None:
     account = current(provider)
     return account.key if account is not None else None
+
+
+# ----- signing in again ------------------------------------------------------------
+
+_KEYCHAIN = Path.home() / "Library" / "Keychains" / "login.keychain-db"
+_SIGN_IN: dict[str, tuple[int, float | None]] = {}
+
+
+def _keychain_written(service: str) -> float | None:
+    """When the keychain item was last written (its attributes alone; the
+    secret is never asked for). `security` runs only after the keychain
+    file itself changed."""
+    try:
+        changed = _KEYCHAIN.stat().st_mtime_ns
+    except OSError:
+        return None
+    held = _SIGN_IN.get(service)
+    if held is not None and held[0] == changed:
+        return held[1]
+    written = None
+    try:
+        out = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", service],
+                             capture_output=True, text=True, timeout=3).stdout
+        stamp = next((line.split('"')[3] for line in out.splitlines() if line.strip().startswith('"mdat"')), "")
+        written = float(calendar.timegm(time.strptime(stamp[:14], "%Y%m%d%H%M%S"))) if stamp else None
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        written = None
+    _SIGN_IN[service] = (changed, written)
+    return written
+
+
+def signed_in_at(provider: str) -> float | None:
+    """When the agent last saved its sign-in, for a sign-in to the same
+    account (a lapsed login renewed), which leaves the account unchanged.
+    Claude Code keeps it in the keychain on macOS, in a file elsewhere."""
+    if provider != "claude":
+        return None
+    folder = os.environ.get("CLAUDE_CONFIG_DIR")
+    times = []
+    try:
+        times.append(Path(folder or Path.home() / ".claude").joinpath(".credentials.json").stat().st_mtime)
+    except OSError:
+        pass
+    if sys.platform == "darwin":
+        import hashlib
+        suffix = f"-{hashlib.sha256(folder.encode()).hexdigest()[:8]}" if folder else ""
+        written = _keychain_written(f"Claude Code-credentials{suffix}")
+        if written is not None:
+            times.append(written)
+    return max(times, default=None)
 
 
 def read(provider: str) -> Account | None:

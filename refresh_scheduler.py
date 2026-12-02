@@ -56,7 +56,7 @@ HELD_SOON = frozenset({"claude"})
 # Signed out: reading again cannot help until someone signs in, and is read
 # at once then (local_sync.follow_accounts, the settings window's sign-in).
 # agy's sign-in shows only in its reads, so Gemini looks again sooner.
-SIGNED_OUT_MARKERS = ("未登录", "not logged in", "not signed in", "authentication required", "登录未成功")
+SIGNED_OUT_MARKERS = ("未登录", "登录已过期", "not logged in", "not signed in", "authentication required", "登录未成功")
 SIGNED_OUT = {spec.key: 30 * 60 if spec.key == "gemini" else 6 * 3600 for spec in SPECS}
 
 
@@ -66,7 +66,7 @@ def signed_out(error: str | None) -> bool:
 
 
 # Errors meaning "this account has no such quota": retrying cannot help.
-NO_PLAN_MARKERS = ("未找到订阅额度", "API Key 计费", "未找到 Claude Code", "未登录", "not logged in", "no subscription")
+NO_PLAN_MARKERS = ("未找到订阅额度", "API Key 计费", "未找到 Claude Code", "未登录", "登录已过期", "not logged in", "no subscription")
 
 
 def no_plan(error: str | None) -> bool:

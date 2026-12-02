@@ -13,6 +13,7 @@ import cli_quota as claude_quota
 import subprocess
 import providers
 import quota_sources
+import refresh_scheduler
 from cli_usage import CLAUDE_PROBE, claude_usage_complete, parse_claude_reset, parse_claude_usage, run_temporary_usage
 from icon_art import ACCENTS, ROSE, accent, quota_icon
 from refresh_scheduler import IDLE, SETTLE, RefreshScheduler
@@ -148,15 +149,28 @@ class ReaderIsolationTests(unittest.TestCase):
         status = Mock(stdout=json.dumps({"loggedIn": False, "email": "private@example.test"}))
         with patch.object(providers, "find_claude", return_value=Path("claude.exe")), \
                 patch.object(claude_quota.process_jail, "run", return_value=status), \
+                patch("accounts.current", return_value=None), \
                 patch.object(claude_quota.subprocess, "Popen") as spawn:
             snapshot = quota_sources.get_claude_quota()
         spawn.assert_not_called()
         self.assertIn("未登录", snapshot.error)
+        self.assertIn("/login", snapshot.error)
+        self.assertNotIn("订阅额度", snapshot.error)
         self.assertNotIn("private@", snapshot.error)
         scheduler = RefreshScheduler(["claude"], 100)
         scheduler.completed("claude", snapshot, 100)
         self.assertEqual(scheduler.due["claude"], 100 + 12 * 3600)
         self.assertEqual(scheduler.reason["claude"], "未登录")
+
+    def test_a_lapsed_login_says_so_and_waits_like_a_sign_out(self):
+        status = Mock(stdout=json.dumps({"loggedIn": False}))
+        with patch.object(claude_quota.process_jail, "run", return_value=status), \
+                patch("accounts.current", return_value=Mock()):
+            reason = claude_quota.no_quota_reason("claude.exe")
+        self.assertIn("登录已过期", reason)
+        self.assertNotIn("订阅额度", reason)
+        self.assertTrue(refresh_scheduler.signed_out(reason))
+        self.assertTrue(refresh_scheduler.no_plan(reason))
 
     def test_free_and_api_accounts_have_no_subscription_quota(self):
         for fields in ({"loggedIn": True, "subscriptionType": "free"},

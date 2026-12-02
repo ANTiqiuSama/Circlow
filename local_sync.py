@@ -9,6 +9,7 @@ import logging
 
 import accounts
 import quota_sources
+import refresh_scheduler
 from quota_charts import weekly_series_name
 from quota_sources import mimo_snapshot, mimo_tracker, parse_codex_session_limits
 from tps_sources import performance_signature, save_performance
@@ -16,6 +17,7 @@ from tps_sources import performance_signature, save_performance
 log = logging.getLogger("Circlow")
 PERFORMANCE_SAVE_SECONDS = 60
 ACCOUNT_CHECK_SECONDS = 5
+SIGN_IN_RECENT = 30            # a sign-in this recent at the first look is read too
 
 
 class LocalSync:
@@ -79,6 +81,27 @@ class LocalSync:
                 self.scheduler.request([provider], now, "账号已切换")
                 self.wake.set()
             seen[provider] = account
+        self.follow_sign_ins(now)
+
+    def follow_sign_ins(self, now: float) -> None:
+        """A lapsed login renewed (the same account) is read at once too.
+        Looked for only while the source is signed out."""
+        marks = self.__dict__.setdefault("sign_ins_seen", {})
+        snapshot = self.snapshots.get("claude")
+        if snapshot is None or not refresh_scheduler.signed_out(getattr(snapshot, "error", None)):
+            marks.pop("claude", None)
+            return
+        stamp = accounts.signed_in_at("claude")
+        if stamp is None:
+            return
+        before = marks.get("claude")
+        marks["claude"] = stamp
+        # Saved since it was last looked at, or just before the first look
+        # (signed in while the failing read was under way).
+        if stamp > (before if before is not None else now - SIGN_IN_RECENT):
+            log.info("claude signed in again")
+            self.scheduler.request(["claude"], now, "已重新登录")
+            self.wake.set()
 
     def account_changed(self, provider: str, old, fresh) -> None:
         """Figures of the account before are no trend of this one's."""

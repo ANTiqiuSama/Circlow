@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -169,6 +170,48 @@ class FollowingTests(unittest.TestCase):
         with patch.object(accounts, "key", return_value="old"):              # signed in again
             same.follow_accounts(30)
         self.assertEqual(same.scheduler.request.call_count, 1)
+
+    def test_a_lapsed_login_renewed_is_read_at_once(self):
+        tray = self.tray()
+        tray.snapshots["claude"] = SimpleNamespace(error="Claude Code 登录已过期：在终端的 claude 里输入 /login")
+        with patch.object(accounts, "key", return_value="old"), \
+                patch.object(accounts, "signed_in_at", return_value=50.0) as stamp:
+            tray.follow_accounts(1000)                                       # saved long ago: no read
+            tray.follow_accounts(1010)
+            tray.scheduler.request.assert_not_called()
+            stamp.return_value = 1012.0                                      # /login, same account
+            tray.follow_accounts(1015)
+            tray.follow_accounts(1020)
+        self.assertEqual([c.args[:1] + c.args[2:] for c in tray.scheduler.request.call_args_list], [(["claude"], "已重新登录")])
+        self.assertTrue(tray.wake.is_set())
+        tray.snapshots["claude"] = SimpleNamespace(error=None)              # read again: no more looking
+        with patch.object(accounts, "key", return_value="old"), \
+                patch.object(accounts, "signed_in_at", side_effect=AssertionError("signed in")):
+            tray.follow_accounts(1030)
+        racing = self.tray()                                                 # signed in while the read failed
+        racing.snapshots["claude"] = SimpleNamespace(error="Claude Code 未登录：在终端的 claude 里输入 /login")
+        with patch.object(accounts, "key", return_value="old"), \
+                patch.object(accounts, "signed_in_at", return_value=995.0):
+            racing.follow_accounts(1000)
+        racing.scheduler.request.assert_called_once()
+
+    def test_the_keychain_is_asked_only_after_it_changed(self):
+        out = '    "mdat"<timedate>=0x3230  "20261202110432Z\\000"\n'
+        with tempfile.TemporaryDirectory() as folder, patch.object(sys, "platform", "darwin"), \
+                patch.dict(os.environ, {}, clear=False), \
+                patch.object(accounts, "_KEYCHAIN", Path(folder) / "login.keychain-db"), \
+                patch.object(accounts.subprocess, "run", return_value=Mock(stdout=out)) as run:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            accounts._SIGN_IN.clear()
+            (Path(folder) / "login.keychain-db").write_text("a")
+            with patch.object(Path, "home", return_value=Path(folder)):
+                first = accounts.signed_in_at("claude")
+                again = accounts.signed_in_at("claude")
+            self.assertEqual(first, again)
+            self.assertEqual(first, datetime(2026, 12, 2, 11, 4, 32, tzinfo=timezone.utc).timestamp())
+            self.assertEqual(run.call_count, 1)
+            self.assertNotIn("-w", run.call_args.args[0])                    # attributes, never the secret
+        accounts._SIGN_IN.clear()
 
     def test_the_trend_starts_over_with_the_account(self):
         tray = self.tray()
