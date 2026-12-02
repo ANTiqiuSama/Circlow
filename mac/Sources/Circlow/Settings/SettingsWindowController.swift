@@ -25,8 +25,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         nav.set(section: section, detail: detail)
         let window = self.window ?? makeWindow()
         self.window = window
-        NSApp.activate()
+        // As LumaCenter's window: a regular app while the window is open
+        // (an accessory app's activation is often declined, leaving the
+        // window behind the app in front), back to the menu bar when closed.
+        NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
         sendState()
     }
 
@@ -80,6 +84,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window = nil
         DispatchQueue.main.async {
             withExtendedLifetime(closing) {}
+            NSApp.setActivationPolicy(.accessory)
         }
     }
 }

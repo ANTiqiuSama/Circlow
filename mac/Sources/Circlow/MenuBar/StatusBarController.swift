@@ -67,15 +67,16 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return entry.item.button
     }
 
-    /// Whether the pointer is over one of our items. A click there is left
-    /// to the item's own action (it toggles the panel); the event's window
-    /// is not reliably the item's, so the pointer is tested against frames.
-    var pointerOnItem: Bool {
+    /// The item under the pointer, if one of ours. The panel's click
+    /// watching acts on a press there itself: while an item is highlighted
+    /// the menu bar holds back its click and hands it over at the next click
+    /// anywhere (macOS 26 and later).
+    var itemUnderPointer: String? {
         let point = NSEvent.mouseLocation
-        return entries.values.contains { entry in
+        return entries.values.first { entry in
             guard entry.item.isVisible, let frame = entry.item.button?.window?.frame else { return false }
             return frame.insetBy(dx: -2, dy: -2).contains(point)
-        }
+        }?.key
     }
 
     func removeAll() {

@@ -31,7 +31,7 @@ final class AppController {
         statusBar.onPrimaryClick = { [weak self] key in self?.panel.toggle(key) }
         statusBar.onMenuWillShow = { [weak self] in self?.panel.close() }
         panel.button = { [weak self] key in self?.statusBar.button(for: key) }
-        panel.pointerOnItem = { [weak self] in self?.statusBar.pointerOnItem ?? false }
+        panel.itemUnderPointer = { [weak self] in self?.statusBar.itemUnderPointer }
 
         engine.onMessage = { [weak self] message in self?.handle(message) }
         engine.onAnotherCopy = { [weak self] in self?.terminate() }

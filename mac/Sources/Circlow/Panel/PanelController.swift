@@ -26,8 +26,8 @@ final class CirclowPanel: NSPanel {
 final class PanelController {
     /// The status item button of a key (nil when hidden or gone).
     var button: (String) -> NSStatusBarButton? = { _ in nil }
-    /// Whether the pointer is over one of our status items.
-    var pointerOnItem: () -> Bool = { false }
+    /// Which of our status items the pointer is over, if any.
+    var itemUnderPointer: () -> String? = { nil }
 
     private let store: AppStore
     private let actions: AppActions
@@ -38,6 +38,15 @@ final class PanelController {
     private var retryWork: DispatchWorkItem?
     private var closing = false
     private var highlighted: NSStatusBarButton?
+    /// The last press on an item that was acted on, by the click watching
+    /// or by the item's own click: the other one, for the same press, then
+    /// does nothing (either can come first). Also covers a click the menu
+    /// bar held back arriving together with the next one.
+    private var acted: (key: String, at: TimeInterval)?
+    /// An item whose press the click watching acted on, while its own click
+    /// has not come yet: the menu bar may hold it back and hand it over at
+    /// the next click anywhere, which is then not a click on the item.
+    private var held: String?
     /// The panel is ordered in invisibly first, so SwiftUI lays it out; it
     /// fades in once the open source's content has reported its height.
     private var revealed = false
@@ -62,6 +71,13 @@ final class PanelController {
 
     func toggle(_ key: String) {
         Log.debug("panel toggle \(key): open=\(openKey ?? "-") closing=\(closing)")
+        let now = ProcessInfo.processInfo.systemUptime
+        if held == key {
+            held = nil
+            if itemUnderPointer() != key { return }
+        }
+        if let acted, acted.key == key, now - acted.at < 0.6 { return }
+        acted = (key, now)
         if openKey == key && !closing {
             close()
         } else {
@@ -148,8 +164,10 @@ final class PanelController {
         }
     }
 
+    /// Highlights once per change, as LumaCenter does.
     private func setHighlight(_ button: NSStatusBarButton?) {
-        if highlighted !== button { highlighted?.highlight(false) }
+        guard highlighted !== button else { return }
+        highlighted?.highlight(false)
         highlighted = button
         button?.highlight(true)
     }
@@ -313,14 +331,17 @@ final class PanelController {
 
     // MARK: Closing on outside clicks (and Esc while the app is active)
 
+    /// As LumaCenter's: a press anywhere but the card closes it, in other
+    /// apps (global monitor) and in our own windows (local monitor). A press
+    /// on one of our items is acted on here too (closing the card, or
+    /// switching to that item's), since the item's own click may come late.
     private func installMonitors() {
         removeMonitors()
+        guard !pinned else { return }
         let mouse: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        if !pinned, let global = NSEvent.addGlobalMonitorForEvents(matching: mouse, handler: { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, !self.pointerOnItem() else { return }
-                self.close()
-            }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mouse, handler: { [weak self] event in
+            let right = event.type == .rightMouseDown
+            MainActor.assumeIsolated { self?.pressed(right: right) }
         }) {
             monitors.append(global)
         }
@@ -346,10 +367,31 @@ final class PanelController {
             return true
         }
         if let panel, windowNumber == panel.windowNumber { return false }
-        // A click on one of our items: its own action toggles or switches.
-        if pointerOnItem() || pinned { return false }
-        close()
+        pressed(right: type == .rightMouseDown)
         return false
+    }
+
+    /// A press outside the card: on the open item it closes the card, on
+    /// another of our items it switches to that one, elsewhere it closes.
+    /// A right press on an item is left to its menu.
+    private func pressed(right: Bool) {
+        guard openKey != nil, !closing else { return }
+        let item = itemUnderPointer()
+        Log.debug("press outside the card on \(item ?? "-")")
+        guard let item else {
+            close()
+            return
+        }
+        if right { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let acted, acted.key == item, now - acted.at < 0.6 { return }
+        acted = (item, now)
+        held = item
+        if item == openKey {
+            close()
+        } else {
+            open(item)
+        }
     }
 
     private func removeMonitors() {
