@@ -2,13 +2,14 @@ import SwiftUI
 
 /// 概览, in the panel's language: headline tiles, then the sources as a
 /// deck of cards in perspective, flipped through with the pointer like
-/// pages (a grid when narrow),
+/// pages (rows when narrow),
 /// then the activity and daily charts (side by side when wide).
 struct OverviewPage: View {
     let model: OverviewModel
     @Environment(\.layoutWidth) private var width
 
     var body: some View {
+        let sources = DevHooks.deckSources(model.sources)
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .lastTextBaseline, spacing: 12) {
                 PageTitle("概览")
@@ -31,21 +32,14 @@ struct OverviewPage: View {
                 }
             }
 
-            if !model.sources.isEmpty {
-                if SourceDeck.fits(width: width, count: model.sources.count) {
-                    SourceDeck(sources: model.sources, width: width)
-                } else {
-                    LazyVGrid(columns: FillColumns.make(width: width, minimum: 300, items: model.sources.count, spacing: 14),
-                              alignment: .leading, spacing: 14) {
-                        ForEach(model.sources) { source in
-                            SourceCard(source: source)
-                        }
-                    }
-                }
+            if !sources.isEmpty {
+                SourceDeck(sources: sources, width: width)
             }
 
             charts
         }
+        // The deck folding into rows (or back) moves what lies under it along.
+        .animation(SourceDeck.restack, value: SourceDeck.stacks(width: width, count: sources.count))
     }
 
     @ViewBuilder
@@ -194,34 +188,6 @@ struct SourceCardFace: View {
             }
         }
         .padding(18)
-    }
-}
-
-/// One source in the grid (narrow windows): its face as a button that
-/// opens the source's detail.
-struct SourceCard: View {
-    let source: SourceQuota
-    @Environment(SettingsNav.self) private var nav
-    @LocalState private var hovering = false
-    @LocalState private var grown = false
-
-    var body: some View {
-        let color = Color.hex(source.color, Palette.text)
-        Button { nav.showDetail(source.key) } label: {
-            SourceCardFace(source: source, grown: grown, hovering: hovering)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .surfaceCard(radius: 18, tint: source.working ? color : nil,
-                             fill: hovering ? Palette.surfaceHi : Palette.surface)
-                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .animation(.snappy(duration: 0.18), value: hovering)
-        .help("额度详情")
-        .task {
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            grown = true
-        }
     }
 }
 
