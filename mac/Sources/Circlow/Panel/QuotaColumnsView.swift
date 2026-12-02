@@ -9,20 +9,22 @@ struct PanelTop: View {
     let grown: Bool
 
     static let height: CGFloat = 86
+    static let ring: CGFloat = 82
 
     var body: some View {
         let readings = PanelTop.readings(model)
         HStack(alignment: .top, spacing: 14) {
-            QuotaRing(columns: model.columns, grown: grown)
+            QuotaRing(columns: model.columns, grown: grown, size: Self.ring)
             if !readings.isEmpty {
+                // As tall as the ring: the bars lie level with its bottom edge.
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(readings) { reading in
                         ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
-                                      size: readings.count >= 3 ? 26 : 34, grown: grown)
+                                      size: readings.count >= 3 ? 32 : 42, grown: grown)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .padding(.top, 1)
+                .frame(height: Self.ring)
             }
         }
         .frame(height: Self.height, alignment: .top)
@@ -165,6 +167,18 @@ enum ResetText {
         return (figure(hours / 24), "d")
     }
 
+    /// A reset `seconds` away in words, as the engine writes it: "4小时32分钟",
+    /// "3天7小时", "35分钟", "323天". Rounded up, never "0分钟"; nil once due.
+    static func distance(_ seconds: Double) -> String? {
+        guard seconds > 0 else { return nil }
+        let total = max(1, Int((seconds / 60).rounded(.up)))
+        let days = total / 1440, hours = total % 1440 / 60, minutes = total % 60
+        if days >= 30 { return "\(days)天" }
+        if days > 0 { return hours > 0 ? "\(days)天\(hours)小时" : "\(days)天" }
+        if hours > 0 { return minutes > 0 ? "\(hours)小时\(minutes)分钟" : "\(hours)小时" }
+        return "\(minutes)分钟"
+    }
+
     /// One decimal below ten ("2.9"), whole numbers above ("17").
     private static func figure(_ value: Double) -> String {
         let tenths = (value * 10).rounded(.up) / 10
@@ -174,29 +188,37 @@ enum ResetText {
 
 // MARK: Readings
 
-/// A reading: a dot and the window's name, the big figure and unit, a bar
-/// for quota windows, and under it the note (bought credit, or when it
-/// resets).
+/// A reading, as tall as the ring: on top a dot and how long until the
+/// window resets, counting down live (its name when it has no reset time),
+/// then the big figure and unit, and at the bottom, level with the ring's
+/// lower edge, a hairline bar for quota windows, as thin as LumaCenter's.
 struct ReadingColumn: View {
     let column: QuotaColumn
     let auxiliary: Bool
     let size: CGFloat
     let grown: Bool
 
+    /// LumaCenter's card bar.
+    static let bar: CGFloat = 1
+
     var body: some View {
-        let color = Color.hex(column.color, auxiliary ? Palette.text2 : Palette.text2)
+        let color = Color.hex(column.color, Palette.text2)
         let blocked = column.tone == "blocked"
-        let paid = column.tone == "paid"
         let active = column.tone == "active"
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 5) {
-                Circle().fill(auxiliary ? Palette.text3 : color).frame(width: 6, height: 6)
-                Text(caption)
-                    .font(.system(size: 12, weight: active ? .semibold : .regular))
-                    .foregroundStyle(active ? Palette.text : Palette.text2)
-                    .lineLimit(1)
+            TimelineView(.periodic(from: .now, by: 10)) { context in
+                HStack(spacing: 5) {
+                    Circle().fill(auxiliary ? Palette.text3 : color).frame(width: 6, height: 6)
+                    caption(now: context.date.timeIntervalSince1970)
+                        .font(.system(size: 12, weight: active ? .semibold : .regular))
+                        .foregroundStyle(active ? Palette.text : Palette.text2)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .contentTransition(.numericText())
+                }
+                .frame(height: 17)
             }
-            .frame(height: 17)
+            Spacer(minLength: 0)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(column.value.isEmpty ? "—" : column.value)
                     .font(.digits(size))
@@ -204,44 +226,38 @@ struct ReadingColumn: View {
                     .contentTransition(.numericText())
                 if !column.unit.isEmpty {
                     Text(column.unit)
-                        .font(.system(size: size >= 30 ? 15 : 12))
+                        .font(.system(size: size >= 40 ? 17 : 13))
                         .foregroundStyle(Palette.text2)
                 }
             }
             .lineLimit(1)
             .minimumScaleFactor(0.6)
-            .frame(height: size + 6, alignment: .bottomLeading)
             .animation(Motion.fill, value: column.value)
-            if let fraction = column.fraction, !auxiliary {
-                BarTrack(value: grown ? fraction : 0, color: blocked ? color.opacity(0.45) : color)
-                    .padding(.top, 4)
-                    .animation(.spring(duration: 0.9, bounce: 0.12), value: grown)
+            Group {
+                if let fraction = column.fraction, !auxiliary {
+                    BarTrack(value: grown ? fraction : 0, color: blocked ? color.opacity(0.45) : color,
+                             height: Self.bar)
+                        .animation(.spring(duration: 0.9, bounce: 0.12), value: grown)
+                } else {
+                    Color.clear.frame(height: Self.bar)
+                }
             }
-            if !note.isEmpty {
-                Text(note)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(paid ? Palette.positive : Palette.text3)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .padding(.top, 5)
-            }
+            .padding(.top, 5)
         }
     }
 
-    /// The window's name; its countdown when the engine has no name.
-    private var caption: String {
-        column.name.isEmpty ? column.label : column.name
-    }
-
-    /// A note from the engine wins; else when the window resets.
-    private var note: String {
-        if !column.note.isEmpty { return column.note }
-        if !auxiliary && !column.name.isEmpty && !column.label.isEmpty { return "\(column.label)后重置" }
-        return ""
+    /// How long until the window resets ("4小时20分钟"), then a note from the
+    /// engine (bought credit); without a reset time, the window's name.
+    private func caption(now: Double) -> Text {
+        let countdown = column.resetAt.flatMap { ResetText.distance($0 - now) }
+        let head = countdown ?? (column.name.isEmpty ? column.label : column.name)
+        guard !column.note.isEmpty else { return Text(head) }
+        let note = Text(column.note).foregroundStyle(column.tone == "paid" ? Palette.positive : Palette.text3)
+        return head.isEmpty ? note : Text(head) + Text(" · ") + note
     }
 }
 
-/// A 4 pt track with a coloured fill.
+/// A track with a coloured fill (4 pt unless told otherwise).
 struct BarTrack: View {
     var value: Double
     var color: Color
