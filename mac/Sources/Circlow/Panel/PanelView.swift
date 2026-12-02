@@ -13,14 +13,33 @@ import SwiftUI
 ///     ─ tasks ─
 ///
 /// Every empty field is hidden. The ring and bars fill as the card fades in.
+/// The task rows are news, read once: after a few seconds on screen (not
+/// while the pointer is on them) they fade away, and a task shows again only
+/// when what it says changes.
 struct PanelView: View {
     let model: PanelModel
+    /// When the panel came up (the chart widens from then on).
+    var opened: Date = .distantPast
     @Environment(\.appActions) private var actions
+    @Environment(AppStore.self) private var store
     @LocalState private var grown = false
+    @LocalState private var fading = false
+    @LocalState private var pointing = false
+
+    /// How long the task rows stay on screen before they count as read.
+    static let readAfter: Duration = .seconds(4)
+
+    private struct ReadKey: Equatable {
+        var tasks: [String]
+        var opened: Date
+        var shown: Bool
+        var pointing: Bool
+    }
 
     var body: some View {
         let insights = Insight.list(model)
         let stats = statLine
+        let tasks = store.unread(model.bubbles)
         VStack(alignment: .leading, spacing: 0) {
             header
                 .frame(height: 24)
@@ -31,7 +50,7 @@ struct PanelView: View {
             }
 
             if model.chart?.hasData == true || !stats.isEmpty {
-                PanelChartView(chart: model.chart, stats: stats)
+                PanelChartView(chart: model.chart, stats: stats, opened: opened)
                     .padding(.top, 12)
             }
 
@@ -46,9 +65,9 @@ struct PanelView: View {
             }
             .padding(.top, insights.isEmpty ? 4 : 8)
 
-            if !model.bubbles.isEmpty {
+            if !tasks.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(model.bubbles) { bubble in
+                    ForEach(tasks) { bubble in
                         BubbleRow(bubble: bubble)
                     }
                 }
@@ -58,6 +77,8 @@ struct PanelView: View {
                     Rectangle().fill(Color.white.opacity(0.07)).frame(height: 0.5).padding(.top, 2)
                 }
                 .padding(.top, 4)
+                .opacity(fading ? 0 : 1)
+                .onHover { pointing = $0 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -66,6 +87,29 @@ struct PanelView: View {
             try? await Task.sleep(nanoseconds: 120_000_000)
             grown = true
         }
+        .task(id: ReadKey(tasks: tasks.map { $0.readID + "|" + $0.readState }, opened: opened,
+                          shown: store.panelShown, pointing: pointing)) {
+            await read(tasks)
+        }
+    }
+
+    /// Lets the task rows on screen be read: a few seconds, then they fade
+    /// out and are put away. The pointer on them, or the panel going away,
+    /// starts it over.
+    private func read(_ tasks: [Bubble]) async {
+        if fading { withAnimation(.easeOut(duration: 0.15)) { fading = false } }
+        guard store.panelShown, !pointing, !tasks.isEmpty else {
+            if !tasks.isEmpty { Log.debug("panel: task rows wait (shown \(store.panelShown), pointing \(pointing))") }
+            return
+        }
+        try? await Task.sleep(for: Self.readAfter)
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.3)) { fading = true }
+        try? await Task.sleep(for: .milliseconds(320))
+        guard !Task.isCancelled else { return }
+        Log.debug("panel: \(tasks.count) task rows read")
+        store.markRead(tasks)
+        fading = false
     }
 
     private var hasTop: Bool {

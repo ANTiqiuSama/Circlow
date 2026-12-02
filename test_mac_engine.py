@@ -165,11 +165,13 @@ class PanelTest(unittest.TestCase):
         series = mac_engine.chart_view(chart, 3600.0)["series"][0]
         self.assertEqual(series["points"][-1], [3600.0, 60.0])
         self.assertEqual(series["forecast"], [[3600.0, 60.0], [5400.0, 50.0]])     # stops at the reset
+        self.assertEqual((series["rate"], series["reset_at"]), (20.0, 5400.0))       # for a widened view
 
     def test_idle_lines_have_no_forecast_and_empty_charts_none(self):
         line = agent_panel.BurnSeries("每周", 1, ((0.0, 90.0),), rate=5.0, letter="X", idle=True)
         chart = agent_panel.BurnChart(0.0, 7200.0, 3600.0, (line,))
         self.assertEqual(mac_engine.chart_view(chart, 0.0)["series"][0]["forecast"], [])
+        self.assertIsNone(mac_engine.chart_view(chart, 0.0)["series"][0]["rate"])
         self.assertIsNone(mac_engine.chart_view(agent_panel.BurnChart(0.0, 1.0, 0.0, ()), 0.0))
         self.assertIsNone(mac_engine.chart_view(None, 0.0))
 

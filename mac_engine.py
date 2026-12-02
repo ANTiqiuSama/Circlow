@@ -285,7 +285,10 @@ def chart_view(chart, now: float) -> dict | None:
                 forecast = [[at, value], [round(end, 1), round(max(0.0, value - line.rate * (end - at) / 3600), 2)]]
         color = (hex_rgb(window_shade(line.letter, line.slot, 50.0, line.pooled)) if line.letter
                  else view.monitor_color(keys.get(line.letter, "")))
-        series.append({"label": line.label, "color": color, "idle": line.idle, "points": points, "forecast": forecast})
+        # The pace and reset let the app draw the forecast again as a hover widens the view.
+        series.append({"label": line.label, "color": color, "idle": line.idle, "points": points, "forecast": forecast,
+                       "rate": None if line.idle or not line.rate or line.rate <= 0 else round(float(line.rate), 3),
+                       "reset_at": round(float(line.reset_at), 1) if line.reset_at else None})
     if not series:
         return None
     return {"start": chart.start, "end": chart.end, "now": chart.now or now, "series": series}

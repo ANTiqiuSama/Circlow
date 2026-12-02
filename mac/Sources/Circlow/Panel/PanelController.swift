@@ -140,6 +140,8 @@ final class PanelController {
                 // Clicked again while fading out: fade straight back in.
                 openKey = key
                 target = frame
+                store.panelOpened = Date()
+                store.panelShown = true
                 setHighlight(button(key))
                 installMonitors()
                 NSAnimationContext.runAnimationGroup { context in
@@ -171,6 +173,7 @@ final class PanelController {
     func close() {
         guard openKey != nil, !closing else { return }
         openKey = nil
+        store.panelShown = false
         retryWork?.cancel()
         retryWork = nil
         removeMonitors()
@@ -296,6 +299,16 @@ final class PanelController {
                     context.duration = reduceMotion ? 0 : 0.12
                     panel.animator().setFrame(frame, display: true)
                 }
+            } else if revealed, !reduceMotion, abs(frame.height - panel.frame.height) > 1 {
+                // Rows coming or going (the task rows once read): the bottom
+                // edge glides, the top stays under the menu bar.
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.2
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    panel.animator().setFrame(frame, display: true)
+                } completionHandler: {
+                    panel.invalidateShadow()
+                }
             } else {
                 panel.setFrame(frame, display: true)
                 if revealed { panel.invalidateShadow() }
@@ -309,6 +322,8 @@ final class PanelController {
         revealed = true
         revealing = true
         target = frame
+        store.panelOpened = Date()
+        store.panelShown = true
         revealFallback?.cancel()
         revealFallback = nil
         panel.ignoresMouseEvents = false

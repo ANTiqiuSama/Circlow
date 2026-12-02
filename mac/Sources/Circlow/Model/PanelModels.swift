@@ -143,6 +143,18 @@ struct Bubble: Equatable, ListModel {
         count = j["count"].int ?? 1
         focus = j["focus"].bool(default: true)
     }
+
+    /// Which task this row is, for remembering it was read.
+    var readID: String { key.isEmpty ? title : key }
+
+    /// What the row says that counts as news: whether it runs (not each
+    /// step it takes), how it ended ("已完成", without the "· 20分" that
+    /// ages), a question waiting, how many sessions. Not the title, which
+    /// the engine tidies up after the fact.
+    var readState: String {
+        let state = live ? "live" : (doing.components(separatedBy: " · ").first ?? doing)
+        return [state, waiting, String(count)].joined(separator: "|")
+    }
 }
 
 struct ChartPoint: Equatable, Identifiable {
@@ -159,6 +171,10 @@ struct ChartSeries: Equatable, ListModel {
     var idle: Bool
     var points: [ChartPoint]
     var forecast: [ChartPoint]
+    /// The pace in % per hour (nil when idle or flat), and the next reset:
+    /// the forecast is drawn again from them as a hover widens the view.
+    var rate: Double?
+    var resetAt: Double?
 
     init(_ j: JSON) {
         label = j["label"].string
@@ -166,6 +182,8 @@ struct ChartSeries: Equatable, ListModel {
         idle = j["idle"].bool
         points = ChartSeries.points(j["points"])
         forecast = ChartSeries.points(j["forecast"])
+        rate = j["rate"].double.flatMap { $0 > 0 ? $0 : nil }
+        resetAt = j["reset_at"].double
     }
 
     private static func points(_ j: JSON) -> [ChartPoint] {

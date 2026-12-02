@@ -8,8 +8,8 @@ struct PanelTop: View {
     let model: PanelModel
     let grown: Bool
 
-    static let height: CGFloat = 86
-    static let ring: CGFloat = 82
+    static let ring: CGFloat = 70
+    static let height: CGFloat = ring + 2
 
     var body: some View {
         let readings = PanelTop.readings(model)
@@ -20,7 +20,7 @@ struct PanelTop: View {
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(readings) { reading in
                         ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
-                                      size: readings.count >= 3 ? 32 : 42, grown: grown)
+                                      size: readings.count >= 3 ? 30 : 40, grown: grown)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -191,15 +191,14 @@ enum ResetText {
 /// A reading, as tall as the ring: on top a dot and how long until the
 /// window resets, counting down live (its name when it has no reset time),
 /// then the big figure and unit, and at the bottom, level with the ring's
-/// lower edge, a hairline bar for quota windows, as thin as LumaCenter's.
+/// lower edge, a bar for quota windows.
 struct ReadingColumn: View {
     let column: QuotaColumn
     let auxiliary: Bool
     let size: CGFloat
     let grown: Bool
 
-    /// LumaCenter's card bar.
-    static let bar: CGFloat = 1
+    static let bar: CGFloat = 3
 
     var body: some View {
         let color = Color.hex(column.color, Palette.text2)
@@ -216,7 +215,7 @@ struct ReadingColumn: View {
                         .minimumScaleFactor(0.85)
                         .contentTransition(.numericText())
                 }
-                .frame(height: 17)
+                .frame(height: 15)
             }
             Spacer(minLength: 0)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -226,7 +225,7 @@ struct ReadingColumn: View {
                     .contentTransition(.numericText())
                 if !column.unit.isEmpty {
                     Text(column.unit)
-                        .font(.system(size: size >= 40 ? 17 : 13))
+                        .font(.system(size: size >= 40 ? 16 : 13))
                         .foregroundStyle(Palette.text2)
                 }
             }
@@ -242,7 +241,7 @@ struct ReadingColumn: View {
                     Color.clear.frame(height: Self.bar)
                 }
             }
-            .padding(.top, 5)
+            .padding(.top, 4)
         }
     }
 

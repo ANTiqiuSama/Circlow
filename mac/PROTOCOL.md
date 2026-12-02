@@ -102,7 +102,9 @@ empty string, empty list and null.
     "start": 0, "end": 0, "now": 0,
     "series": [{"label": "5 小时", "color": "#…", "idle": false,
                 "points": [[1764650000.0, 80.0], [1764660000.0, 62.0]],
-                "forecast": [[1764660000.0, 62.0], [1764670000.0, 40.0]]}]
+                "forecast": [[1764660000.0, 62.0], [1764670000.0, 40.0]],
+                "rate": 11.0, "reset_at": 1764680000.0}]   // % per hour (null when idle or flat), next reset or null:
+                                    // the app redraws the forecast when a hover widens the view (start/end are its opening span)
   }
 }
 ```

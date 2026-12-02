@@ -19,6 +19,21 @@ final class AppStore {
 
     /// The provider whose panel is open (set by the panel controller).
     var openPanelKey: String?
+    /// When the panel last came up: the chart widens from then on.
+    var panelOpened = Date.distantPast
+    /// Whether the panel is on screen (set by the panel controller).
+    var panelShown = false
+    /// Task rows the panel has shown long enough to count as read, by
+    /// task, with what they said then: they stay away until that changes.
+    private(set) var readBubbles: [String: String] = [:]
+
+    func markRead(_ bubbles: [Bubble]) {
+        for bubble in bubbles { readBubbles[bubble.readID] = bubble.readState }
+    }
+
+    func unread(_ bubbles: [Bubble]) -> [Bubble] {
+        bubbles.filter { readBubbles[$0.readID] != $0.readState }
+    }
     /// The last panel model of every provider, so a panel reopens at once.
     private(set) var panels: [String: PanelModel] = [:]
 
