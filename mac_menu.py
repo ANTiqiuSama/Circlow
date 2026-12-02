@@ -96,8 +96,8 @@ def quota_rows(snapshot: QuotaSnapshot, now: float | None = None) -> list[str]:
         return f"{label} · {value} · {countdown(reset, now)}"
 
     if snapshot.pools:
-        return [row(str(pool.get("label") or pool.get("key") or "额度"),
-                    pool.get("remaining_percent"), pool.get("resets_at")) for pool in snapshot.pools]
+        from quota_charts import detail_windows
+        return [row(label, remaining, reset) for label, remaining, reset, _, _ in detail_windows(snapshot)]
     label = ("年度套餐额度" if snapshot.provider == "mimo" and window_name(snapshot.window_minutes) == "年度"
              else "套餐额度" if snapshot.provider == "mimo" else window_name(snapshot.window_minutes))
     rows = [row(label,
@@ -482,14 +482,15 @@ def run_mac() -> int:
                 menu.setAutoenablesItems_(False)
                 menu.setDelegate_(self)          # open menu = hover: fastest refresh tier
                 parts = {}
-                for name, title in (("summary", key), ("quota0", ""), ("quota1", ""), ("quota2", ""),
-                                    ("speed", ""), ("updated", ""), ("error", ""), ("sync", "")):
+                quota_lines = tuple((f"quota{index}", "") for index in range(8))
+                for name, title in (("summary", key), *quota_lines, ("speed", ""), ("updated", ""), ("error", ""), ("sync", "")):
                     line = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, None, "")
                     line.setEnabled_(False)
                     menu.addItem_(line)
                     parts[name] = line
                 menu.addItem_(NSMenuItem.separatorItem())
-                for title, action in (("立即刷新", "refreshOne:"), ("打开来源", "openSource:"), ("设置…", "openSettings:"),
+                for title, action in (("额度详情…", "openDetails:"), ("立即刷新", "refreshOne:"),
+                                      ("打开来源", "openSource:"), ("设置…", "openSettings:"),
                                       ("退出 环流 (Circlow)", "quitApp:")):
                     line = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
                     line.setTarget_(self)
@@ -511,6 +512,7 @@ def run_mac() -> int:
             self.panel.start(self)
             self.bar_prefs = tray_app.load_preferences()
             self.bar_state = None
+            self.settings_view = settings_mac.MenuView(DATA_DIR / "mac-live.json")
             self.applyBarChoice(time.time())
             self.updateUI_(None)
             self.timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
@@ -551,6 +553,8 @@ def run_mac() -> int:
                     self.quitApp_(None)
                     return
             self.applyBarChoice(now)
+            if settings_mac.settings_running():
+                self.settings_view.publish(tray, now)
             saving = tray.saving(now)
             sync = f"同步：{tray.sync_status()}" if getattr(tray, "sync", None) is not None else ""
             for key in keys:
@@ -582,10 +586,10 @@ def run_mac() -> int:
                 if self.applied.get((key, "tip")) != tip:
                     button.setToolTip_(tip)
                     self.applied[(key, "tip")] = tip
-                rows = model["quota"][:3]
+                rows = model["quota"][:8]
                 lines = {name: model[name] for name in ("summary", "speed", "updated", "error")}
                 lines["sync"] = sync
-                lines.update({f"quota{index}": rows[index] if index < len(rows) else "" for index in range(3)})
+                lines.update({f"quota{index}": rows[index] if index < len(rows) else "" for index in range(8)})
                 for name, value in lines.items():
                     if self.applied.get((key, name)) != value:     # AppKit is only told about changes
                         self.menus[key][name].setTitle_(value)
@@ -646,6 +650,10 @@ def run_mac() -> int:
         def openSettings_(self, _sender):
             how = settings_mac.open_settings(None)
             log.info("settings window %s from the menu", how)
+
+        def openDetails_(self, sender):
+            provider = str(sender.representedObject())
+            self.panelSettings(provider, f"detail:{provider}")
 
         def refreshOne_(self, sender):
             tray.scheduler.request([str(sender.representedObject())], time.time())

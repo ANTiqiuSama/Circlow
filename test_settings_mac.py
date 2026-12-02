@@ -23,6 +23,22 @@ class TempData(unittest.TestCase):
 
 
 class CommandChannelTest(TempData):
+    def test_settings_feed_preserves_real_errors_and_expires(self):
+        from quota_sources import placeholder
+        from refresh_scheduler import RefreshScheduler
+        path = settings_mac.data_dir() / "mac-live.json"
+        path.parent.mkdir()
+        feed = settings_mac.MenuView(path)
+        scheduler = RefreshScheduler(["codex"], 5.0)
+        scheduler.take_due(5.0)
+        tray = SimpleNamespace(snapshots={"codex": placeholder("codex", "读取超时")}, scheduler=scheduler)
+        feed.publish(tray, 5.0)
+        snapshots, plans = feed.read(7.0)
+        self.assertEqual(snapshots["codex"].error, "读取超时")
+        self.assertFalse(snapshots["codex"].stale)
+        self.assertEqual(plans.plan("codex", 7.0), (0.0, "正在刷新"))
+        self.assertEqual(feed.read(5.0 + feed.MAX_AGE)[0], {})
+
     def test_commands_arrive_once_in_order_and_partial_files_are_ignored(self):
         settings_mac.send_command(settings_mac.MENU, "refresh")
         settings_mac.send_command(settings_mac.MENU, "refresh", providers=["mimo"])
@@ -144,6 +160,16 @@ class SettingsTrayTest(TempData):
             choose.assert_called_with({"codex": True})
         self.assertEqual(settings_mac.take_commands(settings_mac.MENU), [{"name": "restart"}, {"name": "restart"}])
         self.assertFalse(tray.stop_event.is_set())                # the window stays open while the menu bar restarts
+
+    def test_refresh_from_details_targets_only_the_open_provider(self):
+        tray = self.settings_tray()
+        tray.snapshots = {"codex": object(), "grok": object()}
+        with patch.object(settings_mac, "process_running", return_value=True):
+            self.assertTrue(tray.request_source_refresh("codex"))
+            self.assertFalse(tray.request_source_refresh("gemini"))
+        with patch.object(settings_mac, "process_running", return_value=False):
+            self.assertFalse(tray.request_source_refresh("grok"))
+        self.assertEqual(settings_mac.take_commands(settings_mac.MENU), [{"name": "refresh", "providers": ["codex"]}])
 
     def test_the_window_takes_the_ledger_the_menu_bar_saves(self):
         # Another process than the menu bar: rather than reading every log

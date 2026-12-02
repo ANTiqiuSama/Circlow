@@ -182,18 +182,27 @@ class Motion:
 class Throttle:
     """Run `action` at most once per `gap_ms` while calls keep coming, and
     once more after the last call, so a live resize is followed promptly and
-    always ends on the final size."""
-    def __init__(self, root, gap_ms: int, action):
-        self.root, self.gap, self.action = root, gap_ms, action
+    always ends on the final size.
+
+    The gap is also measured by the clock: while a macOS window edge is
+    dragged, AppKit's resize loop fires no Tk timers, so a call that comes
+    after the gap runs at once instead of waiting for the timer."""
+    def __init__(self, root, gap_ms: int, action, clock=time.monotonic):
+        self.root, self.gap, self.action, self.clock = root, gap_ms, action, clock
         self.job = None
         self.again = False
+        self.ran = -float("inf")
 
     def __call__(self, *_):
-        if self.job is not None:
+        now = self.clock()
+        if self.job is not None and now - self.ran < self.gap / 1000:
             self.again = True
             return
+        self.again = False
+        self.ran = now
         self.action()
-        self.job = self.root.after(self.gap, self._release)
+        if self.job is None:
+            self.job = self.root.after(self.gap, self._release)
 
     def _release(self):
         self.job = None

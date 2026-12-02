@@ -665,31 +665,35 @@ def dump_snapshot(snapshots: dict[str, QuotaSnapshot]) -> str:
 
 def load_cached_snapshots() -> dict[str, QuotaSnapshot]:
     try:
-        payload = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
-        result: dict[str, QuotaSnapshot] = {}
-        for item in payload.get("providers", []):
-            snapshot = QuotaSnapshot(
-                provider=str(item["provider"]),
-                label=str(item["label"]),
-                window_minutes=item.get("window_minutes"),
-                used_percent=item.get("used_percent"),
-                remaining_percent=item.get("remaining_percent"),
-                resets_at=item.get("resets_at"),
-                updated_at=item.get("updated_at"),
-                stale=True,
-                error=None,
-                **{name: item.get(name) for name in SECONDARY_FIELDS},
-                pools=item.get("pools") if isinstance(item.get("pools"), list) else None,
-                today_used=item.get("today_used"),
-                today_date=item.get("today_date"),
-                credits_balance=float("inf") if item.get("credits_unlimited") is True else item.get("credits_balance"),
-                reset_credits=item.get("reset_credits"),
-                account=item.get("account") if isinstance(item.get("account"), str) else None,
-            )
-            result[snapshot.provider] = snapshot
-        return result
-    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        return decode_snapshots(json.loads(CACHE_PATH.read_text(encoding="utf-8")))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
+
+
+def decode_snapshots(payload: dict, *, live=False) -> dict[str, QuotaSnapshot]:
+    result: dict[str, QuotaSnapshot] = {}
+    for item in payload.get("providers", []):
+        snapshot = QuotaSnapshot(
+            provider=str(item["provider"]),
+            label=str(item["label"]),
+            window_minutes=item.get("window_minutes"),
+            used_percent=item.get("used_percent"),
+            remaining_percent=item.get("remaining_percent"),
+            resets_at=item.get("resets_at"),
+            updated_at=item.get("updated_at"),
+            stale=bool(item.get("stale", True)) if live else True,
+            error=item.get("error") if live else None,
+            held=bool(item.get("held")) if live else False,
+            **{name: item.get(name) for name in SECONDARY_FIELDS},
+            pools=item.get("pools") if isinstance(item.get("pools"), list) else None,
+            today_used=item.get("today_used"),
+            today_date=item.get("today_date"),
+            credits_balance=float("inf") if item.get("credits_unlimited") is True else item.get("credits_balance"),
+            reset_credits=item.get("reset_credits"),
+            account=item.get("account") if isinstance(item.get("account"), str) else None,
+        )
+        result[snapshot.provider] = snapshot
+    return result
 
 
 _SAVED_CACHE: dict[str, Any] = {}

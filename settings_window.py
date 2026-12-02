@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 
 import accounts
 import agent_tasks
+from quota_charts import detail_windows
 import settings_view as view
 import ui_motion
 
@@ -98,7 +99,7 @@ def save_summary(config: dict, enabled: bool) -> None:
 PAGES = (("overview", "概览"), ("sources", "来源"), ("iq", "模型智商"), ("tasks", "任务"), ("general", "常规"))
 # Older page names (the panel, the tray menu) land on the page that now holds them.
 PAGE_ALIASES = {"mimo": "sources", "agents": "tasks", "naming": "tasks"}
-PROVIDER_NAMES = {"codex": "Codex", "grok": "Grok", "gemini": "Gemini", "claude": "Claude Code", "mimo": "Xiaomi MiMo"}
+PROVIDER_NAMES = view.PROVIDER_NAMES
 NOTICE_SECONDS = 6
 # Milliseconds from the last change to the automatic save: a switch at once,
 # a text field once typing stops, source switches after a pause (each save
@@ -462,8 +463,11 @@ class SettingsWindow:
     reflows one page; motion (page slides, switches, hovers, scrolling) runs
     through ui_motion on the Tk loop."""
 
-    CHART_H = 172
-    CHART_MIN_W = 620
+    CHART_H = 230
+    SIDEBAR_W = 166
+    MONITOR_SPLIT_W = 700
+    SCROLL_GUTTER = 14
+    MONITOR_EDGE = 10
 
     def __init__(self, app, commands):
         import tkinter as tk
@@ -503,10 +507,6 @@ class SettingsWindow:
         self.vars = {}
         self.origins = {}
         self.notice = ("", 0.0)
-        self.cards = []               # (SourceCard, icon) from the last live read
-        self.card_art = {}            # provider -> (signature, normal, hovered)
-        self.card_lit = {}            # provider -> 0..1 hover glow
-        self.grid_shape = None
         self.detail_provider = None
         self.charts = {}
         self.range_controls = []
@@ -714,11 +714,10 @@ class SettingsWindow:
         outer.inner, outer.paint = inner, paint
         return outer
 
-    def badge(self, parent, letter, color, size=22):
-        widget = self.tk.Label(parent, bd=0, padx=0, pady=0, bg=parent["bg"])
-        side = self.S(size)
-        self.show_art(widget, self.text_art((side, side), self.S(6), color, str(parent["bg"]), letter, "#1f1e1c",
-                                            points=size * .44, weight="bold"), 0)
+    def source_dot(self, parent, color):
+        S = self.S
+        widget = self.tk.Canvas(parent, width=S(8), height=S(8), bg=parent["bg"], highlightthickness=0, bd=0)
+        widget.create_oval(S(1), S(1), S(7), S(7), fill=color, outline="")
         return widget
 
     def pill(self, parent, text, fill, ink):
@@ -730,12 +729,12 @@ class SettingsWindow:
     def button(self, parent, text, command, kind="ghost"):
         """A rounded button drawn as a picture; hover and press cross-fade."""
         S = self.S
-        colors = {"primary": (view.GREEN, "#93d6b7", "#1f1e1c"), "ghost": (view.SURFACE_HI, "#3d3c36", view.INK),
+        colors = {"primary": (view.GREEN, "#a2e8f3", view.BG), "ghost": (view.SURFACE_HI, "#304861", view.INK),
                   "danger": ("#3a2524", "#4a2b29", "#ef8a7f"), "off": (view.SURFACE, view.SURFACE, view.INK_3)}
         weight = "bold" if kind == "primary" else "regular"
         size = (self.text_width(text, 10, weight) + S(30), S(32))
         outside = str(parent["bg"])
-        widget = self.tk.Label(parent, bd=0, padx=0, pady=0, bg=outside, cursor="hand2")
+        widget = self.tk.Label(parent, bd=0, padx=0, pady=0, bg=outside)
         widget.kind, widget.enabled, widget.inside = kind, True, False
 
         def paint(pressed=False, now=False):
@@ -745,7 +744,6 @@ class SettingsWindow:
                 fill = ui_motion.blend(base, "#000000", .18)
             art = self.text_art(size, S(7), fill, outside, text, ink, 10, weight)
             self.show_art(widget, art, 0 if now else (.06 if pressed else .14))
-            widget.configure(cursor="hand2" if widget.enabled else "arrow")
 
         def enter(_):
             widget.inside = True
@@ -771,15 +769,29 @@ class SettingsWindow:
         widget.bind("<Leave>", leave)
         widget.bind("<ButtonPress-1>", lambda _: widget.enabled and paint(pressed=True))
         widget.bind("<ButtonRelease-1>", release)
+        self.keyboard_action(widget, lambda: widget.enabled and command())
         paint(now=True)
         return widget
 
+    @staticmethod
+    def keyboard_action(widget, command):
+        parent_bg = widget["bg"]
+        widget.configure(takefocus=True, highlightthickness=1, highlightbackground=parent_bg, highlightcolor=view.GREEN)
+
+        def activate(_):
+            command()
+            return "break"
+
+        for key in ("Return", "space"):
+            widget.bind(f"<{key}>", activate)
+
     def link(self, parent, text, command, color=view.GREEN, size=9):
-        widget = self.label(parent, text, size, color, cursor="hand2")
+        widget = self.label(parent, text, size, color)
         lit = ui_motion.blend(color, "#ffffff", .25)
         widget.bind("<Button-1>", lambda _: command())
         widget.bind("<Enter>", lambda _: self.fade(widget, .12, fg=lit))
         widget.bind("<Leave>", lambda _: self.fade(widget, .12, fg=color))
+        self.keyboard_action(widget, command)
         return widget
 
     SWITCH = (44, 24, 4)       # track width, height, and room around it for the swollen thumb (points)
@@ -794,7 +806,7 @@ class SettingsWindow:
         width, height, pad = (S(value) for value in self.SWITCH)
         ground = parent["bg"]
         canvas = tk.Canvas(parent, width=width + 2 * pad, height=height + 2 * pad, bg=ground,
-                           highlightthickness=0, bd=0, cursor="hand2")
+                           highlightthickness=0, bd=0)
         state = {"at": 1.0 if variable.get() else 0.0, "press": 0.0, "hover": 0.0, "stretch": 0.0,
                  "held": False, "flipping": False, "photo": None, "item": None, "queued": False}
         key = str(canvas)
@@ -895,7 +907,7 @@ class SettingsWindow:
         for width in widths:
             lefts.append(x)
             x += width
-        canvas = tk.Canvas(parent, width=x + inset, height=height, bg=parent["bg"], highlightthickness=0, cursor="hand2")
+        canvas = tk.Canvas(parent, width=x + inset, height=height, bg=parent["bg"], highlightthickness=0)
         canvas.create_polygon(round_points(1, 1, x + inset - 1, height - 1, height / 2 - 1), smooth=True, splinesteps=12,
                               fill=view.FIELD, outline=view.BORDER)
         pill = canvas.create_polygon(0, 0, 0, 0, smooth=True, splinesteps=12, fill=view.SURFACE_HI, outline="")
@@ -945,6 +957,16 @@ class SettingsWindow:
         canvas.bind("<Button-1>", click)
         canvas.bind("<Motion>", motion)
         canvas.bind("<Leave>", leave)
+        self.keyboard_action(canvas, lambda: command(values[state["index"]]))
+
+        def step(delta):
+            index = (state["index"] + delta) % len(values)
+            select(index)
+            command(values[index])
+            return "break"
+
+        canvas.bind("<Left>", lambda _: step(-1))
+        canvas.bind("<Right>", lambda _: step(1))
         canvas.select = lambda value, animate=True: value in values and select(values.index(value), animate)
         select(state["index"], animate=False)
         return canvas
@@ -959,8 +981,7 @@ class SettingsWindow:
         line = self.tk.Frame(parent, bg=parent["bg"])
         line.pack(fill="x")
         if badge:
-            letter, color = badge
-            self.badge(line, letter, color).pack(side="left", anchor="n", padx=(0, self.S(12)), pady=(self.S(2), 0))
+            self.source_dot(line, badge).pack(side="left", anchor="n", padx=(0, self.S(9)), pady=(self.S(7), 0))
         self.switch(line, variable, command).pack(side="right", anchor="n", padx=(self.S(12), 0), pady=(self.S(2), 0))
         text = self.tk.Frame(line, bg=parent["bg"])
         text.pack(side="left", fill="x", expand=True)
@@ -1104,7 +1125,7 @@ class SettingsWindow:
             bar.itemconfigure(thumb, fill=view.BORDER)
 
         def apply_width():
-            width = max(1, canvas.winfo_width() - S(14))
+            width = max(1, canvas.winfo_width() - S(self.SCROLL_GUTTER))
             if state.get("width") != width:
                 state["width"] = inner.content_width = width
                 canvas.itemconfigure(window, width=width)
@@ -1146,32 +1167,34 @@ class SettingsWindow:
 
     # ----- layout ----------------------------------------------------------------------
     BRAND_SIZE = 36                   # the mascot in the sidebar header (points)
+    TITLE_INSET = 0                   # room for window buttons drawn over the content (macOS)
 
     def _brand(self, side):
         """The sidebar header: the Circlow mascot and the name, nothing else."""
         tk, S = self.tk, self.S
         brand = tk.Frame(side, bg=view.SIDEBAR)
-        brand.pack(fill="x", padx=S(14), pady=(S(18), S(20)))
+        brand.pack(fill="x", padx=S(14), pady=(S(18 + self.TITLE_INSET), S(20)))
         mark = brand_mark(S(self.BRAND_SIZE) * self.f)
         if mark is not None:
             self.picture(brand, "brand", mark).pack(side="left")
-        self.label(brand, "环流 · Circlow", 12, weight="bold").pack(side="left", padx=(S(8), 0))
+        self.label(brand, "环流", 13, weight="bold").pack(side="left", padx=(S(8), 0))
 
     def _layout(self):
         tk, S = self.tk, self.S
-        side = self.side = tk.Frame(self.root, bg=view.SIDEBAR, width=S(212))
+        side = self.side = tk.Frame(self.root, bg=view.SIDEBAR, width=S(self.SIDEBAR_W))
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
         self._brand(side)
         self.nav = {}
         self.nav_hover = None
         for key, title in PAGES:
-            item = tk.Label(side, bd=0, padx=0, pady=0, bg=view.SIDEBAR, cursor="hand2", anchor="w")
+            item = tk.Label(side, bd=0, padx=0, pady=0, bg=view.SIDEBAR, anchor="w")
             item.title = title
             item.pack(anchor="w", padx=S(10), pady=S(2))
             item.bind("<Button-1>", lambda _, key=key: self.show_page(key))
             item.bind("<Enter>", lambda _, key=key: self._nav_hover(key))
             item.bind("<Leave>", lambda _: self._nav_hover(None))
+            self.keyboard_action(item, lambda key=key: self.show_page(key))
             self.nav[key] = item
         self._paint_nav(now=True)
         self.nav_bar = tk.Frame(side, bg=view.GREEN, width=S(3))
@@ -1181,11 +1204,12 @@ class SettingsWindow:
         foot = tk.Frame(side, bg=view.SIDEBAR)
         foot.pack(side="bottom", fill="x", padx=S(20), pady=S(18))
         if stamp:
-            self.label(foot, f"构建 {stamp}", 8, view.INK_3).pack(anchor="w")
+            date = re.sub(r"^\d{4}-", "", stamp.partition(" · ")[0])
+            self.label(foot, f"构建 {date}", 8, view.INK_3).pack(anchor="w")
 
         main = tk.Frame(self.root, bg=view.BG)
         main.pack(side="left", fill="both", expand=True)
-        bar = tk.Frame(main, bg=view.SIDEBAR)
+        bar = self.footer_bar = tk.Frame(main, bg=view.SIDEBAR)
         bar.pack(side="bottom", fill="x")
         footer = tk.Frame(bar, bg=view.SIDEBAR)
         footer.pack(fill="x", padx=S(28), pady=S(12))
@@ -1194,9 +1218,10 @@ class SettingsWindow:
         self.status_label.pack(side="left", fill="x", expand=True)
         self.button(footer, "关闭", self.close).pack(side="right")
         self.body = tk.Frame(main, bg=view.BG)
-        self.body.pack(fill="both", expand=True, padx=(S(28), S(14)), pady=(S(22), S(6)))
+        self.body.pack(fill="both", expand=True, padx=(S(28), S(14)), pady=(S(22 + max(0, self.TITLE_INSET - 12)), S(6)))
         keys = [key for key, _ in PAGES] + ["detail"]
         self.pages = {key: tk.Frame(self.body, bg=view.BG) for key in keys}
+        self._detail_header(self.pages["detail"])
         self.bodies = {key: self.scrollable(frame, key) for key, frame in self.pages.items()}
         self._overview(self.bodies["overview"])
         self._detail(self.bodies["detail"])
@@ -1222,7 +1247,7 @@ class SettingsWindow:
         for name, item in self.nav.items():
             bg = view.SURFACE if name == current else (hover_bg if name == self.nav_hover else view.SIDEBAR)
             fg = view.INK if name == current else view.INK_2
-            art = self.text_art((S(192), S(38)), S(7), bg, view.SIDEBAR, item.title, fg, 11, left=S(18))
+            art = self.text_art((S(self.SIDEBAR_W - 23), S(37)), S(7), bg, view.SIDEBAR, item.title, fg, 11, left=S(17))
             self.show_art(item, art, 0 if now else .16)
 
     def _place_nav(self, animate=True):
@@ -1293,22 +1318,28 @@ class SettingsWindow:
     # ----- output chart (概览 and source details) -------------------------------------------
     def _activity_panel(self, parent, name, providers):
         tk, S = self.tk, self.S
-        box = tk.Frame(parent, bg=view.BG)          # as wide as the chart, so the range picker ends with it
-        box.pack(anchor="w")
-        head = tk.Frame(box, bg=view.BG)
-        head.pack(fill="x", pady=(S(8), S(8)))
-        title = self.label(head, "", 11, weight="bold")
+        surface = parent
+        if name == "detail":
+            box = self.panel(parent, padx=0, pady=0, radius=8)
+            box.pack(fill="both", expand=True)
+            surface = box.inner
+        heading = tk.Frame(surface, bg=view.SURFACE)
+        heading.pack(fill="x", padx=S(14), pady=(S(10), S(3)))
+        title = self.label(heading, "输出走势", 11, weight="bold")
         title.pack(side="left")
-        note = self.label(head, "", 9, view.INK_3)
-        note.pack(side="left", padx=(S(10), 0))
-        back = self.link(head, "", lambda: self.leave_zoom())
-        control = self.segmented(head, [(minutes, view.RANGE_NAMES[minutes]) for minutes in view.CHART_RANGES],
+        total = self.label(heading, "", 9, view.INK_2)
+        total.pack(side="right")
+        ranges = tk.Frame(surface, bg=view.SURFACE)
+        ranges.pack(fill="x", padx=S(12), pady=(S(5), S(4)))
+        back = self.link(ranges, "", self.leave_zoom)
+        control = self.segmented(ranges, [(minutes, view.RANGE_NAMES[minutes]) for minutes in view.CHART_RANGES],
                                  self.chart_minutes, self.set_chart_minutes)
-        control.pack(side="right")
+        control.pack(side="left")
         self.range_controls.append(control)
-        holder = tk.Frame(box, bg=view.BG)
-        holder.pack(anchor="w")
-        chart = {"name": name, "title": title, "note": note, "back": back, "holder": holder, "providers": providers,
+        holder = tk.Frame(surface, bg=view.SURFACE)
+        holder.pack(fill="x", padx=self.S(1), pady=(0, self.S(3)))
+        chart = {"name": name, "head": heading, "ranges": ranges, "title": title, "total": total, "back": back,
+                 "holder": holder, "providers": providers,
                  "activity": None, "hover": None, "grow": 1.0, "width": None, "drawn": None, "zoom": None, "burst": None}
         self.charts[name] = chart
         return chart
@@ -1361,7 +1392,7 @@ class SettingsWindow:
     def _chart_span(self, chart, events, now, providers) -> int:
         """The picked range, or a closer one while output runs fast, so the
         run fills the chart instead of being a sliver at its right end."""
-        run = view.burst(events, now, providers)
+        run = view.burst(events, now, providers) if chart.get("name") != "detail" else None
         chart["burst"] = run
         if run is not None and self.zoom_dismissed is not None and abs(run.start - self.zoom_dismissed) <= 90:
             run = None                  # the user zoomed back out of this run
@@ -1390,18 +1421,21 @@ class SettingsWindow:
                 self._regrow(chart)     # zooming in or out: the bars rise again at the new size
         activity = chart["activity"]
         zoom = chart["zoom"]
-        flow = self.card_flow if chart["name"] == "overview" else self.detail_flow
-        # Ends with the tiles above it, never narrower than a readable chart.
-        width = min(self.page_width(chart["name"]), max(self.CHART_MIN_W, flow.widest))
+        width = self._monitor_chart_width(chart["name"])
         chart["width"] = width
-        self.set_text(chart["title"], f"最近 {view.RANGE_NAMES[activity.minutes]}输出")
+        title = f"最近 {view.RANGE_NAMES[activity.minutes]}输出" if zoom else "" if chart["name"] == "overview" else "输出走势"
+        total = "" if chart["name"] == "overview" and activity.minutes == 30 else f"{view.tokens_text(activity.total)} 输出 tokens"
+        self.set_text(chart["title"], title)
+        self.set_text(chart["total"], total)
+        if not (title or total):
+            chart["head"].pack_forget()
+        elif not chart["head"].winfo_manager():
+            chart["head"].pack(fill="x", padx=self.S(14), pady=(self.S(10), self.S(3)), before=chart["ranges"])
         if zoom:
-            self.set_text(chart["note"], f"高速输出 {chart['burst'].rate:.0f} tok/s，已自动拉近 · 每根柱 {step_text(activity.step)}")
-            self.set_text(chart["back"], f"看 {view.RANGE_NAMES[self.chart_minutes]}")
+            self.set_text(chart["back"], f"恢复 {view.RANGE_NAMES[self.chart_minutes]}")
             if not chart["back"].winfo_manager():
                 chart["back"].pack(side="left", padx=(self.S(8), 0))
         else:
-            self.set_text(chart["note"], f"每根柱 {step_text(activity.step)} · 悬停查看数值")
             if chart["back"].winfo_manager():
                 chart["back"].pack_forget()
         drawn = (activity, round(width), chart["hover"], round(chart["grow"], 3), bool(zoom))
@@ -1409,7 +1443,7 @@ class SettingsWindow:
             return
         chart["drawn"] = drawn
         image = view.activity_chart(activity, providers, self.scale * self.f, width=round(width), height=self.CHART_H,
-                                    hover=chart["hover"], grow=chart["grow"], trend=bool(zoom))
+                                    hover=chart["hover"], grow=chart["grow"], lines=True)
         widget = self.picture(chart["holder"], "chart:" + chart["name"], image)
         if not widget.winfo_manager():
             widget.pack(anchor="w")
@@ -1428,49 +1462,216 @@ class SettingsWindow:
     # ----- 概览 ---------------------------------------------------------------------------
     def _overview(self, page):
         tk, S = self.tk, self.S
-        self.heading(page, "概览", "与托盘和悬停面板同步的来源卡片，以及最近的输出。点击卡片查看详情。",
-                     ("立即刷新", self.app.request_refresh))
-        self.tray_notice = self.panel(page, "#3a3122", "#4a3d27", padx=16, pady=10)
+        content = tk.Frame(page, bg=view.BG)
+        content.pack(fill="x", padx=(0, S(self.MONITOR_EDGE)), pady=(0, S(16)))
+        self.heading(content, "概览", action=("刷新全部", self.app.request_refresh))
+        self.overview_metrics = self._metric_strip(content, self.show_detail)
+        self.tray_notice = self.panel(content, "#342b22", "#5a482c", padx=14, pady=7)
         notice = self.tray_notice.inner
         self.button(notice, "打开任务栏设置", self.open_taskbar_settings).pack(side="right", padx=(S(12), 0))
-        self.tray_notice_text = self.para(notice, "", 10, view.WARN, bg="#3a3122")
+        self.tray_notice_text = self.para(notice, "", 10, view.WARN)
         self.tray_notice_text.pack(side="left", fill="x", expand=True)
-        self.card_flow = FlowGrid(self, page, changed=self.reflow)
-        self.card_grid = self.card_flow.frame
-        self._activity_panel(page, "overview", lambda: {provider: letter_of(provider) for provider in in_tray_order(self.app.snapshots)})
-        self._daily_panel(page)
+
+        self.overview_grid = tk.Frame(content, bg=view.BG)
+        self.overview_grid.pack(fill="x", pady=(S(13), 0))
+        self.overview_charts = self.panel(self.overview_grid, padx=0, pady=0, radius=8)
+        self.overview_mode = "output"
+        tabs = self.segmented(self.overview_charts.inner, (("output", "输出走势"), ("daily", "每日用量")), "output",
+                             self._select_overview_chart)
+        tabs.pack(anchor="w", padx=S(12), pady=(S(9), 0))
+        self.overview_output = tk.Frame(self.overview_charts.inner, bg=view.SURFACE)
+        self.overview_daily = tk.Frame(self.overview_charts.inner, bg=view.SURFACE)
+        self.overview_output.pack(fill="x")
+        self._activity_panel(self.overview_output, "overview",
+                             lambda: {key: letter_of(key) for key in in_tray_order(self.app.snapshots)})
+        self._daily_panel(self.overview_daily)
+
+        board = self.panel(self.overview_grid, padx=13, pady=10, radius=8)
+        self.overview_board = board
+        self.label(board.inner, "剩余额度", 11, weight="bold").pack(anchor="w", pady=(0, S(5)))
+        self.overview_providers = tk.Frame(board.inner, bg=view.SURFACE)
+        self.overview_providers.pack(fill="x")
+        self.overview_rows = {}
+        self.overview_keys = ()
+
+    def _metric_strip(self, parent, command=None):
+        tk, S = self.tk, self.S
+        band = tk.Frame(parent, bg=parent["bg"])
+        band.pack(fill="x")
+        fields = []
+        for gap_column in (1, 3):
+            band.columnconfigure(gap_column, minsize=S(9))
+        for column in range(3):
+            band.columnconfigure(column * 2, weight=1, uniform="metrics")
+            plate = self.panel(band, padx=12, pady=9, radius=8)
+            plate.grid(row=0, column=column * 2, sticky="nsew")
+            title = self.label(plate.inner, size=9, color=view.INK_2)
+            title.pack(anchor="w")
+            value = self.label(plate.inner, size=19, weight="bold")
+            value.pack(anchor="w", pady=(S(1), 0))
+            note = self.para(plate.inner, size=9, color=view.INK_3)
+            note.pack(fill="x")
+            if command is not None:
+                def open_provider(widget=plate):
+                    if widget.provider is not None:
+                        command(widget.provider)
+
+                plate.provider = None
+                for widget in (plate.inner, title, value, note):
+                    widget.bind("<ButtonRelease-1>", lambda _, open_provider=open_provider: open_provider())
+                    widget.bind("<Enter>", lambda _, plate=plate: plate.paint("#4b6b86"))
+                    widget.bind("<Leave>", lambda _, plate=plate: plate.paint(view.BORDER))
+                self.keyboard_action(value, open_provider)
+            fields.append((plate, title, value, note))
+        return fields
+
+    def _set_metrics(self, widgets, metrics):
+        for (plate, title, value, note), metric in zip(widgets, metrics):
+            plate.provider = metric.provider
+            self.set_text(title, metric.label)
+            self.set_text(value, metric.value, fg=metric.tone)
+            self.set_text(note, metric.context)
+            if metric.context and not note.winfo_manager():
+                note.pack(fill="x")
+            elif not metric.context and note.winfo_manager():
+                note.pack_forget()
+
+    def _select_overview_chart(self, name):
+        if name == self.overview_mode:
+            return
+        self.overview_mode = name
+        show, hide = ((self.overview_output, self.overview_daily) if name == "output"
+                      else (self.overview_daily, self.overview_output))
+        hide.pack_forget()
+        show.pack(fill="x")
+        self._paint_overview_chart(fresh=True)
+
+    def _paint_overview_chart(self, fresh=False):
+        if self.overview_mode == "output":
+            self._paint_chart(self.charts["overview"], fresh=fresh)
+        else:
+            self._paint_daily(fresh=fresh)
 
     def _fill_overview(self):
-        S = self.S
+        now = time.time()
+        keys = in_tray_order(self.app.snapshots)
+        events = self._events()
+        recent = view.activity(events, now, 30, keys)
+        names = {provider: PROVIDER_NAMES.get(provider, provider) for provider in keys}
+        last = view.last_output(events, keys, now)
+        active = view.in_use(last, now)
+        metrics = view.overview_metrics(self.app.snapshots, getattr(self.app, "history", None),
+                                        dict(zip(keys, recent.totals)), names, now, active, last)
+        self._set_metrics(self.overview_metrics, metrics)
         hidden = int(getattr(self.app, "hidden_slots", 0) or 0)
         if hidden:
-            text = f"有 {hidden} 个托盘图标收在 ^ 隐藏区，任务栏上会缺少排在最后的来源。请在任务栏设置中打开全部环流图标。"
-            self.set_text(self.tray_notice_text, text)
+            self.set_text(self.tray_notice_text, f"任务栏隐藏了 {hidden} 个来源图标")
             if not self.tray_notice.winfo_manager():
-                self.tray_notice.pack(fill="x", pady=(0, S(12)), before=self.card_grid)
+                self.tray_notice.pack(fill="x", pady=(self.S(10), 0), before=self.overview_grid)
         elif self.tray_notice.winfo_manager():
             self.tray_notice.pack_forget()
-        self.cards = build_cards(self.app)
+        self._fill_overview_sources(keys, names, active)
         self._layout_overview()
-        self._paint_chart(self.charts["overview"], fresh=True)
-        self._paint_daily(fresh=True)
+        self._paint_overview_chart(fresh=True)
+
+    def _fill_overview_sources(self, keys, names, active=()):
+        """剩余额度: one row per source. The rows of agents at work right now
+        carry their colour: a bar at the left edge, a tinted row and 使用中."""
+        tk, S = self.tk, self.S
+        if tuple(keys) != self.overview_keys:
+            self.overview_keys = tuple(keys)
+            for child in self.overview_providers.winfo_children():
+                child.destroy()
+            self.overview_rows.clear()
+            for key in keys:
+                row = tk.Frame(self.overview_providers, bg=view.SURFACE)
+                row.pack(fill="x")
+                tk.Frame(row, bg=view.BORDER, height=1).pack(fill="x")
+                inner = tk.Frame(row, bg=view.SURFACE, pady=S(6))
+                inner.pack(fill="x")
+                bar = tk.Frame(inner, bg=view.SURFACE, width=S(3))
+                bar.pack(side="left", fill="y", padx=(0, S(7)))
+                lead = tk.Frame(inner, bg=view.SURFACE, width=S(106), height=S(36))
+                lead.pack(side="left", fill="y")
+                lead.pack_propagate(False)
+                marker = self.source_dot(lead, view.monitor_color(key))
+                marker.pack(side="left", padx=(S(1), S(5)))
+                labels = tk.Frame(lead, bg=view.SURFACE)
+                labels.pack(side="left", expand=True, fill="x")
+                name = self.label(labels, names[key], size=9, weight="bold")
+                name.pack(anchor="w")
+                status = self.label(labels, size=8, color=view.WARN)
+                arrow = self.label(inner, "›", size=13, color=view.INK_3)
+                arrow.pack(side="right", padx=(S(5), S(4)))
+                readings = tk.Frame(inner, bg=view.SURFACE)
+                readings.pack(side="left", fill="both", expand=True)
+                for widget in (inner, lead, marker, labels, name, status, arrow, readings):
+                    widget.bind("<ButtonRelease-1>", lambda _, provider=key: self.show_detail(provider))
+                self.keyboard_action(name, lambda provider=key: self.show_detail(provider))
+                self.overview_rows[key] = (readings, [], status, inner, bar)
+        for key in keys:
+            snapshot = self.app.snapshots[key]
+            readings, widgets, status, inner, bar = self.overview_rows[key]
+            working = key in active
+            color = view.monitor_color(key)
+            descriptions = detail_windows(snapshot)
+            warning = "待核对" if snapshot.held else "缓存" if snapshot.stale and (
+                snapshot.display_remaining is not None or snapshot.pools) else "读取失败" if snapshot.error and snapshot.error != "正在读取…" else ""
+            note = " · ".join(part for part in ("使用中" if working else "", warning) if part)
+            self.set_text(status, note, fg=view.WARN if warning else color)
+            if note and not status.winfo_manager():
+                status.pack(anchor="w")
+            elif not note and status.winfo_manager():
+                status.pack_forget()
+            while len(widgets) > len(descriptions):
+                widgets.pop()[0].destroy()
+            for index, (label, remaining, _, _, _) in enumerate(descriptions):
+                if index == len(widgets):
+                    line = tk.Frame(readings, bg=view.SURFACE)
+                    line.pack(fill="x")
+                    figure = self.label(line, size=10, weight="bold")
+                    figure.pack(side="right", padx=(S(3), 0))
+                    caption = self.label(line, size=8, color=view.INK_2)
+                    caption.pack(side="left")
+                    for widget in (line, figure, caption):
+                        widget.bind("<ButtonRelease-1>", lambda _, provider=key: self.show_detail(provider))
+                    widgets.append((line, caption, figure))
+                _, caption, figure = widgets[index]
+                self.set_text(caption, label)
+                tone = view.INK_3 if remaining is None else view.WARN if remaining <= 25 else view.INK
+                self.set_text(figure, "—" if remaining is None else view.percent(remaining), fg=tone)
+            self._repaint(inner, ui_motion.blend(view.SURFACE, color, .13) if working else view.SURFACE, skip=bar)
+            if str(bar.cget("bg")) != (color if working else str(inner.cget("bg"))):
+                bar.configure(bg=color if working else str(inner.cget("bg")))
+
+    def _repaint(self, widget, bg, skip=None):
+        """Give a frame and everything in it one background (a row picked out or let go)."""
+        if widget is skip:
+            return
+        try:
+            if str(widget.cget("bg")) != bg:
+                widget.configure(bg=bg)
+        except self.tk.TclError:
+            pass
+        for child in widget.winfo_children():
+            self._repaint(child, bg, skip)
+
+    def _monitor_layout(self, page, grid, left, right):
+        wide = self.page_width(page) >= self.MONITOR_SPLIT_W
+        S = self.S
+        grid.columnconfigure(0, weight=3, uniform="monitor")
+        grid.columnconfigure(1, weight=2 if wide else 0, uniform="monitor" if wide else "")
+        left.grid(row=0, column=0, sticky="nsew")
+        right.grid(row=0 if wide else 1, column=1 if wide else 0, sticky="nsew",
+                   padx=(S(12) if wide else 0, 0), pady=(0 if wide else S(10), 0))
+
+    def _monitor_chart_width(self, page):
+        width = self.page_width(page) - self.MONITOR_EDGE
+        return max(270, round(width * .6 if self.page_width(page) >= self.MONITOR_SPLIT_W else width) - 5)
 
     def _layout_overview(self):
-        """Lay the cards into the flowing grid from the last read; a resize
-        reflows them without asking the tray for new figures."""
-        cards = {card.provider: (card, icon) for card, icon in self.cards}
-        tiles = []
-        for provider, (card, icon) in cards.items():
-            def fit(row, card=card, icon=icon):
-                slots = max(len(cards[key][0].rows) or 1 for key in row if key in cards)
-                return round(self._draw_card(card, icon, view.CARD_W, slots).size[1] / self.f)   # Tk size, not picture pixels
-            if self.images.get("card:" + provider + ":widget") is None:
-                self._draw_card(card, icon, view.CARD_W, len(card.rows) or 1)
-            tiles.append((provider, self.images["card:" + provider + ":widget"], fit, view.CARD_W))
-        self.card_flow.set(tiles)
-        self.card_flow.layout()
-        self._paint_chart(self.charts["overview"])
-        self._paint_daily()
+        self._monitor_layout("overview", self.overview_grid, self.overview_charts, self.overview_board)
+        self._paint_overview_chart()
 
     DAILY_H = 190
 
@@ -1478,14 +1679,13 @@ class SettingsWindow:
         """The daily usage board under the output chart: every token of each
         day (input, cache hits, output), stacked by source, for two weeks."""
         tk, S = self.tk, self.S
-        box = tk.Frame(page, bg=view.BG)
-        box.pack(anchor="w")
-        head = tk.Frame(box, bg=view.BG)
-        head.pack(fill="x", pady=(S(16), S(8)))
-        self.label(head, "每日用量", 11, weight="bold").pack(side="left")
+        box = tk.Frame(page, bg=view.SURFACE)
+        box.pack(fill="x")
+        head = tk.Frame(box, bg=view.SURFACE)
+        head.pack(fill="x", padx=S(12), pady=(S(10), S(3)))
         note = self.label(head, "", 9, view.INK_3)
-        note.pack(side="left", padx=(S(10), 0))
-        holder = tk.Frame(box, bg=view.BG)
+        note.pack(side="left")
+        holder = tk.Frame(box, bg=view.SURFACE)
         holder.pack(anchor="w")
         self.daily = {"note": note, "holder": holder, "rows": None, "hover": None, "width": None, "drawn": None}
 
@@ -1527,12 +1727,11 @@ class SettingsWindow:
             daily["letters"], daily["rows"] = self.daily_rows(moment)
             daily["costs"] = self.daily_spend(daily["letters"], moment)
         rows = daily["rows"]
-        flow = self.card_flow
-        width = min(self.page_width("overview"), max(self.CHART_MIN_W, flow.widest))
+        width = self._monitor_chart_width("overview")
         daily["width"] = width
         partial = any(not complete and any(tokens.values()) for _start, tokens, complete in rows)
-        self.set_text(daily["note"], "输入、缓存与输出 token 合计 · 美元按 LiteLLM 公开价目折算 · 悬停查看数值"
-                      + (" · 浅色为仅输出的早期记录" if partial else ""))
+        self.set_text(daily["note"], "含输入、缓存和输出 · 费用为公开价估算"
+                      + (" · 浅色为仅输出" if partial else ""))
         costs = daily.get("costs") or []
         drawn = (tuple((start, tuple(tokens.items()), complete) for start, tokens, complete in rows),
                  tuple(round(sum(day.values()), 2) for day in costs), round(width), daily["hover"])
@@ -1556,66 +1755,59 @@ class SettingsWindow:
             daily["hover"] = index
             self._paint_daily()
 
-    def _draw_card(self, card, icon, width, slots):
-        """The card picture at this width; the hover version is drawn only
-        once the pointer comes onto the card."""
-        signature = (card, id(icon), icon.tobytes() if icon is not None else None, width, slots)
-        art = self.card_art.get(card.provider)
-        if art is None or art[0] != signature:
-            normal = view.source_card(card, icon, self.scale * self.f, hover=False, slots=slots, width=width)
-            art = self.card_art[card.provider] = [signature, normal, None, icon]
-            self._show_card(card.provider)
-        return art[1]
-
-    def _show_card(self, provider):
-        art = self.card_art.get(provider)
-        if art is None:
-            return
-        glow = self.card_lit.get(provider, 0.0)
-        if glow > 0 and art[2] is None:
-            card, _icon_id, _bytes, width, slots = art[0]
-            art[2] = view.source_card(card, art[3], self.scale * self.f, hover=True, slots=slots, width=width)
-        from PIL import Image
-        image = art[1] if glow <= 0 else art[2] if glow >= 1 else Image.blend(art[1], art[2], glow)
-        key = "card:" + provider
-        fresh = self.images.get(key + ":widget") is None
-        widget = self.picture(self.card_grid, key, image, cursor="hand2")
-        if fresh:
-            widget.bind("<ButtonRelease-1>", lambda _: self.show_detail(provider))
-            widget.bind("<Enter>", lambda _: self._hover_card(provider, True))
-            widget.bind("<Leave>", lambda _: self._hover_card(provider, False))
-
-    def _hover_card(self, provider, on):
-        start = self.card_lit.get(provider, 0.0)
-
-        def step(value):
-            self.card_lit[provider] = value
-            self._show_card(provider)
-        self.motion.to(("card", provider), start, 1.0 if on else 0.0, .16 if on else .24, step)
-
     def open_taskbar_settings(self):
         if hasattr(os, "startfile"):
             os.startfile("ms-settings:taskbar")  # type: ignore[attr-defined]  # the user's own settings page
 
     # ----- source details -------------------------------------------------------------------
-    def _detail(self, page):
+    def _detail_header(self, page):
         tk, S = self.tk, self.S
         top = tk.Frame(page, bg=view.BG)
-        top.pack(fill="x")
-        self.link(top, "‹ 概览", lambda: self.show_page("overview", slide="back"), color=view.INK_2, size=11).pack(side="left")
-        self.detail_title = self.label(top, "", 16, weight="bold")
-        self.detail_title.pack(side="left", padx=(S(14), 0))
-        self.button(top, "立即刷新", self.app.request_refresh).pack(side="right", anchor="n")
-        tk.Frame(page, bg=view.BG, height=S(10)).pack(fill="x")
-        # The source card and one tile per group of details, all the same size, flowing like the overview.
-        self.detail_flow = FlowGrid(self, page, changed=self.reflow)
-        self.detail_card = self.detail_flow.frame
-        self.detail_groups = []
-        self.tile_art = {}            # tile key -> signature of the picture it shows
-        self._activity_panel(page, "detail", lambda: {self.detail_provider: letter_of(self.detail_provider)}
-                             if self.detail_provider else {})
+        top.pack(fill="x", padx=(0, S(self.SCROLL_GUTTER) + S(self.MONITOR_EDGE)), pady=(0, S(12)))
+        self.link(top, "‹ 概览", lambda: self.show_page("overview", slide="back"), color=view.INK_2, size=10).pack(anchor="w")
+        title = tk.Frame(top, bg=view.BG)
+        title.pack(fill="x", pady=(S(5), S(11)))
+        self.detail_title = self.label(title, "", 26, weight="bold")
+        self.detail_title.pack(side="left")
+        self.detail_button = self.button(title, "刷新此来源", self._refresh_detail)
+        self.detail_button.pack(side="right")
+        meta = tk.Frame(top, bg=view.BG)
+        meta.pack(fill="x")
+        self.detail_picker = tk.Frame(meta, bg=view.BG)
+        self.detail_picker.pack(side="left")
+        self.detail_status = self.label(meta, "", 9, view.INK_2)
+        self.detail_status.pack(side="right", padx=(S(6), 0))
+        self.detail_options = ()
+        self.detail_selector = None
+        self.detail_requested = {}
 
-    def show_detail(self, provider):
+    def _detail(self, page):
+        tk, S = self.tk, self.S
+        self.detail_grid = tk.Frame(page, bg=view.BG)
+        self.detail_grid.pack(fill="x", padx=(0, S(self.MONITOR_EDGE)))
+        self.detail_chart = tk.Frame(self.detail_grid, bg=view.BG)
+        self._activity_panel(self.detail_chart, "detail", lambda: {self.detail_provider: letter_of(self.detail_provider)}
+                             if self.detail_provider else {})
+        hero = self.detail_board = self.panel(self.detail_grid, padx=15, pady=11, radius=8)
+        self.label(hero.inner, "剩余额度", 11, weight="bold").pack(anchor="w")
+        self.detail_quota = tk.Frame(hero.inner, bg=view.SURFACE)
+        self.detail_quota.pack(fill="x", pady=(S(4), 0))
+        self.detail_quota_rows = []
+        self.detail_forecast = self.para(hero.inner, size=10, color=view.INK_2)
+        facts = tk.Frame(page, bg=view.BG)
+        facts.pack(fill="x", padx=(0, S(self.MONITOR_EDGE)), pady=(S(18), S(16)))
+        self.label(facts, "今日用量", 11, weight="bold").pack(anchor="w", pady=(0, S(8)))
+        self.detail_metrics = self._metric_strip(facts)
+        self.detail_usage_toggle = self.link(facts, "› 用量分析", self._toggle_detail_usage, color=view.INK_2, size=10)
+        self.detail_usage_toggle.pack(anchor="w", pady=(S(11), 0))
+        self.detail_usage = self.panel(facts, padx=16, pady=10, radius=8).inner
+        self.detail_usage.rows = []
+        self.detail_diag_toggle = self.link(facts, "› 读取详情", self._toggle_detail_diagnostics, color=view.INK_2, size=10)
+        self.detail_diag_toggle.pack(anchor="w", pady=(S(8), 0))
+        self.detail_diagnostics = self.panel(facts, padx=16, pady=10, radius=8).inner
+        self.detail_diagnostics.rows = []
+
+    def show_detail(self, provider, slide="forward"):
         if provider not in getattr(self.app, "snapshots", {}):
             return
         changed = provider != self.detail_provider
@@ -1623,57 +1815,163 @@ class SettingsWindow:
         if changed:
             self.charts["detail"]["activity"] = None
             self.charts["detail"]["hover"] = None
-        self.show_page("detail", slide="forward")
+            self.bodies["detail"].home()
+            self._toggle_detail_diagnostics(False)
+            self._toggle_detail_usage(False)
+        self.show_page("detail", slide=slide)
+
+    def _refresh_detail(self):
+        provider = self.detail_provider
+        if provider is None:
+            return
+        try:
+            queued = self.app.request_source_refresh(provider)
+        except OSError:
+            self.say("无法提交刷新请求")
+        else:
+            if queued:
+                self.detail_requested[provider] = time.time()
+                self._fill_detail()
+            else:
+                self.say("菜单栏进程未运行，正在显示本机缓存")
+
+    def _toggle_detail_diagnostics(self, show=None):
+        self._detail_disclosure(self.detail_diagnostics, self.detail_diag_toggle, "读取详情", show)
+
+    def _toggle_detail_usage(self, show=None):
+        self._detail_disclosure(self.detail_usage, self.detail_usage_toggle, "用量分析", show)
+
+    def _detail_disclosure(self, body, control, label, show):
+        box = body.master
+        opened = not bool(box.winfo_manager()) if show is None else show
+        if opened:
+            box.pack(fill="x", pady=(self.S(6), 0), after=control)
+            self._fill_detail()
+        else:
+            box.pack_forget()
+        self.set_text(control, ("⌄" if opened else "›") + " " + label)
+
+    def _fill_detail_quota(self, windows, provider):
+        tk, S = self.tk, self.S
+        rows = self.detail_quota_rows
+        while len(rows) > len(windows):
+            rows.pop()[0].destroy()
+        for index, (title, remaining, reset) in enumerate(windows):
+            if index == len(rows):
+                frame = tk.Frame(self.detail_quota, bg=view.SURFACE)
+                frame.pack(fill="x", pady=(S(5), 0))
+                header = tk.Frame(frame, bg=view.SURFACE)
+                header.pack(fill="x")
+                label = self.label(header, size=11, weight="bold")
+                label.pack(side="left")
+                figure = self.label(header, size=21, weight="bold")
+                figure.pack(side="right")
+                track = tk.Frame(frame, bg=view.hex_color(view.TRACK_RGB), height=S(4))
+                track.pack(fill="x")
+                fill = tk.Frame(track)
+                date = self.label(frame, size=9, color=view.INK_2)
+                date.pack(anchor="w", pady=(S(3), S(2)))
+                rows.append((frame, label, date, figure, fill))
+            _, label, date, figure, fill = rows[index]
+            self.set_text(label, str(title))
+            self.set_text(date, reset)
+            shade = view.INK_3 if remaining is None else view.WARN if remaining <= 25 else view.monitor_color(provider)
+            self.set_text(figure, "—" if remaining is None else view.percent(remaining), fg=shade)
+            if remaining is not None and remaining > 0:
+                fill.configure(bg=shade)
+                fill.place(relwidth=min(100.0, remaining) / 100.0, relheight=1)
+            else:
+                fill.place_forget()
+
+    def _fill_detail_facts(self, parent, rows):
+        tk, S = self.tk, self.S
+        while len(parent.rows) > len(rows):
+            parent.rows.pop()[0].destroy()
+        for index, (label, value, warn) in enumerate(rows):
+            if index == len(parent.rows):
+                line = tk.Frame(parent, bg=view.SURFACE)
+                line.pack(fill="x", pady=S(3))
+                name = self.label(line, size=9, color=view.INK_2, width=11)
+                name.pack(side="left", anchor="n", padx=(0, S(8)))
+                message = self.para(line, size=10)
+                message.pack(side="left", fill="x", expand=True)
+                parent.rows.append((line, name, message))
+            _, name, message = parent.rows[index]
+            self.set_text(name, label)
+            self.set_text(message, value, fg=view.WARN if warn else view.INK)
 
     def _fill_detail(self):
         provider = self.detail_provider
-        if provider is None or provider not in self.app.snapshots:
+        snapshot = self.app.snapshots.get(provider)
+        if snapshot is None:
             self.show_page("overview", slide="back")
             return
-        self.cards = build_cards(self.app)
         self.set_text(self.detail_title, PROVIDER_NAMES.get(provider, provider))
-        sections = []
-        if hasattr(self.app, "detail_sections"):
-            try:
-                sections = self.app.detail_sections(provider)
-            except Exception:
-                logging.getLogger(__name__).exception("detail sections failed")
-        self.detail_groups = detail_groups(sections)
+        options = tuple((key, PROVIDER_NAMES.get(key, key)) for key in in_tray_order(self.app.snapshots))
+        if self.detail_options != options:
+            if self.detail_selector is not None:
+                self.detail_selector.destroy()
+            self.detail_options = options
+            self.detail_selector = self.segmented(self.detail_picker, options, provider, self.show_detail)
+            self.detail_selector.pack(anchor="w")
+        self.detail_selector.select(provider, animate=False)
+
+        now = time.time()
+        scheduler = getattr(self.app, "scheduler", None)
+        seconds, reason = scheduler.plan(provider, now) if scheduler else (None, "")
+        done = getattr(scheduler, "last_completed", lambda _provider: 0.0)(provider)
+        requested = self.detail_requested.get(provider, 0.0)
+        pending = done < requested <= now < requested + 8
+        running = reason == "正在刷新"
+        status, shade = view.detail_status(snapshot)
+        if running or pending:
+            status, shade = ("正在刷新" if running else "刷新已排队"), view.GREEN
+        self.set_text(self.detail_status, status, fg=shade)
+        self.detail_button.set_enabled(not (running or pending))
+        self._fill_detail_quota(view.detail_quota_rows(snapshot, now), provider)
+
+        forecast, tone = ("", "unknown")
+        if snapshot.display_remaining is not None and not (snapshot.stale or snapshot.error or snapshot.held):
+            forecast, tone = self.app.headline_forecast(provider)
+        if forecast and tone in ("warn", "danger"):
+            self.set_text(self.detail_forecast, forecast, fg=view.hex_color(view.TONE_COLORS[tone]))
+            if not self.detail_forecast.winfo_manager():
+                self.detail_forecast.pack(fill="x", pady=(self.S(5), 0))
+        elif self.detail_forecast.winfo_manager():
+            self.detail_forecast.pack_forget()
+
+        data = self.app.performance.get("providers", {}).get(provider, {})
+        store = getattr(self.app, "usage", None)
+        if store is not None:
+            from usage_store import local_day
+            day = local_day(now)
+            output = sum(store.hourly((provider,), day, everywhere=False).values())
+            replies = store.replies((provider,), day, everywhere=False)
+        else:
+            output, replies = 0, 0
+        recent = float(data.get("output_tps_60") or 0)
+        self._set_metrics(self.detail_metrics, (
+            view.OverviewMetric("今日输出 · 本机", f"{view.tokens_text(output)} tokens", ""),
+            view.OverviewMetric("今日回复 · 本机", f"{replies:,} 次", ""),
+            view.OverviewMetric("最近 60 秒输出速率", f"{recent:g} tok/s", ""),
+        ))
+        reading_open = bool(self.detail_diagnostics.master.winfo_manager())
+        usage_open = bool(self.detail_usage.master.winfo_manager())
+        groups = dict(detail_groups(self.app.detail_sections(provider))) if reading_open or usage_open else {}
+        if usage_open:
+            usage = groups.get("用量", []) + [(label, value, warn) for label, value, warn in groups.get("速度", []) if label != "来源"]
+            self._fill_detail_facts(self.detail_usage, usage or [("", "暂无用量记录", False)])
+        if reading_open:
+            facts = [("自动刷新", view.refresh_text(seconds, reason) or "暂无调度信息", False)]
+            facts += [(label, value, warn) for label, value, warn in groups.get("速度", []) if label == "来源"]
+            if snapshot.error and snapshot.error != "正在读取…":
+                facts.append(("读取结果", snapshot.error, True))
+            self._fill_detail_facts(self.detail_diagnostics, facts)
         self._layout_detail()
         self._paint_chart(self.charts["detail"], fresh=True)
 
     def _layout_detail(self):
-        """The card and the detail tiles at one size: as wide as an overview
-        card and as tall as the tallest of them, so they read as one set."""
-        found = next(((card, icon) for card, icon in self.cards if card.provider == self.detail_provider), None)
-        width = view.CARD_W
-        slots = (len(found[0].rows) or 1) if found else 1
-        height = max([view.card_height(slots)] + [view.fact_height(rows, self.scale, width, title) for title, rows in self.detail_groups])
-        tiles = []
-
-        def tile(key, signature, draw):
-            name = "detail:tile:" + key
-            if self.tile_art.get(name) != signature or self.images.get(name + ":widget") is None:
-                self.tile_art[name] = signature
-                self.picture(self.detail_card, name, draw())
-            tiles.append((key, self.images[name + ":widget"], None, width))
-
-        if found is not None:
-            card, icon = found
-            tile("card", (card, id(icon), height),
-                 lambda: view.source_card(card, icon, self.scale * self.f, slots=slots, width=width, height=height))
-        for index, (title, rows) in enumerate(self.detail_groups):
-            tile(str(index), (title, tuple(rows), height),
-                 lambda title=title, rows=rows: view.fact_tile(title, rows, self.scale * self.f, width, height))
-        used = {"detail:tile:" + key for key, *_ in tiles}
-        for name in [name for name in self.tile_art if name not in used]:
-            self.tile_art.pop(name)
-            widget = self.images.pop(name + ":widget", None)
-            self.images.pop(name, None)
-            if widget is not None:
-                widget.destroy()
-        self.detail_flow.set(tiles)
-        self.detail_flow.layout()
+        self._monitor_layout("detail", self.detail_grid, self.detail_chart, self.detail_board)
         self._paint_chart(self.charts["detail"])
 
     # ----- 来源 ---------------------------------------------------------------------------
@@ -1696,7 +1994,7 @@ class SettingsWindow:
             self.vars["source:" + key] = tk.BooleanVar(value=state["enabled"])
             self.vars["source:" + key].trace_add("write", lambda *_: self.update_footer())
             row = self.setting(box, PROVIDER_NAMES.get(key, key), state["description"], self.vars["source:" + key],
-                               command=self._fill_sources, badge=(state["letter"], view.hex_color(view.accent(state["letter"]))))
+                               command=self._fill_sources, badge=view.monitor_color(key))
             row.state = self.para(row.text, "", 9, view.INK_2)
             row.state.pack(anchor="w", fill="x", pady=(self.S(4), 0))
             self.source_rows[key] = row
@@ -1793,14 +2091,12 @@ class SettingsWindow:
         box = self.card(page)
         self.bar_rows = {}
         for index, key in enumerate(in_tray_order(states)):
-            state = states[key]
             if index:
                 tk.Frame(box, bg=view.BORDER, height=1).pack(fill="x", pady=S(12))
             self.vars["bar:" + key] = tk.BooleanVar(value=True)
             self.vars["bar:" + key].trace_add("write", lambda *_: self.update_footer())
             self.bar_rows[key] = self.setting(box, PROVIDER_NAMES.get(key, key), "", self.vars["bar:" + key],
-                                              command=self._fill_sources,
-                                              badge=(state["letter"], view.hex_color(view.accent(state["letter"]))))
+                                              command=self._fill_sources, badge=view.monitor_color(key))
 
     def _fill_sources(self):
         import providers
@@ -1896,10 +2192,13 @@ class SettingsWindow:
         for widget, text, ink in ((self.mimo_head, head, color), (self.mimo_info, " · ".join(parts), view.INK_3),
                                   (self.mimo_warn, warn, view.WARN)):
             self.set_text(widget, text, fg=ink)
-        for widget, after in ((self.mimo_info, self.mimo_head), (self.mimo_warn, self.mimo_info)):
-            if widget.cget("text") and not widget.winfo_manager():
-                widget.pack(anchor="w", fill="x", after=after)
-            elif not widget.cget("text") and widget.winfo_manager():
+        previous = self.mimo_head
+        for widget in (self.mimo_info, self.mimo_warn):
+            if widget.cget("text"):
+                if not widget.winfo_manager():
+                    widget.pack(anchor="w", fill="x", after=previous)
+                previous = widget
+            elif widget.winfo_manager():
                 widget.pack_forget()
         if manual is not None and not self.mimo_open and not info.get("logged_in"):
             self.toggle_mimo_manual()
@@ -2159,10 +2458,9 @@ class SettingsWindow:
         grid.columnconfigure(4, weight=1)
         self.cadence_next = {}
         for row, key in enumerate(in_tray_order([spec.key for spec in providers.SPECS]), 1):
-            letter = letter_of(key)
             name = tk.Frame(grid, bg=view.SURFACE)
             name.grid(row=row, column=0, sticky="w", padx=(0, S(20)), pady=S(3))
-            self.badge(name, letter, view.hex_color(view.accent(letter)), size=20).pack(side="left")
+            self.source_dot(name, view.monitor_color(key)).pack(side="left")
             self.label(name, PROVIDER_NAMES.get(key, key), 10).pack(side="left", padx=(S(8), 0))
             for column, table in enumerate((refresh_scheduler.IDLE, refresh_scheduler.ACTIVE, refresh_scheduler.HOVER), 1):
                 self.label(grid, interval_text(table[key]), 10, view.INK_2).grid(row=row, column=column, sticky="w", padx=(0, S(20)))
@@ -2459,7 +2757,9 @@ class SettingsWindow:
         if hidden:
             ui_motion.dark_title_bar(self.root, view.SIDEBAR, view.INK, view.BORDER)
         self.root.lift()
-        if page:
+        if page and page.startswith("detail:"):
+            self.show_detail(page.split(":", 1)[1], slide=None if hidden else "forward")
+        elif page:
             self.show_page(page, slide="rise" if not hidden else None)
         self.root.update_idletasks()
         self._place_nav(animate=False)

@@ -11,31 +11,41 @@ from typing import Any, Iterable
 from PIL import Image, ImageDraw
 
 from detail_card import MUTED_TEXT, SECONDARY_TEXT, TEXT, ui_font, figure_font
-from forecast import reset_distance
+from forecast import Sample, current_window, duration_text, forecast, reset_distance
 from pricing import money
+from quota_charts import detail_windows
 from icon_art import AMBER, CLAY, PAID, UNIFORM_LETTERS, accent, ring_color, window_shade
 
 # Window palette (Tk wants hex).
 # Three depths, each a step lighter: the window (BG), the sidebar and footer
 # bar (SIDEBAR), and the cards on them (SURFACE); fields sink below their card.
-BG = "#161513"
-SIDEBAR = "#1c1b19"
-SURFACE = "#2a2925"
-SURFACE_HI = "#34332e"
-BORDER = "#3b3934"
-INK = "#f0eee6"
-INK_2 = "#c4bfb4"
-INK_3 = "#8e897f"
-FIELD = "#1d1c1a"
-GREEN = "#7ec9a6"               # primary actions and the selected page
-WARN = "#e5a84b"
+BG = "#101722"
+SIDEBAR = "#111c2a"
+SURFACE = "#162231"
+SURFACE_HI = "#23344a"
+BORDER = "#2b3d51"
+INK = "#e9f1fa"
+INK_2 = "#a7bacf"
+INK_3 = "#8c9eb8"
+FIELD = "#121d2a"
+GREEN = "#74d9ec"
+WARN = "#ffcb80"
 
 CARD_W, CARD_H = 240, 200      # three to a row; every card keeps the three-row height for an even grid
-CARD_RGB = (42, 41, 37, 255)
-CARD_EDGE = (58, 56, 51, 255)
+CARD_RGB = (22, 34, 49, 255)
+CARD_EDGE = (43, 61, 81, 255)
+MONITOR_COLORS = {"codex": GREEN, "claude": "#e5a48d", "gemini": "#c0adf2", "grok": "#b9c9dd", "mimo": "#f5a369"}
 
 
-def mix(top, amount, base=(42, 41, 37)):
+def monitor_color(provider: str) -> str:
+    return MONITOR_COLORS.get(provider, GREEN)
+
+
+def percent(value: float) -> str:
+    return f"{value:.1f}%".replace(".0%", "%")
+
+
+def mix(top, amount, base=CARD_RGB):
     """Opaque blend onto the card: draw calls replace pixels, they do not composite."""
     return tuple(round(b + (t - b) * amount) for b, t in zip(base[:3], top[:3])) + (255,)
 
@@ -120,6 +130,147 @@ def quota_rows(snapshot, now: float | None = None) -> tuple:
     return tuple(rows)
 
 
+def detail_quota_rows(snapshot, now: float) -> list[tuple[str, float | None, str]]:
+    rows = []
+    for label, remaining, reset, _, _ in detail_windows(snapshot):
+        if reset and reset > now:
+            local = time.localtime(reset)
+            day = time.strftime("%H:%M", local) if local[:3] == time.localtime(now)[:3] else time.strftime("%m/%d %H:%M", local)
+            reset_label = f"{countdown(reset, now)} · {day}"
+        elif reset:
+            reset_label = "已到重置时间，待读取"
+        elif remaining == 100 and not (snapshot.stale or snapshot.error):
+            reset_label = "重置尚未排定"
+        else:
+            reset_label = "重置时间未知"
+        rows.append((label, remaining, reset_label))
+    return rows
+
+
+@dataclass(frozen=True)
+class OverviewMetric:
+    label: str
+    value: str
+    context: str
+    tone: str = INK
+    provider: str | None = None
+
+
+IN_USE_SECONDS = 120               # output this recent marks an agent as in use (the tray's own quiet span)
+
+
+def last_output(events: Iterable[Any], providers: Iterable[str], now: float) -> dict[str, float]:
+    """When each source last replied (an output event that counts toward its rate)."""
+    keys = set(providers)
+    last: dict[str, float] = {}
+    for event in events:
+        provider, ended = getattr(event, "provider", None), getattr(event, "ended_at", 0) or 0
+        if provider in keys and ended <= now and getattr(event, "count_in_rate", True) \
+                and (getattr(event, "output_tokens", 0) or 0) > 0 and ended > last.get(provider, 0):
+            last[provider] = ended
+    return last
+
+
+def in_use(last: dict[str, float], now: float, window: float = IN_USE_SECONDS) -> tuple[str, ...]:
+    """The sources an agent is working in right now, the most recent first."""
+    return tuple(sorted((p for p, at in last.items() if now - at <= window), key=lambda p: -last[p]))
+
+
+def ago_text(seconds: float) -> str:
+    if seconds < 90:
+        return "刚刚"
+    if seconds < 3600:
+        return f"{round(seconds / 60)} 分钟前"
+    return f"{seconds / 3600:.0f} 小时前"
+
+
+def overview_metrics(snapshots, history, outputs, names, now, active=(), last=None) -> tuple[OverviewMetric, ...]:
+    """Which agent is in use comes first; output and limit changes are separate
+    signals. Forecasts use that limit's own history."""
+    leaders = [(provider, amount) for provider, amount in outputs.items() if amount > 0]
+    total = sum(value for _, value in leaders)
+    top = OverviewMetric("近 30 分钟输出", "—", "暂无输出记录")
+    active = [provider for provider in active if provider in names]
+    if active:
+        provider = active[0]
+        amount = outputs.get(provider, 0)
+        share = f" · 占 {amount / total * 100:.0f}%" if total and 0 < amount < total else ""
+        parts = [f"近 30 分钟 {tokens_text(amount)} tokens{share}"]
+        if len(active) > 1:
+            parts.append("同时在用 " + "、".join(names[p] for p in active[1:]))
+        top = OverviewMetric("正在使用", names[provider], " · ".join(parts), monitor_color(provider), provider)
+    elif leaders:
+        provider, amount = max(leaders, key=lambda item: item[1])
+        when = (last or {}).get(provider)
+        top = OverviewMetric("最近使用", names[provider],
+                             (f"{ago_text(now - when)} · " if when else "") + f"近 30 分钟 {tokens_text(amount)} tokens",
+                             INK, provider)
+
+    drops, runs, resets = [], [], []
+    for provider, snapshot in snapshots.items():
+        if snapshot.stale or snapshot.error or snapshot.held:
+            continue
+        for label, remaining, reset, minutes, series in detail_windows(snapshot):
+            if remaining is None or (reset and reset <= now):
+                continue
+            name = f"{names[provider]} · {label}"
+            if reset:
+                resets.append((reset, name, provider))
+            series = series[0] if series else None
+            samples = history.samples(series) if history is not None and series else []
+            if snapshot.updated_at and (not samples or snapshot.updated_at > samples[-1].at):
+                samples = [*samples, Sample(snapshot.updated_at, 100 - remaining, reset)]
+            window = current_window((sample for sample in samples if sample.at <= now), reset)
+            recent = [sample for sample in window if now - 1800 <= sample.at <= now]
+            if len(recent) > 1:
+                drop = recent[-1].used - recent[0].used
+                if drop >= 1.0:
+                    drops.append((drop, name, provider, 100 - recent[0].used, 100 - recent[-1].used))
+            prediction = forecast(recent, now, remaining, reset, minutes)
+            basis = "按近 30 分钟"
+            if prediction.rate_per_hour is None and remaining > .5:
+                prediction = forecast(window, now, remaining, reset, minutes)
+                basis = "按已有用量"
+            if prediction.exhausts_at is not None and (remaining <= .5 or prediction.before_reset is True):
+                paid = bool(snapshot.credits_balance and snapshot.credits_balance > 0)
+                runs.append((prediction.exhausts_at, name, provider, remaining, basis, paid))
+
+    drop = OverviewMetric("近 30 分钟额度变化", "—", "暂无可比较读数")
+    if drops:
+        change, name, provider, start, end = max(drops, key=lambda item: item[0])
+        drop = OverviewMetric(drop.label, f"−{percent(change)}", f"{name} · {percent(start)} → {percent(end)}", provider=provider)
+    if runs:
+        eta, name, provider, remaining, basis, paid = min(runs, key=lambda item: (item[-1], item[0]))
+        value = ("免费额度已用完" if paid else "额度已用完") if remaining <= .5 else f"约 {duration_text(eta - now)}后用完"
+        context = (f"{name} · 可用付费额度" if paid else name) if remaining <= .5 else f"{name} · {basis}"
+        focus = OverviewMetric("预计用尽" if remaining > .5 else "额度状态", value, context, WARN, provider)
+    elif resets:
+        reset, name, provider = min(resets, key=lambda item: item[0])
+        stamp = time.localtime(reset)
+        value = time.strftime("%H:%M" if stamp[:3] == time.localtime(now)[:3] else "%m/%d %H:%M", stamp)
+        focus = OverviewMetric("下次重置", value, name, provider=provider)
+    else:
+        focus = OverviewMetric("额度状态", "—", "等待读取")
+    return top, drop, focus
+
+
+def detail_status(snapshot) -> tuple[str, str]:
+    known = snapshot.remaining_percent is not None or snapshot.secondary_remaining_percent is not None
+    known = known or any(pool.get("remaining_percent") is not None for pool in snapshot.pools or [])
+    stamp = time.strftime("%m/%d %H:%M", time.localtime(snapshot.updated_at)) if known and snapshot.updated_at else ""
+    if snapshot.held:
+        return ("读数待核对" + (f" · 上次有效读数 {stamp}" if stamp else ""), WARN)
+    if snapshot.stale and known:
+        return (f"缓存数据 · {stamp}" if stamp else "缓存数据", WARN)
+    if snapshot.error == "正在读取…":
+        return "等待首次读取", INK_3
+    if snapshot.error:
+        return "读取失败", WARN
+    if not known:
+        return "暂无额度数据", INK_3
+    return (f"更新于 {stamp}" if stamp else "更新时间未知"), INK_2
+
+
 def refresh_text(seconds: float | None, reason: str) -> str:
     """"12 秒后刷新 · 悬停" for the card footer."""
     if seconds is None:
@@ -172,10 +323,11 @@ def source_card(card: SourceCard, icon: Image.Image | None, scale: float = 1.0, 
     else:
         draw.ellipse((px(14), px(14), px(42), px(42)), fill=color)
     title, small, tiny = ui_font(px(13), "bold"), ui_font(px(10)), ui_font(px(9))
-    pill_w = draw.textlength(card.status, font=tiny) / s + 14
-    fill, ink = PILL.get(card.tone) or ((*color[:3], 255), (31, 30, 28, 255))
-    draw.rounded_rectangle((px(W - 14 - pill_w), px(19), px(W - 14), px(37)), radius=px(9), fill=fill)
-    draw.text((px(W - 14 - pill_w / 2), px(28)), card.status, font=tiny, fill=ink, anchor="mm")
+    pill_w = draw.textlength(card.status, font=tiny) / s + 14 if card.status else 0
+    if card.status:
+        fill, ink = PILL.get(card.tone) or ((*color[:3], 255), (31, 30, 28, 255))
+        draw.rounded_rectangle((px(W - 14 - pill_w), px(19), px(W - 14), px(37)), radius=px(9), fill=fill)
+        draw.text((px(W - 14 - pill_w / 2), px(28)), card.status, font=tiny, fill=ink, anchor="mm")
     draw.text((px(50), px(28)), _fit(draw, card.name, title, px(W - 50 - pill_w - 22)), font=title, fill=TEXT, anchor="lm")
 
     rows = list(card.rows[:3]) or [("额度", None, card.note or "正在读取", "", None)]
@@ -290,7 +442,7 @@ CHART_RANGES = {30: 60, 120: 300, 360: 900, 1440: 1800, 10080: 21600}     # 7 da
 ZOOM_STEPS = {10: 15}               # windows only auto-zoom uses, shorter than the picker's
 RANGE_NAMES = {10: "10 分钟", 30: "30 分钟", 120: "2 小时", 360: "6 小时", 1440: "24 小时", 10080: "7 天"}
 TICK_MINUTES = {10: 2, 30: 5, 120: 20, 360: 60, 1440: 180, 10080: 1440}
-SHORT_NAMES = {"codex": "Codex", "grok": "Grok", "gemini": "Gemini", "claude": "Claude", "mimo": "MiMo"}
+PROVIDER_NAMES = {"codex": "Codex", "grok": "Grok", "gemini": "Gemini", "claude": "Claude Code", "mimo": "Xiaomi MiMo"}
 CHART_PAD, CHART_GUTTER, CHART_TOP, CHART_FOOT = 16, 34, 40, 30
 
 # Auto-zoom: a clock minute with HIGH_TPS tok/s of output, within the last
@@ -454,14 +606,15 @@ def _span_text(start: float, end: float, step: int) -> str:
 
 
 def activity_chart(chart: Activity, letters: dict[str, str], scale: float = 1.0, width: int = 652, height: int = 150,
-                   hover: int | None = None, grow: float = 1.0, trend: bool = False) -> Image.Image:
+                   hover: int | None = None, grow: float = 1.0, trend: bool = False, *, lines=False) -> Image.Image:
     """Stacked output per bar with a clock-time axis underneath. `hover`
     highlights one bar and shows its exact figures; `grow` (0–1) lets the bars
     rise in after the range changes; `trend` runs a line over the bar tops so
     the climb and fall of a fast run read as a slope."""
     s = scale
     px = lambda value: round(value * s)  # noqa: E731
-    image = _rounded((px(width), px(height)), 12, CARD_RGB, CARD_EDGE, s)
+    image = Image.new("RGBA", (px(width), px(height)), CARD_RGB) if lines else _rounded(
+        (px(width), px(height)), 12, CARD_RGB, CARD_EDGE, s)
     draw = ImageDraw.Draw(image)
     small, tiny = ui_font(px(11)), ui_font(px(10))
     line = max(1, round(s))
@@ -472,19 +625,21 @@ def activity_chart(chart: Activity, letters: dict[str, str], scale: float = 1.0,
 
     # Legend: each source with its total over the range, then the sum.
     x = right
-    summary = f"共 {tokens_text(total)} tokens"
-    draw.text((px(x), px(16)), summary, font=small, fill=SECONDARY_TEXT, anchor="rm")
-    x -= draw.textlength(summary, font=small) / s + 18
+    if not lines:
+        summary = f"共 {tokens_text(total)} tokens"
+        draw.text((px(x), px(16)), summary, font=small, fill=SECONDARY_TEXT, anchor="rm")
+        x -= draw.textlength(summary, font=small) / s + 18
     for index in reversed(range(len(chart.providers))):
         if not totals[index]:
             continue
         provider = chart.providers[index]
-        text = f"{SHORT_NAMES.get(provider, provider)} {tokens_text(totals[index])}"
+        text = f"{PROVIDER_NAMES.get(provider, provider)} {tokens_text(totals[index])}"
         w = draw.textlength(text, font=tiny) / s
         if x - w - 12 < CHART_PAD:
             break
         draw.text((px(x), px(16)), text, font=tiny, fill=SECONDARY_TEXT, anchor="rm")
-        draw.ellipse((px(x - w - 12), px(12), px(x - w - 4), px(20)), fill=accent(letters.get(provider, "?")))
+        color = monitor_color(provider) if lines else accent(letters.get(provider, "?"))
+        draw.ellipse((px(x - w - 12), px(12), px(x - w - 4), px(20)), fill=color)
         x -= w + 26
 
     peak = max([sum(bar) for bar in chart.buckets] + [0])
@@ -492,31 +647,43 @@ def activity_chart(chart: Activity, letters: dict[str, str], scale: float = 1.0,
     for fraction in (0.0, 0.5, 1.0):
         y = bottom - (bottom - top) * fraction
         draw.line((px(left), px(y), px(right), px(y)), fill=RULE if fraction else TRACK_RGB, width=line)
-        if fraction:
+        if fraction and total:
             draw.text((px(left - 8), px(y)), tokens_text(ceiling * fraction), font=tiny, fill=MUTED_TEXT, anchor="rm")
 
     if hover is not None and 0 <= hover < count:
         draw.rectangle((px(left + hover * slot), px(top - 6), px(left + (hover + 1) * slot), px(bottom)), fill=mix(IVORY_RGB, .06))
 
-    gap = min(3.0, slot * .25)
-    for index, bar in enumerate(chart.buckets):
-        x0, x1 = left + index * slot + gap / 2, left + (index + 1) * slot - gap / 2
-        base = bottom
-        if not any(bar):
-            draw.rectangle((px(x0), px(bottom - 2), px(x1), px(bottom)), fill=TRACK_RGB)
-            continue
-        delay = .35 * index / max(1, count - 1)
-        rise = ease(max(0.0, min(1.0, (grow - delay) / .65))) if grow < 1 else 1.0
-        dim = hover is not None and hover != index
-        for slot_index, amount in enumerate(bar):
-            if not amount:
+    if lines:
+        for index, provider in enumerate(chart.providers):
+            if not totals[index]:
                 continue
-            h = max(2.0, (bottom - top) * amount / ceiling) * rise
-            if h < .5:
+            points = [(px(left + (bucket + .5) * slot), px(bottom - (bottom - top) * amounts[index] / ceiling * grow))
+                      for bucket, amounts in enumerate(chart.buckets)]
+            color = monitor_color(provider)
+            if len(chart.providers) == 1:
+                rgb = tuple(int(color[i:i+2], 16) for i in (1, 3, 5))
+                draw.polygon(points + [(points[-1][0], px(bottom)), (points[0][0], px(bottom))], fill=mix(rgb, .14))
+            draw.line(points, fill=color, width=max(1, px(1.6)), joint="curve")
+    else:
+        gap = min(3.0, slot * .25)
+        for index, bar in enumerate(chart.buckets):
+            x0, x1 = left + index * slot + gap / 2, left + (index + 1) * slot - gap / 2
+            base = bottom
+            if not any(bar):
+                draw.rectangle((px(x0), px(bottom - 2), px(x1), px(bottom)), fill=TRACK_RGB)
                 continue
-            color = accent(letters.get(chart.providers[slot_index], "?"))
-            draw.rectangle((px(x0), px(base - h), px(x1), px(base)), fill=mix(color, .55) if dim else color)
-            base -= h
+            delay = .35 * index / max(1, count - 1)
+            rise = ease(max(0.0, min(1.0, (grow - delay) / .65))) if grow < 1 else 1.0
+            dim = hover is not None and hover != index
+            for slot_index, amount in enumerate(bar):
+                if not amount:
+                    continue
+                h = max(2.0, (bottom - top) * amount / ceiling) * rise
+                if h < .5:
+                    continue
+                color = accent(letters.get(chart.providers[slot_index], "?"))
+                draw.rectangle((px(x0), px(base - h), px(x1), px(base)), fill=mix(color, .55) if dim else color)
+                base -= h
     if trend and total:
         _trend_line(image, chart, (left, right, top, bottom, slot), ceiling, grow, s)
 
@@ -587,7 +754,7 @@ def _readout(draw, chart: Activity, letters, index, frame, s) -> None:
     bar = chart.buckets[index]
     lines = [(chart.providers[i], amount) for i, amount in enumerate(bar) if amount]
     title = _span_text(*chart.bar_span(index), chart.step)
-    rows = [f"{SHORT_NAMES.get(p, p)}  {amount:,}" for p, amount in lines]
+    rows = [f"{PROVIDER_NAMES.get(p, p)}  {amount:,}" for p, amount in lines]
     if len(lines) > 1:
         rows.append(f"合计  {sum(bar):,}")
     if not rows:
@@ -734,7 +901,7 @@ def daily_chart(rows, letters: dict[str, str], scale: float = 1.0, width: int = 
     used = [provider for provider in providers if any(tokens.get(provider) for _start, tokens, _complete in rows)]
     lx = right
     for provider in reversed(used):
-        text = SHORT_NAMES.get(provider, provider)
+        text = PROVIDER_NAMES.get(provider, provider)
         w = draw.textlength(text, font=tiny) / s
         if lx - w - 12 < x:
             break
@@ -793,7 +960,7 @@ def _daily_readout(draw, rows, letters, index, frame, s, spent=None) -> None:
     spent = spent or {}
     def with_money(text: str, usd: float) -> str:
         return f"{text} · {money(usd)}" if money(usd) else text
-    rows_text = [with_money(f"{SHORT_NAMES.get(p, p)}  {tokens_text(amount)}", spent.get(p, 0.0)) for p, amount in lines]
+    rows_text = [with_money(f"{PROVIDER_NAMES.get(p, p)}  {tokens_text(amount)}", spent.get(p, 0.0)) for p, amount in lines]
     if len(lines) > 1:
         rows_text.append(with_money(f"合计  {tokens_text(sum(tokens.values()))}", sum(spent.values())))
     if not rows_text:

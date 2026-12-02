@@ -35,6 +35,32 @@ def window_label(minutes: int | None) -> str:
     return f"{minutes} 分钟"
 
 
+def detail_windows(snapshot) -> list[tuple]:
+    """Every independent limit and its history series (including cached legacy pools)."""
+    provider = snapshot.provider
+    if snapshot.pools:
+        rows = []
+        for pool in snapshot.pools:
+            label = pool.get("label") or pool.get("key") or "额度"
+            for window in pool.get("windows") or (pool,):
+                minutes = window.get("window_minutes")
+                period = "7 天" if minutes == 10080 else window_label(minutes)
+                key = pool.get("key")
+                names = ()
+                if key:
+                    names = (forecast_module.pool_window_series(provider, pool, window)
+                             if window is not pool else f"{provider}:pool:{key}",)
+                rows.append((f"{label} · {period}" if period else label, window.get("remaining_percent"),
+                             window.get("resets_at"), minutes, names))
+        return rows
+    rows = [(window_label(snapshot.window_minutes) or "额度", snapshot.remaining_percent,
+             snapshot.resets_at, snapshot.window_minutes, (provider,))]
+    if snapshot.secondary_window_minutes or snapshot.secondary_remaining_percent is not None:
+        rows.append((window_label(snapshot.secondary_window_minutes) or "第二窗口", snapshot.secondary_remaining_percent,
+                     snapshot.secondary_resets_at, snapshot.secondary_window_minutes, (provider + ":secondary",)))
+    return rows
+
+
 SPARE_HINTS = 2                 # "use it before it resets" rows in the hint, at most
 SPARE_FRESH_SECONDS = 2 * 3600  # a reading older than this says nothing about the quota left
 SPARE_OTHER_EMPTY = 5.0         # % left in a source's 5-hour window below which it cannot take more now

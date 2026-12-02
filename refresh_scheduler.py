@@ -227,7 +227,8 @@ class RefreshScheduler:
             self.dormant[provider] = False
             if not error:
                 stamps = [getattr(snapshot, "resets_at", None), getattr(snapshot, "secondary_resets_at", None)]
-                stamps += [pool.get("resets_at") for pool in getattr(snapshot, "pools", None) or [] if isinstance(pool, dict)]
+                stamps += [window.get("resets_at") for pool in getattr(snapshot, "pools", None) or []
+                           if isinstance(pool, dict) for window in pool.get("windows") or (pool,)]
                 self.resets[provider] = tuple(float(stamp) for stamp in stamps if stamp)
             if getattr(snapshot, "held", False):
                 # A doubtful reading set aside is not a failure: no backoff and
@@ -266,7 +267,9 @@ class RefreshScheduler:
                         self.due[provider], self.reason[provider] = plan
                         if self.hovered[provider]:      # someone is looking: hover cadence wins
                             self._forward(provider, now + interval, reason)
-            for reset in (getattr(snapshot, "resets_at", None), getattr(snapshot, "secondary_resets_at", None)):
+            resets = self.resets[provider] if not error else (
+                getattr(snapshot, "resets_at", None), getattr(snapshot, "secondary_resets_at", None))
+            for reset in resets:
                 if reset and reset > now:
                     self._forward(provider, reset + RESET_DELAY, "额度重置")
             if provider in self.again:
@@ -323,6 +326,16 @@ class RefreshScheduler:
                 return 0.0, "正在刷新"
             due, reason = self.due[provider], self.reason[provider]
         return (None, "") if due == math.inf else (max(0.0, due - now), reason)
+
+    def last_completed(self, provider: str) -> float:
+        with self.lock:
+            return self.last_done.get(provider, 0.0)
+
+    def live_plans(self) -> dict[str, tuple[float | None, str, float]]:
+        with self.lock:
+            return {provider: (None if self.due[provider] == math.inf else self.due[provider],
+                               "正在刷新" if provider in self.running else self.reason[provider],
+                               self.last_done[provider]) for provider in self.providers}
 
     def describe(self, provider: str, now: float) -> str:
         with self.lock:

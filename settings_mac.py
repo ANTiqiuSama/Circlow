@@ -19,9 +19,11 @@ import plistlib
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 import app_identity
 
@@ -88,17 +90,85 @@ def own_command(*args: str) -> list[str]:
 
 
 def settings_running() -> bool:
+    return process_running("mac-settings.lock")
+
+
+def process_running(lock_name: str) -> bool:
     import fcntl
-    path = data_dir() / "mac-settings.lock"
-    if not path.exists():
-        return False
-    with path.open("a+") as handle:
-        try:
+    try:
+        with (data_dir() / lock_name).open("r+") as handle:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        pass
     return False
+
+
+class MenuRefreshPlans:
+    """Read-only plans from the menu process, using its absolute deadlines."""
+
+    def __init__(self, plans: dict):
+        self.plans = plans
+
+    @property
+    def providers(self):
+        return self.plans.keys()
+
+    def plan(self, provider, now):
+        due, reason, _ = self.plans.get(provider, (None, "", 0.0))
+        if reason == "正在刷新":
+            return 0.0, reason
+        return (max(0.0, due - now), reason) if due is not None else (None, "")
+
+    def describe(self, provider, now):
+        from settings_view import refresh_text
+        return refresh_text(*self.plan(provider, now)) or "暂无调度信息"
+
+    def last_completed(self, provider):
+        return self.plans.get(provider, (None, "", 0.0))[2]
+
+
+class MenuView:
+    """Publish quota and refresh state together while settings is open."""
+
+    HEARTBEAT = 5.0
+    MAX_AGE = 3 * HEARTBEAT
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.last = None
+        self.saved_at = 0.0
+
+    def publish(self, tray, now: float) -> None:
+        view = {"providers": [snapshot.to_dict() for snapshot in tray.snapshots.copy().values()],
+                "plans": tray.scheduler.live_plans()}
+        if view == self.last and 0 <= now - self.saved_at < self.HEARTBEAT:
+            return
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=self.path.parent, prefix=self.path.name, suffix=".tmp",
+                                             mode="w", encoding="utf-8", delete=False) as stream:
+                temporary = Path(stream.name)
+                json.dump(dict(view, at=now), stream, ensure_ascii=False)
+            os.replace(temporary, self.path)
+        except OSError:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+            log.debug("could not publish the menu view", exc_info=True)
+            return
+        self.last, self.saved_at = view, now
+
+    def read(self, now: float):
+        from quota_sources import decode_snapshots
+
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if 0 <= now - data["at"] < self.MAX_AGE:
+                return decode_snapshots(data, live=True), MenuRefreshPlans(data["plans"])
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass
+        return {}, MenuRefreshPlans({})
 
 
 def open_settings(page: str | None = None, popen=subprocess.Popen, running=settings_running) -> str:
@@ -184,7 +254,9 @@ def make_settings_tray():
     import mimo_usage
     import tray_app
     import usage_ledger
+    from forecast import QuotaHistory
     from quota_sources import load_cached_snapshots
+    from usage_store import WeeklyLedger
 
     class SettingsTray(tray_app.QuotaTray):
         def __init__(self):
@@ -192,6 +264,9 @@ def make_settings_tray():
             self.mimo_login_result = ""
             self.saved_stamp = None           # the saved ledger file as last taken
             self.own_ledger = False           # reading the logs here (no menu bar keeps one)
+            self.menu_view = MenuView(data_dir() / "mac-live.json")
+            self.scheduler = MenuRefreshPlans({})
+            self.detail_stamps = {}
 
         # Live figures for the open window: cached quotas from the menu bar,
         # local TPS from this process' own monitor.
@@ -199,18 +274,33 @@ def make_settings_tray():
             self.take_ledger(time.time())
             while not self.stop_event.wait(2.0):
                 try:
-                    cached = load_cached_snapshots()
-                    for key in self.snapshots:
-                        if cached.get(key) is not None:
-                            self.snapshots[key] = cached[key]
                     now = time.time()
+                    active, scheduler = self.menu_view.read(now)
+                    cached = active or load_cached_snapshots()
+                    self.take_detail_history()
+                    self.snapshots = {key: cached.get(key) or replace(snapshot, stale=True)
+                                      for key, snapshot in self.snapshots.items()}
+                    self.scheduler = scheduler
                     self.take_ledger(now)
-                    self.performance = self.tps_monitor.poll(now)
+                    # Both processes count into memory; the menu bar owns the on-disk store.
+                    self.performance = self.tps_monitor.poll(now, persist=False)
                     self.agents = self.tps_monitor.agents(now)
                     for key, letter in self.letters.items():
                         self.update_icon(key, letter)
                 except Exception:
                     log.exception("settings window refresh failed")
+
+        def take_detail_history(self):
+            for name, filename, read in (("history", "history.json", QuotaHistory),
+                                         ("weekly", "weekly.json", WeeklyLedger)):
+                path = data_dir() / filename
+                try:
+                    stamp = path.stat().st_mtime_ns
+                except OSError:
+                    continue
+                if self.detail_stamps.get(name) != stamp:
+                    setattr(self, name, read(path))
+                    self.detail_stamps[name] = stamp
 
         def take_ledger(self, now: float) -> None:
             """The daily board and today's tokens count from the agents' own
@@ -243,6 +333,12 @@ def make_settings_tray():
 
         def refresh_account(self, provider: str) -> None:
             send_command(MENU, "refresh", providers=[provider])
+
+        def request_source_refresh(self, provider: str) -> bool:
+            if provider not in self.snapshots or not process_running("mac-instance.lock"):
+                return False
+            self.refresh_account(provider)
+            return True
 
         def save_preferences(self, prefs: dict) -> None:
             super().save_preferences(prefs)
@@ -418,6 +514,36 @@ def intersect(a, b):
     return (x0, y0, x1 - x0, y1 - y0) if x1 > x0 and y1 > y0 else None
 
 
+TOP_PINNED = 8           # NSViewMinYMargin: in the unflipped content view, keep the distance to the top
+TITLE_HIDDEN = 1         # NSWindowTitleHidden
+
+
+def ns_window(root):
+    """The NSWindow behind a Tk toplevel (found by its title), or None."""
+    from AppKit import NSApplication
+    title = str(root.title())
+    for candidate in NSApplication.sharedApplication().windows():
+        if str(candidate.title()) == title:
+            return candidate
+    return None
+
+
+def hide_title_bar(root) -> bool:
+    """No title bar band: the content runs to the top edge under transparent
+    chrome, with the window buttons over the sidebar and the title hidden.
+    The top strip still drags the window and double-clicks to zoom."""
+    try:
+        root.wm_attributes("-stylemask", ("titled", "closable", "miniaturizable", "resizable", "fullsizecontentview"))
+    except Exception:
+        return False
+    window = ns_window(root)
+    if window is None:
+        return False
+    window.setTitlebarAppearsTransparent_(True)
+    window.setTitleVisibility_(TITLE_HIDDEN)
+    return True
+
+
 class NativeOverlay:
     """Native AppKit views laid over a Tk window, kept in place every frame.
 
@@ -434,7 +560,13 @@ class NativeOverlay:
     of the system switch's size with an NSSwitch over it (Liquid Glass when
     the executable is built against the macOS 26 SDK). The NSSwitch takes the
     clicks, writes the Tk variable and runs the switch's command; a variable
-    changed from Tk (loading saved settings) moves the switch."""
+    changed from Tk (loading saved settings) moves the switch.
+
+    Window resizing: while an edge is dragged AppKit runs its own loop and Tk
+    fires no timers, only window and idle events, so the views are placed
+    again from Tk's <Configure> at idle, not just by the 16 ms tick. Between
+    the two, AppKit moves them itself: each is pinned to the top edge like the
+    Tk widget under it, or to the bottom edge for the footer bar."""
 
     INTERVAL_MS = 16
     RESCAN_SECONDS = 1.0
@@ -451,6 +583,7 @@ class NativeOverlay:
         self.bar = None
         self.content = None
         self.scanned_at = 0.0
+        self.idle = None
         if self.f > 1:
             window.on_picture = self.picture_changed
 
@@ -487,6 +620,7 @@ class NativeOverlay:
         control.setTarget_(self.target)
         control.setAction_("toggled:")
         clip.addSubview_(control)
+        self.pin(clip, entry[0])
         self.content.addSubview_(clip)
         entry[4], entry[5] = clip, control
 
@@ -534,16 +668,39 @@ class NativeOverlay:
         self.scanned_at = time.monotonic()
 
     def attach(self) -> bool:
-        from AppKit import NSApplication
-        title = str(self.root.title())
-        for candidate in NSApplication.sharedApplication().windows():
-            if str(candidate.title()) == title:
-                self.content = candidate.contentView()
-                return True
-        return False
+        window = ns_window(self.root)
+        if window is None:
+            return False
+        self.content = window.contentView()
+        return True
+
+    def pin(self, view, widget) -> None:
+        """Pin a view to the edge its Tk widget follows when the window resizes."""
+        footer = getattr(self.window, "footer_bar", None)
+        bottom = footer is not None and str(widget).startswith(str(footer))
+        view.setAutoresizingMask_(0 if bottom else TOP_PINNED)
 
     def start(self):
+        # Every frame, label and canvas, so the last widget a resize moves
+        # (a card's corner, deep in a page) still triggers a pass after it.
+        # Not the root (class Tk): its <Configure> can come from inside an
+        # AppKit call made from Python, where a Tk callback into Python is
+        # fatal; the widgets' own come from Tk's geometry pass at idle.
+        for widget_class in ("Frame", "Label", "Canvas"):
+            self.root.bind_class(widget_class, "<Configure>", self.configured, add="+")
         self.root.after(self.INTERVAL_MS, self.tick)
+
+    def configured(self, _event=None):
+        """Something moved or resized: place the views once Tk has laid out."""
+        if self.idle is None:
+            self.idle = self.root.after_idle(self.idle_sync)
+
+    def idle_sync(self):
+        self.idle = None
+        try:
+            self.sync()
+        except Exception:
+            log.exception("retina overlay sync failed")
 
     def tick(self):
         try:
@@ -625,7 +782,7 @@ class NativeOverlay:
         if visible is None:
             self.hide(path)
             return
-        clip, view, shown = self.views.get(path) or self.make(path)
+        clip, view, shown = self.views.get(path) or self.make(path, widget)
         if shown is not picture:
             from mac_panel import to_nsimage
             view.setImage_(to_nsimage(picture, self.f))
@@ -634,11 +791,12 @@ class NativeOverlay:
         view.setFrame_(((image_rect[0] - visible[0], image_rect[1] - visible[1]), (iw, ih)))
         clip.setHidden_(False)
 
-    def make(self, path):
+    def make(self, path, widget=None):
         clip_class, image_class, *_ = _view_classes()
         clip = clip_class.alloc().initWithFrame_(((0, 0), (1, 1)))
         clip.setWantsLayer_(True)
         clip.layer().setMasksToBounds_(True)
+        self.pin(clip, widget if widget is not None else path)
         view = image_class.alloc().initWithFrame_(((0, 0), (1, 1)))
         view.setImageScaling_(1)                  # NSImageScaleAxesIndependently: fill exactly
         clip.addSubview_(view)
@@ -656,6 +814,7 @@ class NativeOverlay:
             _, image_class, *_ = _view_classes()
             view = image_class.alloc().initWithFrame_(((0, 0), (1, 1)))
             view.setImageScaling_(1)              # a one-colour image stretched to the bar
+            view.setAutoresizingMask_(TOP_PINNED)
             self.bar = [view, None]
             self.content.addSubview_(view)
         view, color = self.bar
@@ -694,10 +853,13 @@ def make_window(tray, commands):
         thread); native switches and, on 2x screens, sharp pictures are laid
         over the Tk window (NativeOverlay)."""
 
+        TITLE_INSET = 28                      # the window buttons sit over the sidebar's top
+
         def __init__(self, *args, **kwargs):
             self.overlay = None
             self.early_switches = []          # switches made while the window builds its pages
             super().__init__(*args, **kwargs)
+            self.chrome = hide_title_bar(self.root) if hasattr(self, "root") else False
             self.overlay = NativeOverlay(self)
             for canvas, variable, command in self.early_switches:
                 self.overlay.add_switch(canvas, variable, command)
@@ -776,7 +938,12 @@ def handle_menu_command(tray, command: dict, now: float | None = None) -> str | 
     name = command.get("name")
     now = now or time.time()
     if name == "refresh":
-        tray.scheduler.request(command.get("providers"), now, "设置页刷新")
+        keys = command.get("providers")
+        if keys is not None and isinstance(getattr(tray, "snapshots", None), dict):
+            keys = [key for key in keys if key in tray.snapshots]
+            if not keys:
+                return None
+        tray.scheduler.request(keys, now, "设置页刷新")
         tray.wake.set()
     elif name == "reload":
         tray.apply_preferences(tray_app.load_preferences())

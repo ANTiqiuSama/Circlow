@@ -1198,7 +1198,7 @@ class TpsMonitor:
             self.notes.describe(conversation, title=title)
         return skipped
 
-    def poll(self, now: float | None = None) -> dict[str, Any]:
+    def poll(self, now: float | None = None, *, persist=True) -> dict[str, Any]:
         now = now or time.time()
         if now - self.last_discovery >= 2:
             self.discover(now)
@@ -1256,7 +1256,7 @@ class TpsMonitor:
             self.health["Grok 原生速率"] = {"status": "暂不可读取"}
         while self.events and self.events[0].ended_at < now - 86400:
             self.seen.discard(self.events.popleft().identity)
-        if self.store is not None:
+        if self.store is not None and persist:
             self.store.save(now)
         self.activity = {s: v for s, v in self.activity.items() if now - v[1] < (3 if v[2] == "刚完成生成" else 600)}
         return self.snapshot(now)

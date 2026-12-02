@@ -87,6 +87,10 @@ def same_window(a: int | None, b: int | None) -> bool:
     return abs(a - b) <= RESET_TOLERANCE
 
 
+def pool_window_series(provider: str, pool: dict, window: dict) -> str:
+    return f"{provider}:pool:{pool['key']}:{window.get('window_minutes') or window.get('bucket') or 'unknown'}"
+
+
 def current_window(samples: Iterable[Sample], resets_at: int | None) -> list[Sample]:
     """Samples belonging to the live window, cut at the last visible reset."""
     ordered = sorted(samples, key=lambda s: s.at)
@@ -465,6 +469,9 @@ class QuotaHistory:
             if pool.get("key") and pool.get("used_percent") is not None:
                 changed |= self.add(f"{snapshot.provider}:pool:{pool['key']}", snapshot.updated_at,
                                     pool["used_percent"], pool.get("resets_at"))
+                for window in pool.get("windows") or []:
+                    changed |= self.add(pool_window_series(snapshot.provider, pool, window), snapshot.updated_at,
+                                        window.get("used_percent"), window.get("resets_at"))
         return changed
 
     def samples(self, name: str) -> list[Sample]:

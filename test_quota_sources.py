@@ -574,6 +574,32 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual(parsed["remaining_percent"], 62.5)
         self.assertEqual(parsed["used_percent"], 37.5)
         self.assertEqual(parsed["resets_at"], 1790143200)
+        self.assertEqual([(item["window_minutes"], item["remaining_percent"]) for item in parsed["pools"][0]["windows"]],
+                         [(300, 62.5), (10080, 88.0)])
+
+    def test_agy_keeps_both_windows_in_each_pool_in_the_cache_and_details(self):
+        from forecast import QuotaHistory, pool_window_series
+        from quota_charts import detail_windows
+        payload = {"command": {"data": {"groups": [
+            {"name": name, "buckets": [
+                {"id": f"{key}-5h", "remaining_fraction": .6},
+                {"id": f"{key}-7-day", "remaining_fraction": .9, "reset_time": "1970-01-01T00:00:00Z"},
+            ]} for name, key in (("Gemini Models", "gemini"), ("Claude and GPT models", "3p"))
+        ]}}}
+        parsed = parse_agy_usage_json(payload)
+        quota = quota_sources.QuotaSnapshot("gemini", "Gemini", 300, 40, 60, None, time.time(), False, None,
+                                           pools=parsed["pools"])
+        cache = quota_sources.decode_snapshots({"providers": [quota.to_dict()]})["gemini"]
+        self.assertEqual([(label, value) for label, value, *_ in detail_windows(cache)], [
+            ("Claude/GPT · 5 小时", 60), ("Claude/GPT · 7 天", 90), ("Gemini · 5 小时", 60), ("Gemini · 7 天", 90),
+        ])
+        with tempfile.TemporaryDirectory() as folder:
+            history = QuotaHistory(Path(folder) / "history.json")
+            self.assertTrue(history.record(quota))
+            for pool in quota.pools:
+                for window in pool["windows"]:
+                    samples = history.samples(pool_window_series("gemini", pool, window))
+                    self.assertEqual([sample.used for sample in samples], [window["used_percent"]])
 
     def test_agy_three_pools_ring_prefers_argon_then_claude_gpt_then_gemini(self):
         def payload(*groups):

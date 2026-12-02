@@ -53,7 +53,7 @@ import session_links
 import launchers
 import sync_hub
 from local_sync import LocalSync, PERFORMANCE_SAVE_SECONDS  # noqa: F401
-from quota_charts import ChartData, provider_letter, weekly_series_name, window_label  # noqa: F401
+from quota_charts import ChartData, detail_windows, provider_letter, weekly_series_name, window_label  # noqa: F401
 from tray_slots import IconSlots, REORDER_MIN_SECONDS  # noqa: F401
 import mimo_usage
 import providers as provider_registry
@@ -327,6 +327,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if provider == "mimo":
             return self.mimo_forecast()
         snapshot = self.snapshots.get(provider)
+        if snapshot is not None and snapshot.stale:
+            return stale_note(snapshot, time.time()), "warn"
         if snapshot is not None and snapshot.pools and len(snapshot.pools) > 1:
             return self.pool_forecast(provider)
         state, empty = self.exhausted_state(provider)
@@ -352,8 +354,6 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                 return f"{names}额度已用完，仍在工作；{back}", "warn"
             spare = f"；可用免费重置 {snapshot.reset_credits} 次" if snapshot.reset_credits else ""
             return f"{names}额度已用完，{back}{spare}", "danger"
-        if snapshot is not None and snapshot.stale:
-            return stale_note(snapshot, time.time()), "warn"
         now = time.time()
         items = self.window_outlooks(provider, now)
         if not items:
@@ -371,18 +371,24 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             return "", "unknown"
         now = now or time.time()
         running_out = []
-        for label, remaining, resets_at, _minutes, names in self.quota_windows(provider):
+        snapshot = self.snapshots[provider]
+        complete = any(pool.get("windows") for pool in snapshot.pools or [])
+        windows = detail_windows(snapshot) if complete else self.quota_windows(provider)
+        for label, remaining, resets_at, _minutes, names in windows:
+            if complete and remaining is not None and remaining < self.POOL_FORECAST_FLOOR:
+                running_out.append((now, label, "danger" if remaining <= .5 else "warn", "已用完" if remaining <= .5 else "接近用尽"))
+                continue
             if remaining is None or remaining < self.POOL_FORECAST_FLOOR:
                 continue
-            samples = max((forecast_module.current_window(self.history.samples(name), resets_at) for name in names), key=len)
+            samples = max((forecast_module.current_window(self.history.samples(name), resets_at) for name in names), key=len, default=[])
             outlook = forecast_module.forecast(samples, now, remaining, resets_at, _minutes)
             if outlook.exhausts_at is not None and outlook.before_reset is not False and outlook.tone in ("warn", "danger"):
-                running_out.append((outlook.exhausts_at, label, outlook.tone))
+                running_out.append((outlook.exhausts_at, label, outlook.tone, f"预计 {duration_text(outlook.exhausts_at - now)}后用完"))
         if not running_out:
-            return "额度够用", "ok"
+            return ("", "unknown") if complete else ("额度够用", "ok")
         running_out.sort()
-        text = "；".join(f"{label} 预计 {duration_text(at - now)}后用完" for at, label, _ in running_out)
-        return text, "danger" if any(tone == "danger" for *_, tone in running_out) else "warn"
+        text = "；".join(f"{label} {note}" for _, label, _, note in running_out)
+        return text, "danger" if any(tone == "danger" for _, _, tone, _ in running_out) else "warn"
 
     def forecast_line(self, provider: str) -> str:
         text, _ = self.headline_forecast(provider)
@@ -763,7 +769,9 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             for provider, snapshot in results.items():
                 old = self.snapshots.get(provider)
                 if provider == "gemini" and old is not None and not snapshot.error:
-                    scope = lambda item: tuple((p.get("key"), p.get("window_minutes")) for p in item.pools or [])
+                    def scope(item):
+                        return tuple((p.get("key"), tuple(w.get("window_minutes") for w in p["windows"])
+                                      if p.get("windows") else ()) for p in item.pools or [])
                     if scope(old) != scope(snapshot):
                         if self.history is not None:
                             self.history.clear(provider)
@@ -795,6 +803,16 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if self.scheduler is not None:
             self.scheduler.request([provider], time.time(), "账号")
             self.wake.set()
+
+    def request_source_refresh(self, provider: str) -> bool:
+        if provider not in self.snapshots:
+            return False
+        if self.scheduler is None:
+            threading.Thread(target=self.refresh_providers, args=([provider],), daemon=True).start()
+        else:
+            self.scheduler.request([provider], time.time())
+            self.wake.set()
+        return True
 
     def request_refresh(self, _icon=None, _item=None) -> None:
         if self.scheduler is None:

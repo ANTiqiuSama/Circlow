@@ -19,6 +19,30 @@ def snapshot(**extra):
 
 
 class SettingsViewTests(unittest.TestCase):
+    def test_overview_ranks_use_and_quota_separately_and_ignores_stale_limits(self):
+        from forecast import Sample
+        now = 1_800_000_000
+        reset = now + 7200
+        codex = snapshot(provider="codex", updated_at=now - 30, resets_at=reset)
+        grok = snapshot(provider="grok", updated_at=now - 30, resets_at=reset, remaining_percent=5)
+        stale = snapshot(provider="gemini", updated_at=now - 1, remaining_percent=0, stale=True)
+        samples = {"codex": [Sample(now - 900, 58, reset), Sample(now - 30, 60, reset)],
+                   "grok": [Sample(now - 1200, 70, reset), Sample(now - 600, 80, reset), Sample(now - 30, 95, reset)]}
+        history = SimpleNamespace(samples=lambda name: samples.get(name, []))
+        metrics = view.overview_metrics({"codex": codex, "grok": grok, "gemini": stale}, history,
+                                        {"codex": 10000, "grok": 2000}, {"codex": "Codex", "grok": "Grok", "gemini": "Gemini"}, now)
+        self.assertEqual([item.provider for item in metrics], ["codex", "grok", "grok"])
+        self.assertEqual(metrics[1].value, "−25%")
+        self.assertIn("30% → 5%", metrics[1].context)
+        self.assertIn("后用完", metrics[2].value)
+
+    def test_overview_without_a_trend_uses_a_real_reset_and_keeps_unknown_blank(self):
+        now = 1_800_000_000
+        codex = snapshot(provider="codex", updated_at=now, resets_at=now + 3600)
+        metrics = view.overview_metrics({"codex": codex}, None, {}, {"codex": "Codex"}, now)
+        self.assertEqual([item.value for item in metrics[:2]], ["—", "—"])
+        self.assertEqual((metrics[2].label, metrics[2].provider), ("下次重置", "codex"))
+
     def test_dark_title_bar_is_left_alone_off_windows(self):
         import ui_motion
         with patch.object(ui_motion.sys, 'platform', 'darwin'):
@@ -301,13 +325,30 @@ class SettingsViewTests(unittest.TestCase):
         import ui_motion
         jobs, calls = [], []
         root = SimpleNamespace(after=lambda ms, fn: jobs.append(fn) or len(jobs))
-        throttle = ui_motion.Throttle(root, 50, lambda: calls.append(len(calls)))
+        clock = [0.0]
+        throttle = ui_motion.Throttle(root, 50, lambda: calls.append(len(calls)), clock=lambda: clock[0])
         throttle(); throttle(); throttle()
         self.assertEqual(len(calls), 1)
         jobs.pop(0)()                           # the gap passes: the held-back call runs once
         self.assertEqual(len(calls), 2)
         jobs.pop(0)()
         self.assertEqual(len(calls), 2)
+
+    def test_throttle_follows_the_clock_when_timers_are_held_back(self):
+        import ui_motion
+        jobs, calls = [], []
+        root = SimpleNamespace(after=lambda ms, fn: jobs.append(fn) or len(jobs))
+        clock = [0.0]
+        throttle = ui_motion.Throttle(root, 50, lambda: calls.append(clock[0]), clock=lambda: clock[0])
+        throttle()
+        clock[0] = .02
+        throttle()                              # inside the gap: held back
+        clock[0] = .06
+        throttle()                              # past the gap, its timer never fired (a macOS edge drag)
+        self.assertEqual(calls, [0.0, .06])
+        self.assertEqual(len(jobs), 1)          # still one pending timer
+        jobs.pop(0)()                           # the drag ends: nothing left over
+        self.assertEqual(calls, [0.0, .06])
 
     def test_detail_sections_feed_the_window_and_the_tray_box(self):
         import tray_app

@@ -379,10 +379,11 @@ AGY_POOLS = (
 
 
 def _bucket_window(text: str) -> int | None:
-    text = text.lower()
-    match = re.search(r"(\d+)\s*h(?:our)?s?\b", text)
-    if match:
-        return int(match.group(1)) * 60
+    text = re.sub(r"[_-]+", " ", text.lower())
+    for units, minutes in ((r"h(?:r|our)?s?", 60), (r"d(?:ay)?s?", 1440), (r"w(?:k|eek)?s?", 10080)):
+        match = re.search(rf"\b(\d+)\s*{units}\b", text)
+        if match:
+            return int(match.group(1)) * minutes
     if "week" in text:
         return 10080
     if "day" in text or "daily" in text:
@@ -397,7 +398,7 @@ def _bucket_reset(value) -> int | None:
         return None
     if isinstance(value, (int, float)):
         return int(value / 1000 if value > 1e11 else value)
-    return int(datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp())
+    return int(datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()) or None
 
 
 def _pool_of(text: str) -> tuple[str, str]:
@@ -411,9 +412,10 @@ def _pool_of(text: str) -> tuple[str, str]:
 def parse_agy_pools(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Every quota pool in `agy /usage --output-format json`, in display
     priority (Argon, Claude/GPT, Gemini, then unrecognised groups). Each pool
-    takes its binding bucket: whichever window has the least left."""
+    keeps all distinct windows. Its top-level figures still describe the
+    binding window for the compact menus and tray ring."""
     data = payload.get("command", {}).get("data", {}) if isinstance(payload.get("command"), dict) else {}
-    pools: dict[str, dict[str, Any]] = {}
+    pools: dict[str, dict[Any, dict[str, Any]]] = {}
     for group in data.get("groups", []) or []:
         if not isinstance(group, dict):
             continue
@@ -429,16 +431,24 @@ def parse_agy_pools(payload: dict[str, Any]) -> list[dict[str, Any]]:
             if not key:
                 key = label = group_name.removesuffix(" Models").strip() or str(bucket.get("id") or "其他")
             remaining = max(0.0, min(100.0, float(bucket["remaining_fraction"]) * 100.0))
-            window = _bucket_window(bucket_text) or _bucket_window(str(bucket.get("window") or ""))
+            explicit = bucket.get("window_minutes")
+            window = explicit if isinstance(explicit, int) and explicit > 0 else None
+            window = window or _bucket_window(bucket_text + " " + str(bucket.get("window") or ""))
             entry = {"key": key, "label": label, "remaining_percent": remaining, "used_percent": 100.0 - remaining,
                      "resets_at": _bucket_reset(bucket.get("reset_time") or bucket.get("resets_at")),
                      "window_minutes": window, "bucket": str(bucket.get("id") or "")}
-            current = pools.get(key)
-            if current is None or remaining < current["remaining_percent"] or (
-                    remaining == current["remaining_percent"] and (window or 0) < (current["window_minutes"] or 1e9)):
-                pools[key] = entry
+            windows = pools.setdefault(key, {})
+            period = window or entry["bucket"]
+            current = windows.get(period)
+            if current is None or remaining < current["remaining_percent"]:
+                windows[period] = entry
     order = {key: index for index, (key, _, _) in enumerate(AGY_POOLS)}
-    return sorted(pools.values(), key=lambda pool: order.get(pool["key"], len(order)))
+    result = []
+    for key in sorted(pools, key=lambda key: order.get(key, len(order))):
+        windows = sorted(pools[key].values(), key=lambda item: item["window_minutes"] or float("inf"))
+        binding = min(windows, key=lambda item: item["remaining_percent"])
+        result.append(dict(binding, windows=windows))
+    return result
 
 
 def parse_agy_usage_json(payload: dict[str, Any]) -> dict[str, Any]:
@@ -602,7 +612,7 @@ def _agy_process(executable: str, env: dict, timeout: float, log_file: Path | No
     )
 
 
-def run_agy_usage(executable: str, timeout: float = 10.0, log_dir: Path | str | None = None) -> dict[str, Any]:
+def run_agy_usage(executable: str, timeout: float = 18.0, log_dir: Path | str | None = None) -> dict[str, Any]:
     if agy_offline():
         raise RuntimeError(AGY_OFFLINE)
     env = agy_env()

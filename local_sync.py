@@ -89,6 +89,7 @@ class LocalSync:
             quota_sources.ACCOUNT_SINCE[provider] = fresh.updated_at or 0.0
         if self.history is not None:
             self.history.clear(provider)
+            self.history.save(force=True)
 
     def update_claude_locally(self, now: float) -> None:
         import claude_status
