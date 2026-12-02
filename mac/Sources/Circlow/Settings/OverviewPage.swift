@@ -1,8 +1,7 @@
 import SwiftUI
 
 /// 概览, in the panel's language: headline tiles, then the sources as a
-/// deck of cards in perspective, flipped through with the pointer like
-/// pages (rows when narrow),
+/// pile of long cards leafed through with the pointer (rows when narrow),
 /// then the activity and daily charts (side by side when wide).
 struct OverviewPage: View {
     let model: OverviewModel
@@ -148,8 +147,10 @@ extension SourceQuota {
     }
 }
 
-/// A source's face, like the panel's top: name and status chip, the quota
-/// ring with the next reset inside, and a reading with a bar per window.
+/// A source's face as a long card, only as tall as it needs: the quota
+/// ring with the next reset inside, the name and status chip, then a reading
+/// with a bar per window side by side (in two columns, or one under another,
+/// when they do not fit in a line).
 struct SourceCardFace: View {
     let source: SourceQuota
     let grown: Bool
@@ -157,37 +158,61 @@ struct SourceCardFace: View {
 
     var body: some View {
         let color = Color.hex(source.color, Palette.text)
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Circle().fill(color).frame(width: 8, height: 8)
-                Text(source.name)
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Palette.text)
-                    .lineLimit(1)
-                Spacer(minLength: 6)
+        HStack(alignment: .center, spacing: 18) {
+            if !source.rows.isEmpty {
+                QuotaRing(columns: source.ringColumns, grown: grown)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    Circle().fill(color).frame(width: 8, height: 8)
+                    Text(source.name)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(Palette.text)
+                        .lineLimit(1)
+                }
                 if !source.note.isEmpty {
                     ToneChip(text: source.note,
                              tone: source.warn ? Palette.warning : (source.working ? color : Palette.text2),
                              live: source.working)
                 }
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(hovering ? Palette.text2 : Palette.text3)
-                    .offset(x: hovering ? 2 : 0)
             }
-            if !source.rows.isEmpty {
-                HStack(alignment: .center, spacing: 16) {
-                    QuotaRing(columns: source.ringColumns, grown: grown)
-                    VStack(alignment: .leading, spacing: source.rows.count > 2 ? 6 : 10) {
-                        ForEach(source.rows) { row in
-                            RowReading(row: row, color: Color.hex(source.shade(row.id), Palette.text),
-                                       compact: source.rows.count > 2, grown: grown)
+            .fixedSize()
+            if source.rows.isEmpty {
+                Spacer(minLength: 0)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 20) {
+                        ForEach(source.rows) { row in reading(row).frame(minWidth: 120, maxWidth: .infinity) }
+                    }
+                    Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
+                        ForEach(Array(stride(from: 0, to: source.rows.count, by: 2)), id: \.self) { start in
+                            GridRow {
+                                reading(source.rows[start]).frame(minWidth: 120, maxWidth: .infinity)
+                                if start + 1 < source.rows.count {
+                                    reading(source.rows[start + 1]).frame(minWidth: 120, maxWidth: .infinity)
+                                } else {
+                                    Color.clear.frame(height: 1)
+                                }
+                            }
                         }
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(source.rows) { row in reading(row) }
                     }
                 }
             }
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(hovering ? Palette.text2 : Palette.text3)
+                .offset(x: hovering ? 2 : 0)
         }
-        .padding(18)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+    }
+
+    private func reading(_ row: QuotaRow) -> some View {
+        RowReading(row: row, color: Color.hex(source.shade(row.id), Palette.text),
+                   compact: source.rows.count > 2, grown: grown)
     }
 }
 
