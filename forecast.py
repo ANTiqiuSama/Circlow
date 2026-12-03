@@ -375,7 +375,10 @@ class QuotaHistory:
                 readings = [Sample(float(i[0]), float(i[1]), None if i[2] is None else int(i[2])) for i in items]
                 # Glitches saved by earlier versions are dropped here, and stay
                 # out of the file from the next save on.
-                self.series[name] = without_blips(self._without_false_claude_recoveries(name, readings))
+                cleaned = without_blips(self._without_false_claude_recoveries(name, readings))
+                self.series[name] = cleaned
+                if len(cleaned) != len(readings):
+                    self.dirty = True
         except (OSError, ValueError, TypeError, KeyError, IndexError):
             self.series = {}
 

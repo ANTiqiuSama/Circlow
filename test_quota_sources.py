@@ -101,13 +101,22 @@ class GrokIsolationTests(unittest.TestCase):
         scheduler.request(["grok"], 300, "账号已切换")                     # a sign-in does
         self.assertEqual(scheduler.due["grok"], 300)
 
-    def test_an_old_grok_is_read_the_old_way(self):
-        old = subprocess.CompletedProcess([], 2, "", "error: unrecognized subcommand 'usage'\n")
+    def test_grok_falls_back_when_the_cli_requires_terminal_usage(self):
         quota = {"used_percent": 30.0, "remaining_percent": 70.0, "resets_at": 5, "window_minutes": 10080}
-        with patch.object(cli_quota.process_jail, "run", return_value=old), \
-                patch.object(cli_quota, "read_usage", return_value=quota) as session:
-            self.assertEqual(quota_sources.get_grok_quota().remaining_percent, 70.0)
-        session.assert_called_once()
+        errors = ("error: unrecognized subcommand 'usage'\n",
+                  "Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead.\n")
+        for error in errors:
+            with self.subTest(error=error), \
+                    patch.object(cli_quota.process_jail, "run",
+                                 return_value=subprocess.CompletedProcess([], 1, "", error)), \
+                    patch.object(cli_quota, "read_usage", return_value=quota) as session:
+                snapshot = quota_sources.get_grok_quota()
+                self.assertEqual(snapshot.remaining_percent, 70.0)
+                self.assertFalse(snapshot.stale)
+                self.assertIsNone(snapshot.error)
+                session.assert_called_once()
+
+    def test_grok_reports_billing_errors_without_starting_a_session(self):
         broken = subprocess.CompletedProcess([], 1, "{\"status\": \"error\", \"partialFailure\": \"billing\"}", "")
         with patch.object(cli_quota.process_jail, "run", return_value=broken), \
                 patch.object(cli_quota, "read_usage", side_effect=AssertionError("not for a working Grok 2")):
@@ -383,14 +392,15 @@ class QuotaTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(quota_sources, "CACHE_PATH", Path(folder, "state.json")), \
                 patch.dict(quota_sources._SAVED_CACHE, clear=True):
             quota_sources.save_cached_snapshots({"codex": snapshot})
-            first = quota_sources.CACHE_PATH.stat().st_mtime_ns
-            os.utime(quota_sources.CACHE_PATH, ns=(1, 1))
+            # NTFS file times have 100 ns resolution.
+            stamp = 1_000_000_000
+            os.utime(quota_sources.CACHE_PATH, ns=(stamp, stamp))
+            unchanged = quota_sources.CACHE_PATH.stat().st_mtime_ns
             quota_sources.save_cached_snapshots({"codex": snapshot})
-            self.assertEqual(quota_sources.CACHE_PATH.stat().st_mtime_ns, 1)          # unchanged: not written
+            self.assertEqual(quota_sources.CACHE_PATH.stat().st_mtime_ns, unchanged)
             quota_sources.save_cached_snapshots({"codex": quota_sources.replace(snapshot, updated_at=200.0)})
-            self.assertNotEqual(quota_sources.CACHE_PATH.stat().st_mtime_ns, 1)
+            self.assertNotEqual(quota_sources.CACHE_PATH.stat().st_mtime_ns, unchanged)
             self.assertEqual(quota_sources.load_cached_snapshots()["codex"].updated_at, 200.0)
-            del first
 
     def test_cached_gemini_account_survives_a_restart(self):
         snapshot = quota_sources.QuotaSnapshot("gemini", "Gemini", 10080, 53, 47, 5000, 100.0, False, None, account="mine")
