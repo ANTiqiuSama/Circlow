@@ -5,8 +5,8 @@ import AppKit
 /// AppKit is touched only for values that changed.
 @MainActor
 final class StatusBarController: NSObject, NSMenuDelegate {
-    /// A left click on an item whose `panel` is true.
-    var onPrimaryClick: (String) -> Void = { _ in }
+    /// An activation on an item whose `panel` is true, with a timestamp for mouse clicks.
+    var onPrimaryClick: (String, TimeInterval?) -> Void = { _, _ in }
     /// A menu is about to open (the panel closes).
     var onMenuWillShow: () -> Void = {}
 
@@ -26,11 +26,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let actions: AppActions
     private var entries: [String: Entry] = [:]
     private var orderedKeys: [String] = []
+    private var recentPrimaryClicks: [(key: String, number: Int)] = []
+    private var unnumberedPresses: [String: TimeInterval] = [:]
     private var menuKey: String?
     private weak var openMenu: NSMenu?
 
     private static let infoTag = 1
     private static let infoSeparatorTag = 2
+    private static let recentClickLimit = 32
+    private static let unnumberedClickPairInterval: TimeInterval = 0.001
 
     private lazy var placeholder: NSImage = {
         let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
@@ -67,33 +71,22 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return entry.item.button
     }
 
-    /// The item under the pointer, if one of ours. The panel's click
-    /// watching acts on a press there itself: while an item is highlighted
-    /// the menu bar holds back its click and hands it over at the next click
-    /// anywhere (macOS 26 and later).
-    var itemUnderPointer: String? {
-        let point = NSEvent.mouseLocation
-        return entries.values.first { entry in
+    /// Lets the panel's outside-click monitors leave status item clicks to AppKit.
+    func containsButton(at point: NSPoint, windowNumber: Int?) -> Bool {
+        entries.values.contains { entry in
             guard entry.item.isVisible, let button = entry.item.button, let window = button.window else { return false }
-            // The button's own rectangle on screen (its window may be wider).
+            if let windowNumber, window.windowNumber == windowNumber { return true }
             let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
-            return frame.insetBy(dx: -2, dy: -2).contains(point)
-        }?.key
-    }
-
-    /// Where each item is on screen, for the debug log.
-    var itemFrames: String {
-        entries.values.compactMap { entry in
-            guard let button = entry.item.button, let window = button.window else { return nil }
-            let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
-            return "\(entry.key) \(Int(frame.minX))-\(Int(frame.maxX))x\(Int(frame.minY))-\(Int(frame.maxY)) win \(Int(window.frame.minX)),\(Int(window.frame.width))"
-        }.joined(separator: "; ")
+            return frame.contains(point)
+        }
     }
 
     func removeAll() {
         for entry in entries.values { NSStatusBar.system.removeStatusItem(entry.item) }
         entries = [:]
         orderedKeys = []
+        recentPrimaryClicks.removeAll()
+        unnumberedPresses.removeAll()
     }
 
     private func rebuild(_ keys: [String]) {
@@ -107,7 +100,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 button.identifier = NSUserInterfaceItemIdentifier(key)
                 button.target = self
                 button.action = #selector(buttonClicked(_:))
-                button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+                button.sendAction(on: [.leftMouseDown, .leftMouseUp, .rightMouseUp])
                 button.imagePosition = .imageOnly
             }
             entries[key] = Entry(key: key, item: item)
@@ -141,15 +134,36 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     // MARK: Clicks
 
     @objc private func buttonClicked(_ sender: NSStatusBarButton) {
+        handleButtonClick(sender, event: NSApp.currentEvent)
+    }
+
+    func handleButtonClick(_ sender: NSStatusBarButton, event: NSEvent?) {
         guard let key = sender.identifier?.rawValue, let entry = entries[key] else { return }
-        let event = NSApp.currentEvent
-        Log.debug("item \(key) clicked (event \(event.map { "\($0.type.rawValue)@\($0.timestamp)" } ?? "none"))")
         let secondary = event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true
         if secondary || entry.model?.panel == false {
-            showMenu(key)
-        } else {
-            onPrimaryClick(key)
+            if event?.type != .leftMouseDown { showMenu(key) }
+            return
         }
+        guard let event, event.type == .leftMouseDown || event.type == .leftMouseUp else {
+            onPrimaryClick(key, nil)
+            return
+        }
+        let number = event.eventNumber
+        Log.debug("item \(key) event \(event.type.rawValue) #\(number) at \(event.timestamp)")
+        // The menu bar may deliver only one part of a click or hand the
+        // release over late. Matching parts have the same event number.
+        if number > 0 {
+            guard !recentPrimaryClicks.contains(where: { $0.key == key && $0.number == number }) else { return }
+            if recentPrimaryClicks.count == Self.recentClickLimit { recentPrimaryClicks.removeFirst() }
+            recentPrimaryClicks.append((key, number))
+        } else if event.type == .leftMouseDown {
+            unnumberedPresses[key] = event.timestamp
+        } else if let press = unnumberedPresses.removeValue(forKey: key),
+                  abs(event.timestamp - press) < Self.unnumberedClickPairInterval {
+            // The status bar can synthesize both parts together with no event number.
+            return
+        }
+        onPrimaryClick(key, event.timestamp)
     }
 
     /// Shows an item's menu. The menu is attached only while it is open: a

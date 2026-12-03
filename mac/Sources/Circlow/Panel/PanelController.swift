@@ -53,15 +53,14 @@ final class CirclowPanel: NSPanel {
 }
 
 /// The click-to-open card under a status item. A click on the item opens
-/// it; another click on the item or a click anywhere else closes it and the
-/// item returns to its normal, unpressed look. The card keeps its content
-/// while hidden, so opening it again shows at once.
+/// it; another click on the item or a click elsewhere closes it. The card
+/// keeps its content while hidden, so opening it again shows at once.
 @MainActor
 final class PanelController {
     /// The status item button of a key (nil when hidden or gone).
     var button: (String) -> NSStatusBarButton? = { _ in nil }
-    /// Which of our status items the pointer is over, if any.
-    var itemUnderPointer: () -> String? = { nil }
+    /// Whether a screen point or local window belongs to a status item button.
+    var containsStatusButton: (NSPoint, Int?) -> Bool = { _, _ in false }
 
     private let store: AppStore
     private let actions: AppActions
@@ -70,29 +69,14 @@ final class PanelController {
     private var contentHeight: CGFloat = 200
     private var positionRetries = 0
     private var retryWork: DispatchWorkItem?
-    private var closing = false
-    private var highlighted: NSStatusBarButton?
-    /// The last press on an item that was acted on, by the click watching
-    /// or by the item's own click: the other one, for the same press, then
-    /// does nothing (either can come first). Also covers a click the menu
-    /// bar held back arriving together with the next one.
-    private var acted: (key: String, at: TimeInterval)?
-    /// An item whose press the click watching acted on, while its own click
-    /// has not come yet: the menu bar may hold it back and hand it over at
-    /// the next click anywhere, which is then not a click on the item.
-    private var held: String?
-    /// The card a press outside it closed, and when: the item's own click
-    /// that follows (on mouse-up) is that same press, not a new one.
-    private var pressClosed: (key: String, at: TimeInterval)?
-    /// The panel is ordered in invisibly first, so SwiftUI lays it out; it
-    /// fades in once the open source's content has reported its height.
+    private var closeAnimation: UUID?
+    private var openingEventTime: TimeInterval = 0
+    /// The panel is ordered in invisibly until its content reports its height.
     private var revealed = false
-    private var revealing = false
+    private var revealAnimation: UUID?
     private var revealFallback: DispatchWorkItem?
     /// Where the card was last sent (its frame mid-animation differs).
     private var target: NSRect?
-    /// The last height report: which source it measured, and whether that
-    /// source's panel (not the placeholder) was in it.
     private var measured: (key: String?, ready: Bool) = (nil, false)
 
     /// Development: `CIRCLOW_PIN=1` keeps the panel open (no outside-click close).
@@ -106,43 +90,28 @@ final class PanelController {
         self.actions = actions
     }
 
-    func toggle(_ key: String) {
-        Log.debug("panel toggle \(key): open=\(openKey ?? "-") closing=\(closing)")
-        let now = ProcessInfo.processInfo.systemUptime
-        // A press on the open card's own item that was not recognised as
-        // one (it closed the card as a press outside it): its click must
-        // not open the card again.
-        if let closed = pressClosed, closed.key == key, now - closed.at < 1.0 {
-            pressClosed = nil
-            return
-        }
-        pressClosed = nil
-        if held == key {
-            held = nil
-            if itemUnderPointer() != key { return }
-        }
-        if let acted, acted.key == key, now - acted.at < 0.6 { return }
-        acted = (key, now)
-        if openKey == key && !closing {
+    func toggle(_ key: String, at timestamp: TimeInterval? = nil) {
+        Log.debug("panel toggle \(key): open=\(openKey ?? "-")")
+        if openKey == key {
             close()
         } else {
-            open(key)
+            open(key, at: timestamp)
         }
     }
 
-    func open(_ key: String) {
+    func open(_ key: String, at timestamp: TimeInterval? = nil) {
         guard button(key) != nil else { return }
+        openingEventTime = timestamp ?? ProcessInfo.processInfo.systemUptime
         let panel = self.panel ?? makePanel()
         self.panel = panel
-        if closing {
-            closing = false
+        if closeAnimation != nil {
+            closeAnimation = nil
             if store.openPanelKey == key, let frame = targetFrame(for: key) {
                 // Clicked again while fading out: fade straight back in.
                 openKey = key
                 target = frame
                 store.panelOpened = Date()
                 store.panelShown = true
-                setHighlight(button(key))
                 installMonitors()
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = reduceMotion ? 0 : 0.12
@@ -164,37 +133,37 @@ final class PanelController {
             store.openPanelKey = key
         }
         positionRetries = 0
-        setHighlight(button(key))
         reposition()
         actions.send(Cmd.panel(key))
     }
 
     /// Fades out (0.14 s, drifting 4 pt up), then hides.
     func close() {
-        guard openKey != nil, !closing else { return }
+        guard openKey != nil else { return }
         openKey = nil
         store.panelShown = false
         retryWork?.cancel()
         retryWork = nil
         removeMonitors()
-        setHighlight(nil)
         actions.send(Cmd.panel(nil))
         revealFallback?.cancel()
         revealFallback = nil
+        revealAnimation = nil
         target = nil
         guard let panel, panel.isVisible, revealed else {
             panel?.orderOut(nil)
             return
         }
-        closing = true
+        let animation = UUID()
+        closeAnimation = animation
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = reduceMotion ? 0 : 0.14
             panel.animator().alphaValue = 0
             panel.animator().setFrame(panel.frame.offsetBy(dx: 0, dy: reduceMotion ? 0 : 4), display: true)
         }, completionHandler: { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.closing else { return }
-                self.closing = false
+                guard let self, self.closeAnimation == animation else { return }
+                self.closeAnimation = nil
                 panel.orderOut(nil)
             }
         })
@@ -207,17 +176,8 @@ final class PanelController {
         if store.item(key)?.visible != true || button(key) == nil {
             close()
         } else {
-            setHighlight(button(key))
             reposition()
         }
-    }
-
-    /// Highlights once per change, as LumaCenter does.
-    private func setHighlight(_ button: NSStatusBarButton?) {
-        guard highlighted !== button else { return }
-        highlighted?.highlight(false)
-        highlighted = button
-        button?.highlight(true)
     }
 
     // MARK: Window
@@ -268,12 +228,11 @@ final class PanelController {
     }
 
     /// Places the panel centred under the open item's button, clamped to
-    /// the visible frame of that screen, with its top edge fixed. The first
-    /// time, it is ordered in invisibly and revealed once its content has
-    /// its real height (so it never shows half-sized first). A status item
-    /// created a moment ago has no position yet: then try again shortly.
+    /// the visible frame of that screen, with its top edge fixed. Reveal it
+    /// at the measured height. A new status item may need a short retry
+    /// before it has a position.
     private func reposition() {
-        guard let panel, let key = openKey, !closing else { return }
+        guard let panel, let key = openKey else { return }
         guard let frame = targetFrame(for: key) else {
             scheduleRetry()
             return
@@ -286,14 +245,13 @@ final class PanelController {
             panel.orderFrontRegardless()
             installMonitors()
             if measured.key == key && measured.ready {
-                // Laid out for this source before (re-opened): its height is known.
                 reveal()
             } else {
                 scheduleRevealFallback()
             }
         } else if frame != target {
             target = frame
-            if revealing {
+            if revealAnimation != nil {
                 // Still fading in: glide to the new frame instead of jumping.
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = reduceMotion ? 0 : 0.12
@@ -318,9 +276,10 @@ final class PanelController {
 
     /// Fades in (0.2 s, rising 10 pt) at the measured height.
     private func reveal() {
-        guard let panel, let key = openKey, !closing, !revealed, let frame = targetFrame(for: key) else { return }
+        guard let panel, let key = openKey, !revealed, let frame = targetFrame(for: key) else { return }
         revealed = true
-        revealing = true
+        let animation = UUID()
+        revealAnimation = animation
         target = frame
         store.panelOpened = Date()
         store.panelShown = true
@@ -335,8 +294,9 @@ final class PanelController {
             panel.animator().setFrame(frame, display: true)
         }, completionHandler: { [weak self] in
             MainActor.assumeIsolated {
-                self?.revealing = false
-                self?.panel?.invalidateShadow()
+                guard let self, self.revealAnimation == animation else { return }
+                self.revealAnimation = nil
+                panel.invalidateShadow()
             }
         })
     }
@@ -391,30 +351,40 @@ final class PanelController {
 
     // MARK: Closing on outside clicks (and Esc while the app is active)
 
-    /// As LumaCenter's: a press anywhere but the card closes it, in other
-    /// apps (global monitor) and in our own windows (local monitor). A press
-    /// on one of our items is acted on here too (closing the card, or
-    /// switching to that item's), since the item's own click may come late.
+    /// Watch for outside presses in other apps and in our own windows.
+    /// AppKit handles status button clicks. Keeping a button highlighted
+    /// after its click can delay the next button action on newer macOS.
     private func installMonitors() {
         removeMonitors()
         guard !pinned else { return }
         let mouse: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mouse, handler: { [weak self] event in
-            let right = event.type == .rightMouseDown
-            // Another app's press has no window here: its location is on screen.
-            let location = event.locationInWindow
-            MainActor.assumeIsolated { self?.pressed(right: right, at: location, elsewhere: true) }
+            let usesStatusButton = event.type != .otherMouseDown
+            let timestamp = event.timestamp
+            let appKitLocation = event.locationInWindow
+            let quartzLocation = event.cgEvent?.location
+            MainActor.assumeIsolated {
+                // Quartz reports global coordinates from the top of the primary display.
+                let location = if let quartzLocation, let screen = NSScreen.screens.first {
+                    NSPoint(x: quartzLocation.x, y: screen.frame.maxY - quartzLocation.y)
+                } else {
+                    appKitLocation
+                }
+                self?.pressed(at: location, timestamp: timestamp, usesStatusButton: usesStatusButton)
+            }
         }) {
             monitors.append(global)
         }
         if let local = NSEvent.addLocalMonitorForEvents(matching: mouse.union(.keyDown), handler: { [weak self] event in
             // Only plain values cross into the main-actor check.
             let type = event.type
-            let keyCode = event.keyCode
+            let keyCode = type == .keyDown ? event.keyCode : nil
+            let timestamp = event.timestamp
             let windowNumber = event.windowNumber
             let location = event.window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
             let consumed = MainActor.assumeIsolated {
-                self?.handleLocal(type: type, keyCode: keyCode, windowNumber: windowNumber, location: location) ?? false
+                self?.handleLocal(type: type, keyCode: keyCode, windowNumber: windowNumber,
+                                  location: location, timestamp: timestamp) ?? false
             }
             return consumed ? nil : event
         }) {
@@ -423,7 +393,8 @@ final class PanelController {
     }
 
     /// Returns true when the event is consumed (Esc).
-    private func handleLocal(type: NSEvent.EventType, keyCode: UInt16, windowNumber: Int, location: NSPoint) -> Bool {
+    private func handleLocal(type: NSEvent.EventType, keyCode: UInt16?, windowNumber: Int,
+                             location: NSPoint, timestamp: TimeInterval) -> Bool {
         if type == .keyDown {
             guard keyCode == 53 else { return false } // Esc
             close()
@@ -433,42 +404,17 @@ final class PanelController {
             Log.debug("press in the card (\(type.rawValue)) at \(location)")
             return false
         }
-        pressed(right: type == .rightMouseDown, at: location, elsewhere: false)
+        pressed(at: location, timestamp: timestamp, usesStatusButton: type != .otherMouseDown, windowNumber: windowNumber)
         return false
     }
 
-    /// A press outside the card: on the open item it closes the card, on
-    /// another of our items it switches to that one, elsewhere it closes.
-    /// A right press on an item is left to its menu.
-    ///
-    /// A press inside the card's frame that arrives here was meant for the
-    /// card (the window server handed it to what lies under it): it does
-    /// not close the card.
-    private func pressed(right: Bool, at location: NSPoint, elsewhere: Bool) {
-        guard let openKey, !closing else { return }
-        let item = itemUnderPointer()
-        let onCard = panel.map { $0.isVisible && $0.frame.contains(location) } ?? false
-        Log.debug("press \(elsewhere ? "in another app" : "in another window") on \(item ?? "-") at \(location)\(onCard ? " over the card" : "")")
-        if item == nil, onCard { return }
-        guard let item else {
-            // Up in the menu bar, this may be the press on the open card's
-            // own item, not recognised as one: its click follows.
-            if let bar = button(openKey)?.window?.frame, location.y >= bar.minY - 2 {
-                pressClosed = (openKey, ProcessInfo.processInfo.systemUptime)
-            }
-            close()
-            return
-        }
-        if right { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        if let acted, acted.key == item, now - acted.at < 0.6 { return }
-        acted = (item, now)
-        held = item
-        if item == openKey {
-            close()
-        } else {
-            open(item)
-        }
+    private func pressed(at location: NSPoint, timestamp: TimeInterval, usesStatusButton: Bool, windowNumber: Int? = nil) {
+        // A monitor can receive the opening click's press after the button action.
+        guard timestamp > openingEventTime else { return }
+        if usesStatusButton, containsStatusButton(location, windowNumber) { return }
+        if let panel, panel.isVisible, panel.frame.contains(location) { return }
+        Log.debug("outside press at \(location), event \(timestamp), panel opened at \(openingEventTime)")
+        close()
     }
 
     private func removeMonitors() {

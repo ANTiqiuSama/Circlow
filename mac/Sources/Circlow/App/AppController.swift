@@ -28,14 +28,13 @@ final class AppController {
         actions.closePanelHandler = { [weak self] in self?.panel.close() }
         actions.quitHandler = { [weak self] in self?.quitAll() }
 
-        statusBar.onPrimaryClick = { [weak self] key in self?.panel.toggle(key) }
+        statusBar.onPrimaryClick = { [weak self] key, timestamp in
+            self?.panel.toggle(key, at: timestamp)
+        }
         statusBar.onMenuWillShow = { [weak self] in self?.panel.close() }
         panel.button = { [weak self] key in self?.statusBar.button(for: key) }
-        panel.itemUnderPointer = { [weak self] in
-            guard let self else { return nil }
-            let key = statusBar.itemUnderPointer
-            if key == nil { Log.debug("items at \(statusBar.itemFrames)") }
-            return key
+        panel.containsStatusButton = { [weak self] point, windowNumber in
+            self?.statusBar.containsButton(at: point, windowNumber: windowNumber) ?? false
         }
 
         engine.onMessage = { [weak self] message in self?.handle(message) }

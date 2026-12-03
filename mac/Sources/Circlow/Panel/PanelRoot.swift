@@ -2,8 +2,7 @@ import SwiftUI
 
 /// The panel window's SwiftUI root: the glass rim, the open provider's
 /// panel (or a placeholder until it arrives), and the content height
-/// reported to the controller so the window fits it, with the source it
-/// measured and whether its panel (not the placeholder) was in it.
+/// reported to the controller so the window can reveal at the source's measured height.
 /// Switching providers cross-fades.
 ///
 /// No scroll view: the panel never becomes key, so every click in it is a
@@ -13,8 +12,16 @@ struct PanelRoot: View {
     @Environment(AppStore.self) private var store
     let onHeight: (_ height: CGFloat, _ key: String?, _ ready: Bool) -> Void
 
+    private struct Measurement: Equatable {
+        let height: CGFloat
+        let key: String?
+        let ready: Bool
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PanelMetrics.radius, style: .continuous)
+        let key = store.openPanelKey
+        let ready = key.flatMap { store.panels[$0] } != nil
         ZStack(alignment: .top) {
             content
                 .id(store.openPanelKey ?? "")
@@ -26,11 +33,10 @@ struct PanelRoot: View {
         .frame(width: PanelMetrics.width)
         .fixedSize(horizontal: false, vertical: true)
         .modifier(FirstClicks())
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.height
-        } action: { height in
-            let key = store.openPanelKey
-            onHeight(height, key, key.flatMap { store.panels[$0] } != nil)
+        .onGeometryChange(for: Measurement.self) { proxy in
+            Measurement(height: proxy.size.height, key: key, ready: ready)
+        } action: { measurement in
+            onHeight(measurement.height, measurement.key, measurement.ready)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(PanelFallbackTint())
