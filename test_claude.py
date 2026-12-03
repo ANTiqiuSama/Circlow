@@ -46,9 +46,9 @@ class RegistryTests(unittest.TestCase):
                 self.assertNotIn("claude", providers.enabled_keys(""))
                 (Path(home) / "projects").mkdir()
                 self.assertNotIn("claude", providers.enabled_keys(""))
-                providers.set_claude_enabled(True)
+                providers.set_provider_choices({"claude": True})
                 self.assertIn("claude", providers.enabled_keys("codex,grok,gemini,mimo"))
-                providers.set_claude_enabled(False)
+                providers.set_provider_choices({"claude": False})
                 self.assertNotIn("claude", providers.enabled_keys("claude,codex"))
 
     def test_everything_derives_from_registry(self):

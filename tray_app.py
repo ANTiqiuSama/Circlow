@@ -53,7 +53,7 @@ import session_links
 import launchers
 import sync_hub
 from local_sync import LocalSync, PERFORMANCE_SAVE_SECONDS  # noqa: F401
-from quota_charts import ChartData, detail_windows, provider_letter, weekly_series_name, window_label  # noqa: F401
+from quota_charts import ChartData, detail_windows, panel_windows, provider_letter, weekly_series_name, window_label  # noqa: F401
 from tray_slots import IconSlots, REORDER_MIN_SECONDS  # noqa: F401
 import mimo_usage
 import providers as provider_registry
@@ -107,14 +107,6 @@ def pool_lines(snapshot: QuotaSnapshot) -> list[str]:
     return lines
 
 
-def compact_number(value: float) -> str:
-    """59773 -> "59.8k", 1250000 -> "1.3M", 840 -> "840"."""
-    for limit, suffix in ((1e6, "M"), (1e3, "k")):
-        if value >= limit:
-            return f"{value / limit:.1f}".rstrip("0").rstrip(".") + suffix
-    return f"{value:.0f}"
-
-
 def reset_text(timestamp: int | None) -> str:
     if not timestamp:
         return "重置时间未知"
@@ -163,9 +155,6 @@ def quota_line(snapshot: QuotaSnapshot) -> str:
     return f"{snapshot.label}: {status}{stale}"
 
 
-# Tray order is fixed (providers.TRAY_POSITIONS): Claude Code, Codex (GPT),
-# Grok, Gemini, MiMo.  It never changes with remaining quota or exhaustion.
-ORDER_CHECK_SECONDS = 2          # five icon rectangles and one registry read: cheap
 # Battery saver (power_source), while no source works, nothing produced output
 # for QUIET_AFTER seconds and no panel or menu is open: the local records are
 # scanned when they grew (TpsMonitor.stirred) or every QUIET_SCAN seconds, and
@@ -230,6 +219,14 @@ def restart_environment() -> dict[str, str]:
     return environment
 
 
+def relaunch(*arguments: str) -> None:
+    command = [sys.executable]
+    if not getattr(sys, "frozen", False):
+        command.extend(("-X", "utf8", str(Path(__file__).resolve())))
+    subprocess.Popen([*command, *arguments], env=restart_environment(),
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
 class QuotaTray(ChartData, LocalSync, IconSlots):
     # Class-level so test doubles built with __new__ share the same guarantees.
     ui_lock = threading.RLock()
@@ -271,8 +268,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         self.saved_at = 0.0
         self.mimo_view_at = 0.0
         self.mimo_ingested = 0       # tps_monitor.added_total already handed to the MiMo ledger
-        self.shown_order: list[str] = []
-        self.reordered_at = 0.0
+        self.order_checked_at = 0.0
         self.reset_outlook = reset_watch.load(RESET_PATH) if reset_watch.ENABLED else None
         self.iq_state = model_iq.load_state(IQ_STATE_PATH)
         self.iq_config = model_iq.load_config(IQ_CONFIG_PATH)
@@ -373,7 +369,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         running_out = []
         snapshot = self.snapshots[provider]
         complete = any(pool.get("windows") for pool in snapshot.pools or [])
-        windows = detail_windows(snapshot) if complete else self.quota_windows(provider)
+        windows = detail_windows(snapshot) if complete else panel_windows(snapshot)
         for label, remaining, resets_at, _minutes, names in windows:
             if complete and remaining is not None and remaining < self.POOL_FORECAST_FLOOR:
                 running_out.append((now, label, "danger" if remaining <= .5 else "warn", "已用完" if remaining <= .5 else "接近用尽"))
@@ -437,7 +433,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         None for a source without a quota to show (Claude without a
         subscription), which keeps the native tooltip instead."""
         now = time.time()
-        if not has_panel(provider, self.snapshots.get(provider)):
+        snapshot = self.snapshots.get(provider)
+        if not has_panel(provider, snapshot):
             return None
         work = getattr(getattr(self, "tps_monitor", None), "recent_work", None) or []
         agents = agent_tasks.with_waiting([agent for agent in self.agents if not agent.get("schedule")], work)
@@ -464,51 +461,31 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                                                    cluster.live, detail, members, busy, provider in kinds,
                                                    tuple(m["key"] for m in cluster.members), waiting))
         # Same order for every icon so the panel keeps its size and layout when switching.
-        snapshot = self.snapshots.get(provider)
-        quota: list[tuple] = []
-        tones: list[str] = []
-        names: list[str] = []          # per column: the window's name (the label is its countdown)
-        resets: list = []              # per column: when it resets (Unix time) or None
         # Window columns are titled by the time left until their reset; the
         # window name stays as a fallback when no reset is scheduled. Model
         # pools follow suit and name the model under the bar.
-        if snapshot is not None and provider == "mimo":
-            quota.append((reset_distance(snapshot.resets_at, now) or "套餐额度", snapshot.display_remaining, ""))
-            names.append("套餐额度")
-            resets.append(snapshot.resets_at)
-        elif snapshot is not None and snapshot.pools and len(snapshot.pools) > 1:
-            in_use = self.pool_keys(self.live_models(provider)) if self.source_working(provider) else set()
-            for pool in snapshot.pools[:3]:
-                name = pool.get("label") or pool.get("key") or "额度"
-                countdown = reset_distance(pool.get("resets_at"), now)
-                quota.append((countdown or name, pool.get("remaining_percent"), name if countdown else ""))
-                names.append(name)
-                resets.append(pool.get("resets_at"))
-                tones.append("active" if countdown and pool.get("key") in in_use else "")
-        elif snapshot is not None:
-            quota.append((reset_distance(snapshot.resets_at, now) or window_label(snapshot.window_minutes) or "当前",
-                          snapshot.remaining_percent, ""))
-            names.append(window_label(snapshot.window_minutes) or "当前")
-            resets.append(snapshot.resets_at)
-            if snapshot.secondary_window_minutes or snapshot.secondary_remaining_percent is not None:
-                quota.append((reset_distance(snapshot.secondary_resets_at, now)
-                              or window_label(snapshot.secondary_window_minutes) or "第二窗口",
-                              snapshot.secondary_remaining_percent, ""))
-                names.append(window_label(snapshot.secondary_window_minutes) or "第二窗口")
-                resets.append(snapshot.secondary_resets_at)
+        windows = panel_windows(snapshot)
+        pools = snapshot.pools if snapshot is not None and provider != "mimo" else ()
+        pooled = len(pools or ()) > 1
+        in_use = self.pool_keys(self.live_models(provider)) if pooled and self.source_working(provider) else set()
+        quota, tones = [], []
+        for index, (name, remaining, reset, _, _) in enumerate(windows):
+            countdown = reset_distance(reset, now)
+            quota.append((countdown or name, remaining, name if pooled and countdown else ""))
+            if pooled:
+                tones.append("active" if countdown and pools[index].get("key") in in_use else "")
         state, empty = self.exhausted_state(provider)
         figures: list = [None] * len(quota)
         if state:
             balance = snapshot.credits_balance
-            paid = "购买额度" if balance is None else "购买额度 无限" if balance == float("inf") else f"购买额度 {compact_number(balance)}"
             tones = [""] * len(quota)
             for slot in empty:
                 if slot < len(quota):
-                    note = paid if state == "paid" else "可能额外额度" if state == "inferred" else "接近用尽" if state in ("near", "near_working") else "已用完"
+                    note = ("购买额度" if state == "paid" else "可能额外额度" if state == "inferred"
+                            else "接近用尽" if state in ("near", "near_working") else "已用完")
                     if state == "paid" and balance is not None:
                         # The credits left replace the "0 %" figure itself.
                         figures[slot] = ("∞", "") if balance == float("inf") else agent_panel.compact_usage(balance)
-                        note = "购买额度"
                     quota[slot] = quota[slot][:2] + (note,)
                     tones[slot] = "paid" if state in ("paid", "inferred") else "blocked"
         data = self.performance["providers"].get(provider, {})
@@ -533,7 +510,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             status, tone = "空闲", "idle"
         # The Codex reset notice is shown on every panel (same size everywhere).
         banner, alert, codex = "", "", self.snapshots.get("codex")
-        if reset_watch.ENABLED and codex is not None and "codex" in self.snapshots:
+        if reset_watch.ENABLED and codex is not None:
             outlook = getattr(self, "reset_outlook", None)
             banner = reset_watch.panel_line(outlook, now)
             alert = "官方预告" if reset_watch.announced(outlook, now) else ""
@@ -561,7 +538,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                                       hints=hints,
                                       local_tps=self.local_tps(provider, data),
                                       today_tokens=data.get("today_tokens"), today_cost=data.get("today_cost"),
-                                      quota_names=tuple(names), quota_resets=tuple(resets))
+                                      quota_names=tuple(window[0] for window in windows),
+                                      quota_resets=tuple(window[2] for window in windows))
 
     def open_session(self, key: str) -> None:
         """A click on a bubble: open its session where the user can answer
@@ -952,9 +930,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                 if now - getattr(self, "registered_at", 0.0) >= 30:
                     self.registered_at = now
                     self.ensure_icons_registered()
-                if now - getattr(self, "order_checked_at", 0.0) >= ORDER_CHECK_SECONDS:
-                    self.order_checked_at = now
-                    self.maybe_reorder(now)   # a drag or Explorer reflow is undone within seconds
+                self.maybe_reorder(now)
                 for provider, letter in PROVIDERS.items():
                     if not self.icons[provider].visible:
                         continue
@@ -1172,9 +1148,6 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             if self.stop_event.is_set():
                 break
 
-    def open_iq_page(self, _icon=None, _item=None) -> None:
-        os.startfile(model_iq.SITE)  # type: ignore[attr-defined]
-
     def open_reset_page(self, _icon=None, _item=None) -> None:
         outlook = getattr(self, "reset_outlook", None)
         os.startfile(outlook.page if outlook else "https://willreset.com/")  # type: ignore[attr-defined]
@@ -1307,11 +1280,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         self.startup_path().unlink(missing_ok=True)
 
     def toggle_claude(self, _icon=None, _item=None) -> None:
-        enabled = "claude" not in PROVIDERS
-        provider_registry.set_claude_enabled(enabled)
-        log.info("Claude quota polling manually %s", "enabled" if enabled else "disabled")
-        self.restart_requested = True
-        self.exit_app()
+        self.set_providers({"claude": "claude" not in PROVIDERS})
 
     def set_providers(self, changes: dict) -> None:
         """Settings-page source switches; the tray restarts to show the new set."""
@@ -1757,10 +1726,7 @@ def main() -> int:
         destination.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         return 0 if report["utf8_ok"] and (report["base_library_exists"] or not report["frozen"]) else 1
     if len(sys.argv) == 3 and sys.argv[1] == "--check-restart":
-        command = ([sys.executable] if getattr(sys, "frozen", False) else
-                   [sys.executable, "-X", "utf8", str(Path(__file__).resolve())])
-        subprocess.Popen([*command, "--check-runtime", str(Path(sys.argv[2]).resolve())],
-                         env=restart_environment(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        relaunch("--check-runtime", str(Path(sys.argv[2]).resolve()))
         return 0
     if len(sys.argv) == 2 and sys.argv[1] == "--install-claude-statusline":
         import claude_status
@@ -1859,9 +1825,7 @@ def main() -> int:
     tray.run()
     if getattr(tray, "restart_requested", False):
         ctypes.windll.kernel32.CloseHandle(handle)
-        command = ([sys.executable] if getattr(sys, "frozen", False)
-                   else [sys.executable, "-X", "utf8", str(Path(__file__).resolve())])
-        subprocess.Popen(command, env=restart_environment(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        relaunch()
     return 0
 
 

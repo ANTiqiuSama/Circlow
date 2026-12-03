@@ -23,10 +23,6 @@ def ease_out_back(t: float, overshoot: float = 1.2) -> float:
     return 1 + (overshoot + 1) * t ** 3 + overshoot * t ** 2
 
 
-def ease_in_out(t: float) -> float:
-    return 4 * t ** 3 if t < .5 else 1 - (-2 * t + 2) ** 3 / 2
-
-
 def lerp(start, end, t: float):
     if isinstance(start, tuple):
         return tuple(a + (b - a) * t for a, b in zip(start, end))

@@ -1,8 +1,7 @@
 """User-opened settings window; secrets stay in the local data directory.
 
 Five pages:
-* 概览     live source cards in the tray's order, written like the hover panel,
-           the tray-icon check and the last half hour of output;
+* 概览     source quota windows in tray order, the tray-icon check and output charts;
 * 来源     which sources are shown, MiMo's console login / manual plan, and the
            local records each reader uses;
 * 模型智商 the panel banner's AI Stupid Level scores and Grok's LiveBench column;
@@ -32,7 +31,8 @@ from urllib.parse import urlsplit
 
 import accounts
 import agent_tasks
-from quota_charts import detail_windows
+from providers import tray_positions
+from quota_charts import detail_windows, provider_letter
 import settings_view as view
 import ui_motion
 
@@ -239,74 +239,6 @@ def detail_groups(sections) -> list[tuple[str, list[tuple[str, str, bool]]]]:
         if rows:
             groups.append((title, rows))
     return groups
-
-
-def step_text(seconds: int) -> str:
-    if seconds < 60:
-        return f"{seconds} 秒"
-    return f"{seconds // 60} 分钟" if seconds < 3600 else f"{seconds / 3600:g} 小时"
-
-
-def letter_of(provider: str) -> str:
-    import providers
-    spec = providers.BY_KEY.get(provider)
-    return spec.letter if spec else "?"
-
-
-def in_tray_order(keys) -> list[str]:
-    import providers
-    return providers.tray_positions(keys)
-
-
-def card_rows(model, snapshot, now: float) -> tuple:
-    """The panel's header columns as card rows; the window name joins a
-    countdown title so the card still says which window it is."""
-    quota = getattr(model, "quota", None)
-    if not quota:
-        return view.quota_rows(snapshot, now)
-    names = []
-    if snapshot is not None and not (snapshot.pools and len(snapshot.pools) > 1):
-        names = [view.window_name(snapshot.window_minutes), view.window_name(snapshot.secondary_window_minutes)]
-    rows = []
-    for slot, item in enumerate(quota[:3]):
-        title, value = item[0], item[1]
-        caption = item[2] if len(item) > 2 else ""
-        tone = model.tone_of(slot) if hasattr(model, "tone_of") else ""
-        figure = model.figure_of(slot) if hasattr(model, "figure_of") else None
-        if not caption and slot < len(names) and title != names[slot]:
-            caption = names[slot]
-        rows.append((title, value, caption, tone, "".join(figure) if figure else None))
-    return tuple(rows)
-
-
-def build_cards(app, now: float | None = None) -> list[tuple[view.SourceCard, object]]:
-    """(card, current tray icon image) for every shown source, in the tray's order."""
-    now = now or time.time()
-    result = []
-    performance = (getattr(app, "performance", None) or {}).get("providers", {})
-    scheduler = getattr(app, "scheduler", None)
-    for provider in in_tray_order(app.snapshots):
-        snapshot = app.snapshots[provider]
-        data = performance.get(provider, {})
-        try:
-            model = app.panel(provider)
-        except Exception:
-            model = None
-        if model is not None:
-            status, tone, forecast, forecast_tone = model.status, model.status_tone, model.forecast, model.forecast_tone
-        else:
-            status, tone, forecast, forecast_tone = ("读取异常" if snapshot is not None and snapshot.error else "空闲"), "idle", "", "unknown"
-        refresh = ""
-        if scheduler is not None and hasattr(scheduler, "plan"):
-            refresh = view.refresh_text(*scheduler.plan(provider, now))
-        card = view.SourceCard(provider, letter_of(provider), PROVIDER_NAMES.get(provider, provider), status, tone,
-                               card_rows(model, snapshot, now),
-                               None if provider == "gemini" else data.get("display_tps"), float(data.get("output_tps_60") or 0.0),
-                               int(data.get("active_sessions") or 0), forecast, forecast_tone,
-                               (snapshot.error or "") if snapshot is not None else "", refresh)
-        icon = getattr((getattr(app, "icons", None) or {}).get(provider), "icon", None)
-        result.append((card, icon))
-    return result
 
 
 def interval_text(seconds: float) -> str:
@@ -1483,7 +1415,7 @@ class SettingsWindow:
         self.overview_daily = tk.Frame(self.overview_charts.inner, bg=view.SURFACE)
         self.overview_output.pack(fill="x")
         self._activity_panel(self.overview_output, "overview",
-                             lambda: {key: letter_of(key) for key in in_tray_order(self.app.snapshots)})
+                             lambda: {key: provider_letter(key) for key in tray_positions(self.app.snapshots)})
         self._daily_panel(self.overview_daily)
 
         board = self.panel(self.overview_grid, padx=13, pady=10, radius=8)
@@ -1554,14 +1486,9 @@ class SettingsWindow:
 
     def _fill_overview(self):
         now = time.time()
-        keys = in_tray_order(self.app.snapshots)
-        events = self._events()
-        recent = view.activity(events, now, 30, keys)
-        names = {provider: PROVIDER_NAMES.get(provider, provider) for provider in keys}
-        last = view.last_output(events, keys, now)
-        active = view.in_use(last, now)
-        metrics = view.overview_metrics(self.app.snapshots, getattr(self.app, "history", None),
-                                        dict(zip(keys, recent.totals)), names, now, active, last)
+        keys = tray_positions(self.app.snapshots)
+        names, active, metrics = view.overview_summary(
+            self.app.snapshots, getattr(self.app, "history", None), self._events(), now, keys)
         self._set_metrics(self.overview_metrics, metrics)
         hidden = int(getattr(self.app, "hidden_slots", 0) or 0)
         if hidden:
@@ -1571,8 +1498,7 @@ class SettingsWindow:
         elif self.tray_notice.winfo_manager():
             self.tray_notice.pack_forget()
         self._fill_overview_sources(keys, names, active)
-        self._layout_overview()
-        self._paint_overview_chart(fresh=True)
+        self._layout_overview(fresh=True)
 
     def _fill_overview_sources(self, keys, names, active=()):
         """剩余额度: one row per source. The rows of agents at work right now
@@ -1615,9 +1541,7 @@ class SettingsWindow:
             working = key in active
             color = view.monitor_color(key)
             descriptions = detail_windows(snapshot)
-            warning = "待核对" if snapshot.held else "缓存" if snapshot.stale and (
-                snapshot.display_remaining is not None or snapshot.pools) else "读取失败" if snapshot.error and snapshot.error != "正在读取…" else ""
-            note = " · ".join(part for part in ("使用中" if working else "", warning) if part)
+            note, warning = view.overview_source_note(snapshot, working)
             self.set_text(status, note, fg=view.WARN if warning else color)
             if note and not status.winfo_manager():
                 status.pack(anchor="w")
@@ -1666,12 +1590,13 @@ class SettingsWindow:
                    padx=(S(12) if wide else 0, 0), pady=(0 if wide else S(10), 0))
 
     def _monitor_chart_width(self, page):
-        width = self.page_width(page) - self.MONITOR_EDGE
-        return max(270, round(width * .6 if self.page_width(page) >= self.MONITOR_SPLIT_W else width) - 5)
+        page_width = self.page_width(page)
+        width = page_width - self.MONITOR_EDGE
+        return max(270, round(width * .6 if page_width >= self.MONITOR_SPLIT_W else width) - 5)
 
-    def _layout_overview(self):
+    def _layout_overview(self, *, fresh=False):
         self._monitor_layout("overview", self.overview_grid, self.overview_charts, self.overview_board)
-        self._paint_overview_chart()
+        self._paint_overview_chart(fresh=fresh)
 
     DAILY_H = 190
 
@@ -1689,43 +1614,13 @@ class SettingsWindow:
         holder.pack(anchor="w")
         self.daily = {"note": note, "holder": holder, "rows": None, "hover": None, "width": None, "drawn": None}
 
-    def daily_rows(self, now):
-        """The board's days from the usage store; today from the live monitor
-        (the hover card's figure: bridge copies counted once)."""
-        providers = {provider: letter_of(provider) for provider in in_tray_order(self.app.snapshots)}
-        store = getattr(self.app, "usage", None)
-        if store is None or not providers:
-            return providers, []
-        rows = store.daily(tuple(providers), now, view.DAILY_DAYS, getattr(self.app, "usage_ledger", None))
-        performance = (getattr(self.app, "performance", None) or {}).get("providers", {})
-        if rows:
-            start, tokens, _complete = rows[-1]
-            live = {provider: int((performance.get(provider) or {}).get("today_tokens") or 0) for provider in providers}
-            rows[-1] = (start, {provider: max(live[provider], 0) if provider in performance else tokens[provider]
-                                for provider in providers}, True)
-        return providers, rows
-
-    def daily_spend(self, letters, now):
-        """US dollars for daily_rows' days (usage_store.daily_costs); today
-        from the live monitor, like the tokens."""
-        store = getattr(self.app, "usage", None)
-        if store is None or not letters or not hasattr(store, "daily_costs"):
-            return []
-        costs = store.daily_costs(tuple(letters), now, view.DAILY_DAYS, getattr(self.app, "usage_ledger", None))
-        performance = (getattr(self.app, "performance", None) or {}).get("providers", {})
-        if costs:
-            costs[-1] = {provider: float((performance.get(provider) or {}).get("today_cost") or 0.0)
-                         if provider in performance else costs[-1][provider] for provider in letters}
-        return costs
-
     def _paint_daily(self, fresh=False):
         daily = getattr(self, "daily", None)
         if daily is None:
             return
         if fresh or daily["rows"] is None:
-            moment = time.time()
-            daily["letters"], daily["rows"] = self.daily_rows(moment)
-            daily["costs"] = self.daily_spend(daily["letters"], moment)
+            daily["letters"] = {key: provider_letter(key) for key in tray_positions(self.app.snapshots)}
+            daily["rows"], daily["costs"] = view.daily_usage(self.app, daily["letters"], time.time())
         rows = daily["rows"]
         width = self._monitor_chart_width("overview")
         daily["width"] = width
@@ -1786,7 +1681,7 @@ class SettingsWindow:
         self.detail_grid = tk.Frame(page, bg=view.BG)
         self.detail_grid.pack(fill="x", padx=(0, S(self.MONITOR_EDGE)))
         self.detail_chart = tk.Frame(self.detail_grid, bg=view.BG)
-        self._activity_panel(self.detail_chart, "detail", lambda: {self.detail_provider: letter_of(self.detail_provider)}
+        self._activity_panel(self.detail_chart, "detail", lambda: {self.detail_provider: provider_letter(self.detail_provider)}
                              if self.detail_provider else {})
         hero = self.detail_board = self.panel(self.detail_grid, padx=15, pady=11, radius=8)
         self.label(hero.inner, "剩余额度", 11, weight="bold").pack(anchor="w")
@@ -1907,7 +1802,7 @@ class SettingsWindow:
             self.show_page("overview", slide="back")
             return
         self.set_text(self.detail_title, PROVIDER_NAMES.get(provider, provider))
-        options = tuple((key, PROVIDER_NAMES.get(key, key)) for key in in_tray_order(self.app.snapshots))
+        options = tuple((key, PROVIDER_NAMES.get(key, key)) for key in tray_positions(self.app.snapshots))
         if self.detail_options != options:
             if self.detail_selector is not None:
                 self.detail_selector.destroy()
@@ -1967,12 +1862,11 @@ class SettingsWindow:
             if snapshot.error and snapshot.error != "正在读取…":
                 facts.append(("读取结果", snapshot.error, True))
             self._fill_detail_facts(self.detail_diagnostics, facts)
-        self._layout_detail()
-        self._paint_chart(self.charts["detail"], fresh=True)
+        self._layout_detail(fresh=True)
 
-    def _layout_detail(self):
+    def _layout_detail(self, *, fresh=False):
         self._monitor_layout("detail", self.detail_grid, self.detail_chart, self.detail_board)
-        self._paint_chart(self.charts["detail"])
+        self._paint_chart(self.charts["detail"], fresh=fresh)
 
     # ----- 来源 ---------------------------------------------------------------------------
     def _sources(self, page):
@@ -1987,7 +1881,7 @@ class SettingsWindow:
         self.account_rows, self.account_names, self.account_notes = {}, {}, {}
         self.account_busy, self.account_turns = set(), {}
         box = self.card(page)
-        for index, key in enumerate(in_tray_order(states)):
+        for index, key in enumerate(tray_positions(states)):
             state = states[key]
             if index:
                 tk.Frame(box, bg=view.BORDER, height=1).pack(fill="x", pady=S(12))
@@ -2090,7 +1984,7 @@ class SettingsWindow:
         self.section(page, "菜单栏图标", "选择在菜单栏显示哪些来源；额度用完的来源在重置前自动隐藏，未显示的来源照常读取")
         box = self.card(page)
         self.bar_rows = {}
-        for index, key in enumerate(in_tray_order(states)):
+        for index, key in enumerate(tray_positions(states)):
             if index:
                 tk.Frame(box, bg=view.BORDER, height=1).pack(fill="x", pady=S(12))
             self.vars["bar:" + key] = tk.BooleanVar(value=True)
@@ -2430,7 +2324,7 @@ class SettingsWindow:
             if env:
                 text += f"（环境变量 CIRCLOW_HERDR={env} 优先）"
             self.set_text(self.herdr_row.detail, text)
-        letters = {provider: letter_of(provider) for provider in PROVIDER_NAMES}
+        letters = {provider: provider_letter(provider) for provider in PROVIDER_NAMES}
         agents = [agent for agent in (getattr(self.app, "agents", None) or []) if not agent.get("schedule")]
         width = round(self.page_width("tasks"))
         widget = self.picture(self.agent_holder, "agents", view.agent_rows(agents, letters, self.scale * self.f, width=max(400, width)))
@@ -2457,7 +2351,7 @@ class SettingsWindow:
             self.label(grid, title, 9, view.INK_3).grid(row=0, column=column, sticky="w", padx=(0, S(20)), pady=(0, S(6)))
         grid.columnconfigure(4, weight=1)
         self.cadence_next = {}
-        for row, key in enumerate(in_tray_order([spec.key for spec in providers.SPECS]), 1):
+        for row, key in enumerate(tray_positions(spec.key for spec in providers.SPECS), 1):
             name = tk.Frame(grid, bg=view.SURFACE)
             name.grid(row=row, column=0, sticky="w", padx=(0, S(20)), pady=S(3))
             self.source_dot(name, view.monitor_color(key)).pack(side="left")

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import settings_view as view
-from icon_art import AMBER, accent, quota_icon, ring_color
+from icon_art import AMBER, accent, ring_color
 from quota_sources import QuotaSnapshot
 
 
@@ -64,74 +64,20 @@ class SettingsViewTests(unittest.TestCase):
         self.assertEqual(accent("G"), ring_color(10, "G"))
         self.assertEqual(AMBER, ring_color(40, "C"))          # other sources keep the warning colours
 
-    def test_quota_rows_are_written_like_the_panel_columns(self):
-        now = time.time()
-        pools = [{"key": "argon", "label": "Argon", "remaining_percent": 40, "resets_at": now + 4000},
-                 {"key": "opus", "label": "Claude/GPT", "remaining_percent": 85}]
-        rows = view.quota_rows(snapshot(pools=pools), now)
-        self.assertEqual([("1小时7分钟", 40, "Argon"), ("Claude/GPT", 85, "")], [row[:3] for row in rows])
-        two = view.quota_rows(snapshot(provider="codex", resets_at=int(now + 3600), secondary_window_minutes=10080,
-                                       secondary_remaining_percent=38), now)
-        self.assertEqual([("1小时", "5 小时"), ("每周", "")], [(row[0], row[2]) for row in two])   # no weekly reset known
-        self.assertEqual(view.window_name(525600), "年度")
+    def test_settings_refresh_text(self):
         self.assertEqual(view.refresh_text(12.4, "悬停"), "12 秒后刷新 · 悬停")
         self.assertEqual(view.refresh_text(300, "空闲"), "5 分钟后刷新 · 空闲")
         self.assertEqual(view.refresh_text(0, "正在刷新"), "正在刷新")
         self.assertEqual(view.refresh_text(None, ""), "")
 
     def test_pictures_render_at_scale(self):
-        card = view.SourceCard("gemini", "G", "Gemini", "1 个在工作", "live", view.quota_rows(snapshot()), 142.0, 11.0, 1,
-                               "按当前速度可用到重置", "ok")
-        self.assertEqual((round(view.CARD_W * 1.5), round(view.CARD_H * 1.5)), view.source_card(card, quota_icon(40, "G"), 1.5).size)
-        # A grid row of one-window sources is shorter: no empty band under a single bar.
-        self.assertEqual(view.card_height(1), view.CARD_H - 2 * view.ROW_H)
-        self.assertEqual(view.source_card(card, None, 1.0, slots=1).size, (view.CARD_W, view.card_height(1)))
-        paid = view.SourceCard("codex", "C", "Codex", "可用购买额度", "paid",
-                               (("1小时", 0.0, "购买额度", "paid", "59.8K"), ("5天3小时", 70.0, "每周", "", None)), 0.0, 0.0, 0, "", "warn")
-        self.assertIsNotNone(view.source_card(paid, None, 1.25))
         now = time.time()
         events = [SimpleNamespace(ended_at=now - 100, provider="gemini", output_tokens=500, count_in_rate=True)]
         chart = view.activity(events, now, 30, ["gemini"])
         self.assertEqual((652, 150), view.activity_chart(chart, {"gemini": "G"}).size)
         self.assertEqual((978, 225), view.activity_chart(chart, {"gemini": "G"}, 1.5, hover=29, grow=.4).size)
-        self.assertEqual((360, view.CARD_H), view.source_card(card, None, 1.0, width=360).size)
         agents = [{"key": "a", "provider": "gemini", "title": "补测试", "live": True, "doing": "运行测试", "tps": 50.0, "pane": "w1:p1"}]
         self.assertGreater(view.agent_rows(agents, {"gemini": "G"}).size[1], 60)
-
-    def test_cards_follow_the_panel_and_tray_icon(self):
-        import settings_window
-        icon = quota_icon(40, "G")
-        app = SimpleNamespace(snapshots={"gemini": snapshot()},
-                              performance={"providers": {"gemini": {"display_tps": 99.0, "output_tps_60": 3.0, "active_sessions": 1}}},
-                              icons={"gemini": SimpleNamespace(icon=icon)},
-                              panel=lambda provider: SimpleNamespace(status="1 个在工作", status_tone="live", forecast="够用", forecast_tone="ok"))
-        [(card, image)] = settings_window.build_cards(app)
-        self.assertIs(image, icon)
-        self.assertEqual(("G", "1 个在工作", None, 1), (card.letter, card.status, card.tps, card.active))
-
-    def test_cards_use_the_panel_columns_in_tray_order_with_the_refresh_plan(self):
-        import settings_window
-        from refresh_scheduler import RefreshScheduler
-        now = time.time()
-        codex = snapshot(provider="codex", label="Codex", remaining_percent=0.0, used_percent=100.0,
-                         secondary_window_minutes=10080, secondary_remaining_percent=70.0)
-        model = SimpleNamespace(status="可用购买额度", status_tone="paid", forecast="5 小时额度已用完", forecast_tone="warn",
-                                quota=(("1小时", 0.0, "购买额度"), ("5天3小时", 70.0, "")),
-                                tone_of=lambda slot: "paid" if slot == 0 else "",
-                                figure_of=lambda slot: ("59.8", "K") if slot == 0 else None)
-        scheduler = RefreshScheduler(("codex", "claude"), now)
-        scheduler.take_due(now)
-        for provider in ("codex", "claude"):
-            scheduler.completed(provider, SimpleNamespace(error=None, resets_at=None, secondary_resets_at=None), now)
-        app = SimpleNamespace(snapshots={"codex": codex, "claude": snapshot(provider="claude", label="Claude Code")},
-                              performance={"providers": {}}, icons={}, scheduler=scheduler,
-                              panel=lambda provider: model if provider == "codex" else None)
-        cards = [card for card, _ in settings_window.build_cards(app, now)]
-        self.assertEqual([card.provider for card in cards], ["claude", "codex"])          # the tray's order
-        self.assertEqual(cards[1].rows, (("1小时", 0.0, "购买额度", "paid", "59.8K"), ("5天3小时", 70.0, "每周", "", None)))
-        self.assertRegex(cards[1].refresh, r"^\d+ (秒|分钟)后刷新 · 空闲$")
-        self.assertEqual(scheduler.plan("codex", now), (scheduler.due["codex"] - now, "空闲"))
-        self.assertEqual(scheduler.plan("grok", now), (None, ""))
 
     def test_menu_bar_switches_become_the_shown_list_and_never_empty_the_bar(self):
         import settings_window
@@ -233,7 +179,6 @@ class SettingsViewTests(unittest.TestCase):
         zoomed = view.activity(trickle + ramp, now, 10, ["codex"])
         self.assertEqual((zoomed.step, len(zoomed.buckets)), (15, 40))
         self.assertEqual(view._span_text(*zoomed.bar_span(0), zoomed.step).count(":"), 4)    # seconds shown
-        self.assertEqual(settings_window.step_text(15), "15 秒")
         frame = view.chart_frame(652, 172, len(zoomed.buckets))
         points = view.trend_points(zoomed, frame, view.nice_ceiling(4200))
         self.assertEqual(len(points), len(zoomed.buckets) - [sum(b) > 0 for b in zoomed.buckets].index(True))
@@ -289,15 +234,6 @@ class SettingsViewTests(unittest.TestCase):
                                                 ("空", [""])])
         self.assertEqual(groups, [("额度", [("", "剩余 60%", False), ("Argon", "剩余 40%", False)]),
                                   ("读取", [("", "下次刷新约 3 分钟后", False)])])          # empty groups get no tile
-        import settings_view as view
-        rows = [("重置时间", "10-31 18:20", False), ("距离重置", "3 小时 12 分", False)]
-        tall = view.fact_height(rows, 1.0, view.CARD_W, "重置")
-        self.assertEqual(view.fact_tile("重置", rows, 1.0, view.CARD_W, 200).size, (view.CARD_W, 200))    # matches its row
-        self.assertEqual(view.fact_tile("重置", rows, 1.0, view.CARD_W).size[1], round(tall))
-        self.assertEqual(view.source_card(view.SourceCard("codex", "C", "Codex", "空闲", "idle", (), None, 0, 0, "", "ok"),
-                                          None, 1.0, slots=1, height=220).size, (view.CARD_W, 220))
-        self.assertEqual(settings_window.step_text(300), "5 分钟")
-        self.assertEqual(settings_window.step_text(1800), "30 分钟")
 
     def test_tweens_retarget_from_where_they_are(self):
         import ui_motion
@@ -553,17 +489,19 @@ if __name__ == "__main__":
 
 class DailyBoardTests(unittest.TestCase):
     def test_today_on_the_board_is_the_live_figure_of_the_hover_card(self):
-        import settings_window
         from usage_store import local_day
         noon = local_day(time.time()) + 12 * 3600
         day = local_day(noon)
         store = SimpleNamespace(daily=lambda keys, now, count, ledger=None: [(day - 86400, {k: 7 for k in keys}, False),
-                                                                             (day, {k: 1 for k in keys}, True)])
+                                                                             (day, {k: 1 for k in keys}, True)],
+                                daily_costs=lambda keys, now, count, ledger=None: [{k: 0.2 for k in keys},
+                                                                                  {k: 0.1 for k in keys}])
         app = SimpleNamespace(snapshots={"codex": None, "claude": None}, usage=store,
-                              performance={"providers": {"codex": {"today_tokens": 1_200_000}, "claude": {}}})
-        letters, rows = settings_window.SettingsWindow.daily_rows(SimpleNamespace(app=app), noon)
-        self.assertEqual(set(letters), {"codex", "claude"})
+                              performance={"providers": {"codex": {"today_tokens": 1_200_000, "today_cost": 1.5},
+                                                         "claude": {}}})
+        rows, costs = view.daily_usage(app, app.snapshots, noon)
         self.assertEqual(rows[-1], (day, {"codex": 1_200_000, "claude": 0}, True))
         self.assertEqual(rows[0][1], {"codex": 7, "claude": 7})
+        self.assertEqual(costs, [{"codex": 0.2, "claude": 0.2}, {"codex": 1.5, "claude": 0.0}])
         app.usage = None
-        self.assertEqual(settings_window.SettingsWindow.daily_rows(SimpleNamespace(app=app), noon)[1], [])
+        self.assertEqual(view.daily_usage(app, app.snapshots, noon), ([], []))

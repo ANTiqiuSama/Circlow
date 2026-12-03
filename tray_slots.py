@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import Counter
 
 try:
     import hover_details
@@ -24,7 +25,7 @@ REORDER_MIN_SECONDS = 2          # after a drag, the order is right again within
 
 class IconSlots:
     """Needs from the tray: icons, slots, snapshots, performance, ui_lock,
-    letters, shown_order, reordered_at, hidden_slots, tooltip(), build_menu(),
+    letters, order_checked_at, hidden_slots, tooltip(), build_menu(),
     reset_level()."""
 
     def update_ui(self) -> None:
@@ -55,10 +56,10 @@ class IconSlots:
             (placed if rect and not hidden else unplaced).append((rect, index, slot))
         # Overflow icons all report the ^ button's rectangle; two of ours on
         # one spot are both hidden (the only check where Windows keeps no record).
-        spots = [rect for rect, _, _ in placed]
-        stacked = [item for item in placed if spots.count(item[0]) > 1]
+        spots = Counter(rect for rect, _, _ in placed)
+        stacked = [item for item in placed if spots[item[0]] > 1]
         if stacked:
-            placed = [item for item in placed if item not in stacked]
+            placed = [item for item in placed if spots[item[0]] == 1]
             unplaced = sorted(unplaced + stacked, key=lambda item: item[1])
         if len(unplaced) != getattr(self, "hidden_slots", 0):
             self.hidden_slots = len(unplaced)
@@ -93,23 +94,25 @@ class IconSlots:
         icons = getattr(self, "icons", None)
         if not icons or hover_details is None:
             return False
-        if not force and now - self.reordered_at < REORDER_MIN_SECONDS:
-            return False
-        if any(getattr(icon, "details_visible", False) or getattr(icon, "hover_open", False) for icon in icons.values()):
-            return False   # never change an icon under the pointer
-        wanted = self.wanted_order()
-        mapping = dict(zip(wanted, self.slots_by_position()))
-        if len(mapping) != len(icons) or all(icons[p] is mapping[p] for p in mapping):
-            self.shown_order = wanted
-            return False
         with self.ui_lock:
-            icons.update(mapping)          # same keys: safe for the hover thread
-            for provider in wanted:
-                icon = icons[provider]
+            elapsed = now - self.order_checked_at
+            if not force and 0 <= elapsed < REORDER_MIN_SECONDS:
+                return False
+            if any(getattr(icon, "details_visible", False) or getattr(icon, "hover_open", False) for icon in icons.values()):
+                return False   # never change an icon under the pointer
+            self.order_checked_at = now
+            wanted = self.wanted_order()
+            slots = self.slots_by_position()
+            if len(slots) != len(icons):
+                return False
+            moved = {provider: slot for provider, slot in zip(wanted, slots) if icons[provider] is not slot}
+            if not moved:
+                return False
+            icons.update(moved)            # same keys: safe for the hover thread
+            for provider, icon in moved.items():
                 icon.details_visible = False
                 icon.menu = self.build_menu(provider)
                 self.update_icon(provider, self.letters[provider])
-        self.shown_order, self.reordered_at = wanted, now
         log.info("tray order: %s", ", ".join(wanted))
         return True
 

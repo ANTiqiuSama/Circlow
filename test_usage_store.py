@@ -198,17 +198,6 @@ class UsageStoreTests(unittest.TestCase):
         self.assertEqual(usage_store.hint_line(solo, keys, now), "近 7 天 14–16 点最忙")
         self.assertNotIn("额度", usage_store.hint_line(store, keys, now))
 
-    def test_tile_lines_never_start_with_closing_or_end_with_opening_marks(self):
-        from PIL import Image, ImageDraw
-        draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
-        face = view.ui_font(12)
-        text = "11:02 刚重置；上周还剩 38% 没用完（约 29.4K 输出 tokens），本周可多用"
-        for limit in range(60, 260, 7):
-            lines = view._wrap_text(draw, text, face, limit)
-            self.assertEqual("".join(lines).replace(" ", ""), text.replace(" ", ""))
-            self.assertFalse(any(line[:1] in view.NO_LINE_START for line in lines if line), (limit, lines))
-            self.assertFalse(any(line[-1:] in view.NO_LINE_END for line in lines[:-1] if line), (limit, lines))
-
     def test_the_hint_names_the_quota_to_use_first_before_it_resets(self):
         from types import SimpleNamespace
         import quota_charts

@@ -69,10 +69,6 @@ def claude_choice() -> bool | None:
     return provider_choices().get("claude")
 
 
-def set_claude_enabled(enabled: bool) -> None:
-    set_provider_choices({"claude": enabled})
-
-
 def claude_home() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 
@@ -224,9 +220,8 @@ TRAY_POSITIONS: tuple[str, ...] = ("claude", "codex", "gemini", "grok", "mimo")
 
 def tray_positions(keys) -> list[str]:
     """Shown providers in their fixed tray order; unknown keys go last."""
-    keys = list(keys)
     rank = {key: index for index, key in enumerate(TRAY_POSITIONS)}
-    return sorted(keys, key=lambda key: (rank.get(key, len(rank)), keys.index(key)))
+    return sorted(keys, key=lambda key: rank.get(key, len(rank)))
 
 
 def get(key: str) -> ProviderSpec:

@@ -1,7 +1,4 @@
-"""Pictures for the settings window, drawn with Pillow in the panel's style.
-
-Tk only lays these out; everything visual lives here so it renders the same on
-every Windows build (and can be previewed without a display)."""
+"""Settings view data shared with macOS, and Pillow charts for the Tk window."""
 from __future__ import annotations
 
 import time
@@ -10,11 +7,11 @@ from typing import Any, Iterable
 
 from PIL import Image, ImageDraw
 
-from detail_card import MUTED_TEXT, SECONDARY_TEXT, TEXT, ui_font, figure_font
-from forecast import Sample, current_window, duration_text, forecast, reset_distance
+from detail_card import MUTED_TEXT, SECONDARY_TEXT, TEXT, ui_font
+from forecast import Sample, current_window, duration_text, forecast
 from pricing import money
 from quota_charts import detail_windows
-from icon_art import AMBER, CLAY, PAID, UNIFORM_LETTERS, accent, ring_color, window_shade
+from icon_art import AMBER, CLAY, accent
 
 # Window palette (Tk wants hex).
 # Three depths, each a step lighter: the window (BG), the sidebar and footer
@@ -31,7 +28,7 @@ FIELD = "#121d2a"
 GREEN = "#74d9ec"
 WARN = "#ffcb80"
 
-CARD_W, CARD_H = 240, 200      # three to a row; every card keeps the three-row height for an even grid
+CARD_W = 240
 CARD_RGB = (22, 34, 49, 255)
 CARD_EDGE = (43, 61, 81, 255)
 MONITOR_COLORS = {"codex": GREEN, "claude": "#e5a48d", "gemini": "#c0adf2", "grok": "#b9c9dd", "mimo": "#f5a369"}
@@ -54,11 +51,6 @@ IVORY_RGB = (240, 238, 230)
 TRACK_RGB = mix(IVORY_RGB, .11)
 RULE = mix(IVORY_RGB, .07)
 TONE_COLORS = {"danger": CLAY, "warn": AMBER, "ok": SECONDARY_TEXT, "idle": MUTED_TEXT, "unknown": MUTED_TEXT}
-PILL = {"live": None, "idle": (mix(IVORY_RGB, .09), SECONDARY_TEXT), "stale": (mix(AMBER, .2), AMBER),
-        "error": (mix(CLAY, .2), CLAY), "paid": (mix(PAID, .2), PAID), "blocked": (mix(CLAY, .2), CLAY)}
-ROW_INK = {"paid": PAID, "blocked": CLAY}
-
-
 def hex_color(rgba) -> str:
     return "#{:02x}{:02x}{:02x}".format(*rgba[:3])
 
@@ -76,58 +68,6 @@ def countdown(timestamp: float | None, now: float | None = None) -> str:
     if hours:
         return f"{hours} 小时 {rest // 60} 分后重置"
     return f"{max(1, rest // 60)} 分钟后重置"
-
-
-def window_name(minutes: int | None) -> str:
-    if not minutes:
-        return "额度"
-    if minutes == 10080:
-        return "每周"
-    if 524_000 <= minutes <= 528_000:
-        return "年度"
-    if minutes % 1440 == 0:
-        return f"{minutes // 1440} 天"
-    if minutes % 60 == 0:
-        return f"{minutes // 60} 小时"
-    return f"{minutes} 分钟"
-
-
-@dataclass(frozen=True)
-class SourceCard:
-    provider: str
-    letter: str
-    name: str
-    status: str
-    tone: str                       # live | idle | stale | error | paid | blocked
-    rows: tuple                     # (title, remaining %, caption, tone, figure): the panel's header columns
-    tps: float | None
-    rate60: float
-    active: int
-    forecast: str
-    forecast_tone: str
-    note: str = ""                  # e.g. the read error
-    refresh: str = ""               # when this source is read next, e.g. "12 秒后刷新 · 悬停"
-
-
-def quota_rows(snapshot, now: float | None = None) -> tuple:
-    """Up to three (title, remaining, caption, tone, figure) rows, written like the
-    panel's columns: the time left to the reset on top, the window or pool beside it."""
-    if snapshot is None:
-        return ()
-    now = now or time.time()
-    rows = []
-    if snapshot.pools and len(snapshot.pools) > 1:
-        windows = [(pool.get("resets_at"), pool.get("remaining_percent"), str(pool.get("label") or pool.get("key") or "额度"))
-                   for pool in snapshot.pools[:3]]
-    else:
-        windows = [(snapshot.resets_at, snapshot.remaining_percent, window_name(snapshot.window_minutes))]
-        if snapshot.secondary_window_minutes or snapshot.secondary_remaining_percent is not None:
-            windows.append((snapshot.secondary_resets_at, snapshot.secondary_remaining_percent,
-                            window_name(snapshot.secondary_window_minutes)))
-    for stamp, value, name in windows:
-        left = reset_distance(stamp, now)
-        rows.append((left or name, value, name if left else "", "", None))
-    return tuple(rows)
 
 
 def detail_quota_rows(snapshot, now: float) -> list[tuple[str, float | None, str]]:
@@ -254,6 +194,22 @@ def overview_metrics(snapshots, history, outputs, names, now, active=(), last=No
     return top, drop, focus
 
 
+def overview_summary(snapshots, history, events, now, keys):
+    names = {key: PROVIDER_NAMES.get(key, key) for key in keys}
+    recent = activity(events, now, 30, keys)
+    last = last_output(events, keys, now)
+    active = in_use(last, now)
+    metrics = overview_metrics(snapshots, history, dict(zip(keys, recent.totals)), names, now, active, last)
+    return names, active, metrics
+
+
+def overview_source_note(snapshot, working: bool) -> tuple[str, bool]:
+    warning = ("待核对" if snapshot.held else
+               "缓存" if snapshot.stale and (snapshot.display_remaining is not None or snapshot.pools) else
+               "读取失败" if snapshot.error and snapshot.error != "正在读取…" else "")
+    return " · ".join(filter(None, ("使用中" if working else "", warning))), bool(warning)
+
+
 def detail_status(snapshot) -> tuple[str, str]:
     known = snapshot.remaining_percent is not None or snapshot.secondary_remaining_percent is not None
     known = known or any(pool.get("remaining_percent") is not None for pool in snapshot.pools or [])
@@ -295,145 +251,6 @@ def _fit(draw, text, face, limit):
     while text and draw.textlength(text + "…", font=face) > limit:
         text = text[:-1]
     return text + "…"
-
-
-ROW_H = 31
-
-
-def card_height(slots: int) -> int:
-    """Cards in one grid row share the height of the one with most quota rows."""
-    return CARD_H - (3 - max(1, min(3, slots))) * ROW_H
-
-
-def source_card(card: SourceCard, icon: Image.Image | None, scale: float = 1.0, hover: bool = False, slots: int = 3,
-                width: float = CARD_W, height: float | None = None) -> Image.Image:
-    """One source as the hover panel shows it: same columns, tones and colours.
-    `width` and `height` are unscaled pixels; a taller card (to match the
-    tiles beside it) keeps its footer on the bottom edge."""
-    W = width
-    H = max(card_height(slots), height or 0)
-    s = scale
-    px = lambda value: round(value * s)  # noqa: E731
-    color = accent(card.letter)
-    edge = tuple(round(c * .55 + e * .45) for c, e in zip(color[:3], CARD_EDGE[:3])) + (255,) if hover else CARD_EDGE
-    image = _rounded((px(W), px(H)), 12, (47, 46, 41, 255) if hover else CARD_RGB, edge, s)
-    draw = ImageDraw.Draw(image)
-    if icon is not None:
-        image.alpha_composite(icon.convert("RGBA").resize((px(28), px(28)), Image.LANCZOS), (px(14), px(14)))
-    else:
-        draw.ellipse((px(14), px(14), px(42), px(42)), fill=color)
-    title, small, tiny = ui_font(px(13), "bold"), ui_font(px(10)), ui_font(px(9))
-    pill_w = draw.textlength(card.status, font=tiny) / s + 14 if card.status else 0
-    if card.status:
-        fill, ink = PILL.get(card.tone) or ((*color[:3], 255), (31, 30, 28, 255))
-        draw.rounded_rectangle((px(W - 14 - pill_w), px(19), px(W - 14), px(37)), radius=px(9), fill=fill)
-        draw.text((px(W - 14 - pill_w / 2), px(28)), card.status, font=tiny, fill=ink, anchor="mm")
-    draw.text((px(50), px(28)), _fit(draw, card.name, title, px(W - 50 - pill_w - 22)), font=title, fill=TEXT, anchor="lm")
-
-    rows = list(card.rows[:3]) or [("额度", None, card.note or "正在读取", "", None)]
-    for index, row in enumerate(rows):
-        label, value, caption, tone, figure = (tuple(row) + ("", "", None))[:5]
-        y = 54 + index * ROW_H
-        ink = ROW_INK.get(tone)
-        draw.text((px(14), px(y)), _fit(draw, str(label), small, px(W * .52)), font=small, fill=SECONDARY_TEXT, anchor="lt")
-        if caption:
-            x = 14 + draw.textlength(_fit(draw, str(label), small, px(W * .52)), font=small) / s + 6
-            draw.text((px(x), px(y + 1)), _fit(draw, str(caption), tiny, px(W - 76 - x)), font=tiny, fill=ink or MUTED_TEXT, anchor="lt")
-        number = figure if figure else ("—" if value is None else f"{value:.0f}%")
-        # Like the hover panel: the number warns, the bar keeps its window's colour.
-        shade = ink or (MUTED_TEXT if value is None else TEXT if value >= 50 or card.letter in UNIFORM_LETTERS
-                        else ring_color(value, card.letter))
-        draw.text((px(W - 14), px(y - 2)), number, font=figure_font(px(13)), fill=shade, anchor="rt")
-        bar = y + 17
-        draw.rounded_rectangle((px(14), px(bar), px(W - 14), px(bar + 4)), radius=px(2), fill=TRACK_RGB)
-        if tone == "paid":
-            draw.rounded_rectangle((px(14), px(bar), px(W - 14), px(bar + 4)), radius=px(2), fill=PAID)
-        elif value:
-            right = 14 + (W - 28) * max(0.0, min(100.0, value)) / 100
-            fill = ink or window_shade(card.letter, index, value, len(rows) > 1)
-            draw.rounded_rectangle((px(14), px(bar), px(max(18, right)), px(bar + 4)), radius=px(2), fill=fill)
-
-    y = H - 50
-    draw.line((px(14), px(y), px(W - 14), px(y)), fill=RULE, width=max(1, round(s)))
-    if card.provider != "gemini":
-        tps = card.tps or 0.0
-        big = figure_font(px(16))
-        number = f"{tps:.0f}"
-        draw.text((px(14), px(y + 22)), number, font=big, fill=color if card.tps else TEXT, anchor="ls")
-        after = 14 + draw.textlength(number, font=big) / s + 3
-        draw.text((px(after), px(y + 22)), "tok/s", font=tiny, fill=SECONDARY_TEXT, anchor="ls")
-    meta = card.refresh or f"{card.active} 个会话"
-    draw.text((px(W - 14), px(y + 21)), _fit(draw, meta, tiny, px(W * .62)), font=tiny, fill=MUTED_TEXT, anchor="rs")
-    forecast = card.forecast or card.note or "正在积累用量，稍后给出预测"
-    tint = TONE_COLORS.get(card.forecast_tone, MUTED_TEXT) if card.forecast else MUTED_TEXT
-    draw.text((px(14), px(y + 37)), _fit(draw, forecast, tiny, px(W - 28)), font=tiny, fill=tint, anchor="lm")
-    return image
-
-
-FACT_TOP, FACT_LABEL, FACT_LINE, FACT_GAP, FACT_FOOT = 44, 15, 18, 9, 12
-
-
-def _fact_layout(draw, rows, width: float, s: float, title: str = ""):
-    """[(label, [value lines], warn)] wrapped to the tile, and its height."""
-    px = lambda value: round(value * s)  # noqa: E731
-    face = ui_font(px(12))
-    laid, height = [], FACT_TOP if title else 16
-    for label, value, warn in rows:
-        lines = [line for line in _wrap_text(draw, str(value), face, px(width - 28)) if line] or ["—"]
-        laid.append((label, lines, warn))
-        height += (FACT_LABEL if label else 0) + len(lines) * FACT_LINE + FACT_GAP
-    return laid, height - FACT_GAP + FACT_FOOT
-
-
-NO_LINE_START = "）)」』】》，。、；：！？,.;:!?%"     # closing marks hang on the line before
-NO_LINE_END = "（(「『【《"                          # opening marks go to the next line
-
-
-def _wrap_text(draw, text: str, face, limit: float) -> list[str]:
-    lines = []
-    for paragraph in text.split("\n"):
-        line = ""
-        for char in paragraph:
-            if not line or draw.textlength(line + char, font=face) <= limit or char in NO_LINE_START:
-                line += char           # a closing mark may run a little past the edge
-            else:
-                carry = ""
-                while line and line[-1] in NO_LINE_END:
-                    line, carry = line[:-1], line[-1] + carry
-                lines.append(line.rstrip())
-                line = (carry + char).lstrip()
-        lines.append(line)
-    return lines
-
-
-def fact_height(rows, scale: float = 1.0, width: float = CARD_W, title: str = "") -> float:
-    """Unscaled height a fact tile needs for its rows at this width."""
-    draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
-    return _fact_layout(draw, rows, width, scale, title)[1]
-
-
-def fact_tile(title: str, rows, scale: float = 1.0, width: float = CARD_W, height: float | None = None) -> Image.Image:
-    """A detail tile in the card style: a title, then label / value rows
-    ((label, value, warn)); as tall as the tiles beside it."""
-    s = scale
-    px = lambda value: round(value * s)  # noqa: E731
-    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
-    laid, natural = _fact_layout(probe, rows, width, s, title)
-    H = max(natural, height or 0)
-    image = _rounded((px(width), px(H)), 12, CARD_RGB, CARD_EDGE, s)
-    draw = ImageDraw.Draw(image)
-    draw.text((px(14), px(24)), title, font=ui_font(px(13), "bold"), fill=TEXT, anchor="lm")
-    label_face, value_face = ui_font(px(10)), ui_font(px(12))
-    y = FACT_TOP if title else 16
-    for label, lines, warn in laid:
-        if label:
-            draw.text((px(14), px(y)), _fit(draw, label, label_face, px(width - 28)), font=label_face, fill=MUTED_TEXT, anchor="lt")
-            y += FACT_LABEL
-        for line in lines:
-            draw.text((px(14), px(y)), line, font=value_face, fill=AMBER if warn else TEXT, anchor="lt")
-            y += FACT_LINE
-        y += FACT_GAP
-    return image
 
 
 # Output chart: how far back it looks, and how long each bar is. Bars start
@@ -857,6 +674,27 @@ def daily_index(x: float, width: float, height: float, count: int) -> int | None
 def _day_label(start: float, today: bool) -> str:
     local = time.localtime(start)
     return "今天" if today else f"{local.tm_mon}/{local.tm_mday}"
+
+
+def daily_usage(app, keys, now):
+    """Daily usage and costs, with today's numbers taken from the live monitor."""
+    store = getattr(app, "usage", None)
+    if store is None or not keys:
+        return [], []
+    ledger = getattr(app, "usage_ledger", None)
+    keys = tuple(keys)
+    rows = store.daily(keys, now, DAILY_DAYS, ledger)
+    costs = store.daily_costs(keys, now, DAILY_DAYS, ledger) if hasattr(store, "daily_costs") else []
+    performance = (getattr(app, "performance", None) or {}).get("providers", {})
+    if rows:
+        start, tokens, _complete = rows[-1]
+        rows[-1] = (start, {key: max(0, int((performance[key] or {}).get("today_tokens") or 0))
+                            if key in performance else tokens[key] for key in keys}, True)
+    if costs:
+        last = costs[-1]
+        costs[-1] = {key: float((performance[key] or {}).get("today_cost") or 0)
+                     if key in performance else last[key] for key in keys}
+    return rows, costs
 
 
 def daily_spend(costs) -> tuple[float, float, float]:

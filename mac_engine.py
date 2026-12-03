@@ -24,6 +24,7 @@ import threading
 import time
 
 import app_identity
+from providers import tray_positions
 
 PROTOCOL = 1
 EXIT_RUNNING = 3                     # another copy of 环流 holds the instance lock
@@ -299,29 +300,20 @@ def chart_view(chart, now: float) -> dict | None:
 def overview_view(tray, now: float, minutes: int, events, daily) -> dict:
     import settings_view as view
     from quota_charts import detail_windows
-    from settings_window import in_tray_order
-    keys = in_tray_order(tray.snapshots)
-    names = {key: view.PROVIDER_NAMES.get(key, key) for key in keys}
-    recent = view.activity(events, now, 30, keys)
-    last = view.last_output(events, keys, now)
-    active = view.in_use(last, now)
-    metrics = view.overview_metrics(tray.snapshots, getattr(tray, "history", None), dict(zip(keys, recent.totals)),
-                                    names, now, active, last)
+    keys = tray_positions(tray.snapshots)
+    names, active, metrics = view.overview_summary(tray.snapshots, getattr(tray, "history", None), events, now, keys)
     sources = []
     for key in keys:
         snapshot = tray.snapshots[key]
         working = key in active
-        warning = ("待核对" if snapshot.held else "缓存" if snapshot.stale and (
-            snapshot.display_remaining is not None or snapshot.pools) else
-            "读取失败" if snapshot.error and snapshot.error != "正在读取…" else "")
+        note, warning = view.overview_source_note(snapshot, working)
         rows = [{"label": label, "value": "—" if remaining is None else view.percent(remaining),
                  "fraction": None if remaining is None else max(0.0, min(1.0, remaining / 100)),
                  "warn": remaining is not None and remaining <= 25,
                  "reset_at": future_time(reset_at, now)}
                 for label, remaining, reset_at, *_ in detail_windows(snapshot)]
         sources.append({"key": key, "name": names[key], "color": view.monitor_color(key), "working": working,
-                        "note": " · ".join(part for part in ("使用中" if working else "", warning) if part),
-                        "warn": bool(warning), "rows": rows})
+                        "note": note, "warn": warning, "rows": rows})
     chart_events = events
     store = getattr(tray, "usage", None)
     if minutes > 1440 and store is not None:
@@ -342,22 +334,10 @@ def daily_view(tray, now: float) -> dict | None:
     """Every token per day (input, cache, output) by source, two weeks: the board under the chart."""
     import pricing
     import settings_view as view
-    from settings_window import in_tray_order
-    keys = in_tray_order(tray.snapshots)
-    store = getattr(tray, "usage", None)
-    if store is None or not keys:
+    keys = tray_positions(tray.snapshots)
+    if getattr(tray, "usage", None) is None or not keys:
         return None
-    ledger = getattr(tray, "usage_ledger", None)
-    rows = store.daily(tuple(keys), now, view.DAILY_DAYS, ledger)
-    costs = store.daily_costs(tuple(keys), now, view.DAILY_DAYS, ledger) if hasattr(store, "daily_costs") else []
-    performance = (getattr(tray, "performance", None) or {}).get("providers", {})
-    if rows:                                       # today from the live monitor, like the panel
-        start, tokens, _complete = rows[-1]
-        rows[-1] = (start, {key: int((performance.get(key) or {}).get("today_tokens") or 0) if key in performance
-                            else tokens[key] for key in keys}, True)
-    if costs:
-        costs[-1] = {key: float((performance.get(key) or {}).get("today_cost") or 0.0) if key in performance
-                     else costs[-1][key] for key in keys}
+    rows, costs = view.daily_usage(tray, keys, now)
     days = []
     for index, (start, tokens, complete) in enumerate(rows):
         total = sum(tokens.values())
@@ -377,7 +357,7 @@ def daily_view(tray, now: float) -> dict | None:
 
 def detail_view(tray, provider: str, now: float) -> dict | None:
     import settings_view as view
-    from settings_window import detail_groups, in_tray_order
+    from settings_window import detail_groups
     snapshot = tray.snapshots.get(provider)
     if snapshot is None:
         return None
@@ -411,7 +391,7 @@ def detail_view(tray, provider: str, now: float) -> dict | None:
     as_rows = lambda rows: [{"label": label, "value": value, "warn": bool(warn)} for label, value, warn in rows]  # noqa: E731
     return {"key": provider, "name": view.PROVIDER_NAMES.get(provider, provider), "color": view.monitor_color(provider),
             "status": status, "status_color": hex_rgb(shade),
-            "options": [[key, view.PROVIDER_NAMES.get(key, key)] for key in in_tray_order(tray.snapshots)],
+            "options": [[key, view.PROVIDER_NAMES.get(key, key)] for key in tray_positions(tray.snapshots)],
             "windows": windows,
             "forecast": forecast if tone in ("warn", "danger") else "",
             "forecast_color": hex_rgb(view.TONE_COLORS.get(tone, view.INK_2)),
@@ -517,9 +497,9 @@ def general_view(tray, now: float) -> dict:
     import providers
     import refresh_scheduler
     import settings_view as view
-    from settings_window import in_tray_order, interval_text
+    from settings_window import interval_text
     cadence = []
-    for key in in_tray_order([spec.key for spec in providers.SPECS]):
+    for key in tray_positions(spec.key for spec in providers.SPECS):
         cadence.append({"key": key, "name": view.PROVIDER_NAMES.get(key, key), "color": view.monitor_color(key),
                         "idle": interval_text(refresh_scheduler.IDLE[key]),
                         "active": interval_text(refresh_scheduler.ACTIVE[key]),

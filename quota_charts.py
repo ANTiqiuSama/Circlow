@@ -61,6 +61,25 @@ def detail_windows(snapshot) -> list[tuple]:
     return rows
 
 
+def panel_windows(snapshot) -> list[tuple]:
+    """Windows in hover-column order, including the history series for each."""
+    if snapshot is None:
+        return []
+    provider = snapshot.provider
+    if provider == "mimo":
+        return [("套餐额度", snapshot.display_remaining, snapshot.resets_at, snapshot.window_minutes, (provider,))]
+    if snapshot.pools and len(snapshot.pools) > 1:
+        return [(pool.get("label") or pool.get("key") or "额度", pool.get("remaining_percent"), pool.get("resets_at"),
+                 pool.get("window_minutes"), (f"{provider}:pool:{pool.get('key')}",) + ((provider,) if index == 0 else ()))
+                for index, pool in enumerate(snapshot.pools[:3])]
+    rows = [(window_label(snapshot.window_minutes) or "当前", snapshot.remaining_percent, snapshot.resets_at,
+             snapshot.window_minutes, (provider,))]
+    if snapshot.secondary_window_minutes or snapshot.secondary_remaining_percent is not None:
+        rows.append((window_label(snapshot.secondary_window_minutes) or "第二窗口", snapshot.secondary_remaining_percent,
+                     snapshot.secondary_resets_at, snapshot.secondary_window_minutes, (provider + ":secondary",)))
+    return rows
+
+
 SPARE_HINTS = 2                 # "use it before it resets" rows in the hint, at most
 SPARE_FRESH_SECONDS = 2 * 3600  # a reading older than this says nothing about the quota left
 SPARE_OTHER_EMPTY = 5.0         # % left in a source's 5-hour window below which it cannot take more now
@@ -86,23 +105,6 @@ class ChartData:
     CHART_VIEW_MAX = 5 * 3600        # The solid line: the live window, at most its last 5 hours.
     CHART_POINTS = 160
     CHART_RECENT_SECONDS = 30 * 60  # keep completed work visible long enough to inspect its trend
-
-    def quota_windows(self, provider: str) -> list[tuple]:
-        """(label, remaining, resets_at, window minutes, history names) in the
-        order of the panel's header columns, so a line and its bar share a slot."""
-        snapshot = self.snapshots[provider]
-        if provider == "mimo":
-            return [("套餐额度", snapshot.display_remaining, snapshot.resets_at, snapshot.window_minutes, (provider,))]
-        if snapshot.pools and len(snapshot.pools) > 1:
-            return [(pool.get("label") or pool.get("key") or "额度", pool.get("remaining_percent"), pool.get("resets_at"),
-                     pool.get("window_minutes"), (f"{provider}:pool:{pool.get('key')}",) + ((provider,) if index == 0 else ()))
-                    for index, pool in enumerate(snapshot.pools[:3])]
-        windows = [(window_label(snapshot.window_minutes) or "当前", snapshot.remaining_percent, snapshot.resets_at,
-                    snapshot.window_minutes, (provider,))]
-        if snapshot.secondary_window_minutes or snapshot.secondary_remaining_percent is not None:
-            windows.append((window_label(snapshot.secondary_window_minutes) or "第二窗口", snapshot.secondary_remaining_percent,
-                            snapshot.secondary_resets_at, snapshot.secondary_window_minutes, (provider + ":secondary",)))
-        return windows
 
     def source_working(self, provider: str) -> bool:
         data = (getattr(self, "performance", None) or {}).get("providers", {}).get(provider, {})
@@ -135,7 +137,7 @@ class ChartData:
         snapshot = self.snapshots.get("codex")
         if snapshot is None or snapshot.stale or snapshot.error or not self.source_working("codex"):
             return False
-        windows = self.quota_windows("codex")
+        windows = panel_windows(snapshot)
         five = next((w for w in windows if w[3] == 300 and w[1] is not None), None)
         week = next((w for w in windows if w[3] == 10080 and w[1] is not None), None)
         # A countdown icon is only an early warning. Keep the real five-hour
@@ -189,7 +191,7 @@ class ChartData:
         for key in provider_registry.tray_positions(self.snapshots):
             snapshot = self.snapshots[key]
             pools_in_use = self.pool_keys(active.get(key, ())) if key == "gemini" else set()
-            windows = self.quota_windows(key)
+            windows = panel_windows(snapshot)
             selected = None
             quota_mode = key == "codex" and self.codex_quota_mode()
             if key in ("codex", "claude"):

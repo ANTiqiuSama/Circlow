@@ -69,12 +69,12 @@ class TrayMenuTests(unittest.TestCase):
         for enabled in (False, True):
             active = {"codex": "C", **({"claude": "A"} if enabled else {})}
             with self.subTest(enabled=enabled), patch.object(tray_app, "PROVIDERS", active), \
-                    patch.object(tray_app.provider_registry, "set_claude_enabled") as save:
+                        patch.object(tray_app.provider_registry, "set_provider_choices") as save:
                 item = next(item for item in self.tray.build_menu("codex").items
                             if item.text == "Claude Code 额度与 TPS")
                 self.assertEqual(item.checked, enabled)
                 item(None)
-                save.assert_called_once_with(not enabled)
+                save.assert_called_once_with({"claude": not enabled})
                 self.assertTrue(self.tray.restart_requested)
         self.assertEqual(self.tray.exit_app.call_count, 2)
 
@@ -588,7 +588,7 @@ class TrayOrderTests(unittest.TestCase):
         slots = [FakeIcon(0, 1593), FakeIcon(1, 1617), FakeIcon(2, 1641), FakeIcon(3, 1665), FakeIcon(4, 1761)]
         tray.slots = slots
         tray.icons = dict(zip(["claude", "codex", "gemini", "grok", "mimo"], slots))
-        tray.shown_order, tray.reordered_at = [], 0.0
+        tray.order_checked_at = 0.0
         tray.build_menu = lambda provider: provider
         tray.update_icon = Mock()
         rect = lambda icon: (icon.left, icon.top, icon.left + 24, icon.top + 56)
@@ -631,32 +631,34 @@ class TrayOrderTests(unittest.TestCase):
         slots = [FakeIcon("slot0", 200), FakeIcon("slot1", 100), FakeIcon("slot2", None)]
         tray.slots = slots
         tray.icons = {"codex": slots[0], "grok": slots[1], "gemini": slots[2]}
-        tray.shown_order, tray.reordered_at = [], 0.0
+        tray.order_checked_at = 0.0
         tray.build_menu = lambda provider: f"menu-{provider}"
         tray.update_icon = Mock()
         tray.snapshots = {"codex": self.snap("codex", 50, 900), "grok": self.snap("grok", 0, 100),
                           "gemini": self.snap("gemini", 50, 300)}
         rect = lambda icon: None if icon.left is None else (icon.left, 0, icon.left + 24, 24)
         with patch.object(tray_app, "PROVIDERS", {"codex": "C", "grok": "G", "gemini": "M"}), \
-                patch.object(tray_app.hover_details, "icon_rect", rect):
+                patch.object(tray_app.hover_details, "icon_rect", side_effect=rect) as lookup:
             self.assertTrue(tray.maybe_reorder(1000.0))
             # Left to right on screen: slot1, slot0, then the unplaced slot2.
             self.assertEqual({p: i.name for p, i in tray.icons.items()}, {"codex": "slot1", "gemini": "slot0", "grok": "slot2"})
             self.assertEqual(slots[1].menu, "menu-codex")
-            self.assertEqual(tray.shown_order, ["codex", "gemini", "grok"])
+            self.assertEqual(tray.update_icon.call_count, 3)
             self.assertFalse(tray.maybe_reorder(2000.0))          # already right: nothing changes
             tray.snapshots["codex"] = self.snap("codex", 0, 50)   # used up: position stays
             self.assertFalse(tray.maybe_reorder(3000.0))
             self.assertEqual(tray.icons["codex"].name, "slot1")
             slots[0].left, slots[1].left = 100, 200               # user dragged the icons
-            tray.reordered_at = 3000.0
-            self.assertFalse(tray.maybe_reorder(3001.0))          # too soon after the last change
+            calls = lookup.call_count
+            self.assertFalse(tray.maybe_reorder(3001.0))          # even a no-op check sets the interval
+            self.assertEqual(lookup.call_count, calls)
             self.assertLessEqual(tray_app.REORDER_MIN_SECONDS, 5)   # a drag is undone within seconds
             slots[0].hover_open = True
             self.assertFalse(tray.maybe_reorder(4000.0))          # pointer is on an icon
             slots[0].hover_open = False
             self.assertTrue(tray.maybe_reorder(4000.0))
             self.assertEqual(tray.icons["codex"].name, "slot0")
+            self.assertEqual(tray.update_icon.call_count, 5)      # the overflow slot didn't move
 
 
 class RefreshCadenceTests(unittest.TestCase):
