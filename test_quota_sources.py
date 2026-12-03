@@ -383,14 +383,15 @@ class QuotaTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(quota_sources, "CACHE_PATH", Path(folder, "state.json")), \
                 patch.dict(quota_sources._SAVED_CACHE, clear=True):
             quota_sources.save_cached_snapshots({"codex": snapshot})
-            first = quota_sources.CACHE_PATH.stat().st_mtime_ns
-            os.utime(quota_sources.CACHE_PATH, ns=(1, 1))
+            # NTFS file times have 100 ns resolution.
+            stamp = 1_000_000_000
+            os.utime(quota_sources.CACHE_PATH, ns=(stamp, stamp))
+            unchanged = quota_sources.CACHE_PATH.stat().st_mtime_ns
             quota_sources.save_cached_snapshots({"codex": snapshot})
-            self.assertEqual(quota_sources.CACHE_PATH.stat().st_mtime_ns, 1)          # unchanged: not written
+            self.assertEqual(quota_sources.CACHE_PATH.stat().st_mtime_ns, unchanged)
             quota_sources.save_cached_snapshots({"codex": quota_sources.replace(snapshot, updated_at=200.0)})
-            self.assertNotEqual(quota_sources.CACHE_PATH.stat().st_mtime_ns, 1)
+            self.assertNotEqual(quota_sources.CACHE_PATH.stat().st_mtime_ns, unchanged)
             self.assertEqual(quota_sources.load_cached_snapshots()["codex"].updated_at, 200.0)
-            del first
 
     def test_cached_gemini_account_survives_a_restart(self):
         snapshot = quota_sources.QuotaSnapshot("gemini", "Gemini", 10080, 53, 47, 5000, 100.0, False, None, account="mine")

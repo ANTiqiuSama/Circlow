@@ -477,7 +477,7 @@ Claude 原生实时额度使用 `claude-status.json`：接收脚本把所有会�
 
 ## 本地数据与隐私
 
-程序自身的数据目录为 `%LOCALAPPDATA%\CodexQuotaTray`：
+程序自身的数据目录为 Windows 的 `%LOCALAPPDATA%\Circlow` 和 macOS 的 `~/Library/Application Support/Circlow`。在 Windows 原位置升级时继续使用该目录，旧目录 `%LOCALAPPDATA%\CodexQuotaTray` 由程序首次启动时迁移。
 
 | 文件或目录 | 内容 |
 | --- | --- |
