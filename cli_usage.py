@@ -333,7 +333,11 @@ def parse_grok_usage(text: str) -> dict[str, Any]:
 # offered a browser sign-in on every read while signed out.
 GROK_SIGNED_OUT = "未登录 Grok，可在设置 → 来源登录"
 GROK_WINDOWS = {"weekly": 10080, "daily": 1440, "monthly": 43200}
-GROK_OLD_RE = re.compile(r"unrecognized subcommand|unexpected argument|wasn't expected|found argument", re.I)
+GROK_TERMINAL_RE = re.compile(
+    r"unrecognized subcommand|unexpected argument|wasn't expected|found argument|"
+    r"run\s+/usage\s+inside\s+grok\s+instead",
+    re.I,
+)
 
 
 def parse_grok_usage_json(payload: dict[str, Any]) -> dict[str, Any]:
@@ -349,8 +353,8 @@ def parse_grok_usage_json(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_grok_usage(executable: str, timeout: float = 30.0) -> dict[str, Any] | None:
-    """The plan's limit from `grok usage --json`; None from a Grok without
-    that command (1.x), which is read the old way."""
+    """The plan's limit from `grok usage --json`; None when this CLI or plan
+    requires the in-terminal /usage command."""
     import process_jail
     process = process_jail.run(
         [executable, "usage", "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -362,7 +366,7 @@ def run_grok_usage(executable: str, timeout: float = 30.0) -> dict[str, Any] | N
     try:
         payload = json.loads(process.stdout or "")
     except ValueError:
-        if GROK_OLD_RE.search(said):
+        if GROK_TERMINAL_RE.search(said):
             return None
         line = next((part.strip() for part in said.splitlines() if part.strip()), "")
         raise RuntimeError(line[:200] or f"grok 退出码 {process.returncode}") from None
