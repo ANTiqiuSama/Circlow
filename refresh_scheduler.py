@@ -144,6 +144,7 @@ class RefreshScheduler:
         self.running: set[str] = set()
         self.started = {p: 0.0 for p in self.providers}       # when the running read began
         self.again: set[str] = set()                           # hovered during a read: read once more
+        self.pending: dict[str, tuple[float, str]] = {}         # explicit requests during a read
         self.battery = False                                    # battery saver (set_battery)
         self.resets: dict[str, tuple[float, ...]] = {p: () for p in self.providers}   # from the last reading
         self.shown: dict[str, tuple | None] = {p: None for p in self.providers}     # figures of the last reading
@@ -203,7 +204,12 @@ class RefreshScheduler:
     def request(self, providers: Iterable[str] | None, now: float, reason: str = "手动刷新") -> None:
         with self.lock:
             for provider in providers or self.providers:
-                self._forward(provider, now, reason)
+                if provider in self.running:
+                    previous = self.pending.get(provider)
+                    if previous is None or now < previous[0]:
+                        self.pending[provider] = (now, reason)
+                else:
+                    self._forward(provider, now, reason)
 
     def clock_jump(self, now: float) -> None:
         self.request(None, now, "唤醒后刷新")
@@ -224,8 +230,9 @@ class RefreshScheduler:
             if duration is not None and duration >= 0:
                 self.duration[provider] = duration
             error = getattr(snapshot, "error", None)
+            stale = getattr(snapshot, "stale", False)
             self.dormant[provider] = False
-            if not error:
+            if not error and not stale:
                 stamps = [getattr(snapshot, "resets_at", None), getattr(snapshot, "secondary_resets_at", None)]
                 stamps += [window.get("resets_at") for pool in getattr(snapshot, "pools", None) or []
                            if isinstance(pool, dict) for window in pool.get("windows") or (pool,)]
@@ -237,14 +244,14 @@ class RefreshScheduler:
                 soon = provider in HELD_SOON
                 self.due[provider] = now + (min(interval, HELD_RECHECK) if soon else interval)
                 self.reason[provider] = "核对读数" if soon else reason
-            elif error:
+            elif error or stale:
                 self.failures[provider] += 1
                 delay = min(RETRY[min(self.failures[provider], len(RETRY)) - 1], IDLE[provider])
                 reason = "重试"
                 if signed_out(error):
                     delay, reason = max(SIGNED_OUT[provider], GIVE_UP[provider] or 0), "未登录"
                     self.dormant[provider] = True
-                elif GIVE_UP[provider] and (no_plan(error) or self.failures[provider] > GIVE_UP_AFTER):
+                elif error and GIVE_UP[provider] and (no_plan(error) or self.failures[provider] > GIVE_UP_AFTER):
                     delay, reason = GIVE_UP[provider], ("无可用额度" if no_plan(error) else "多次失败")
                     self.dormant[provider] = True
                 self.due[provider] = now + delay
@@ -274,7 +281,11 @@ class RefreshScheduler:
                     self._forward(provider, reset + RESET_DELAY, "额度重置")
             if provider in self.again:
                 self.again.discard(provider)
-                self._forward(provider, now, "悬停")
+                if not error and not stale and self.hovered[provider]:
+                    self._forward(provider, now, "悬停")
+            pending = self.pending.pop(provider, None)
+            if pending is not None:
+                self._forward(provider, max(now, pending[0]), pending[1])
 
     def activity(self, provider: str, active: bool, finished: bool, now: float) -> bool:
         """Feed live generation state; returns True when a refresh moved earlier."""
@@ -282,8 +293,8 @@ class RefreshScheduler:
             was = self.active[provider]
             self.active[provider] = active
             moved = False
-            if self.dormant[provider]:
-                return False   # e.g. Claude Code used without a subscription quota
+            if self.dormant[provider] or self.failures[provider]:
+                return False   # automatic activity must not bypass a retry delay
             if active and not was:
                 # Not at once (the read would still show the old figure), but
                 # within one active interval rather than the idle one.
@@ -301,7 +312,7 @@ class RefreshScheduler:
         with self.lock:
             was = self.hovered.get(provider, False)
             self.hovered[provider] = on
-            if not on or was or self.dormant[provider]:
+            if not on or was or self.dormant[provider] or self.failures[provider]:
                 return False
             if provider in self.running:
                 if now - self.started[provider] >= HOVER_REPEAT:

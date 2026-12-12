@@ -244,6 +244,50 @@ def parse_codex_session_limits(limits: dict[str, Any], moment: float) -> QuotaSn
                          credits_balance=_codex_credits(limits.get("credits"), "has_credits", "balance"))
 
 
+# A long reply can finish well beyond the 5 s settle delay. Keep the
+# last confirmed figure through one normal polling interval. A changed
+# window or a fresh account read still takes effect immediately.
+CODEX_LAG_SECONDS = providers.BY_KEY["codex"].idle_seconds
+
+
+def reconcile_codex_record(fresh: QuotaSnapshot, shown: QuotaSnapshot) -> bool:
+    """Merge a passive observation in place before it reaches history or sync.
+
+    Concurrent replies can carry older headers even though they finish later.
+    Never extend the hold just because another late reply arrived. A direct
+    account read can confirm a reset immediately.
+    """
+    if shown.stale or shown.error or switched(fresh, shown) or not shown.updated_at or not fresh.updated_at:
+        return True
+    # A pre-reset stream can finish minutes after the new window began.
+    # Never let it reinstate a retired window and trigger a second reset.
+    for reset, incoming in ((shown.resets_at, fresh.resets_at),
+                            (shown.secondary_resets_at, fresh.secondary_resets_at)):
+        if reset and incoming and incoming < reset - 3:
+            return False
+    if fresh.updated_at - shown.updated_at > CODEX_LAG_SECONDS:
+        return True
+    held = advanced = False
+    for prefix in ("", "secondary_"):
+        reset = getattr(shown, prefix + "resets_at")
+        incoming = getattr(fresh, prefix + "resets_at")
+        before = getattr(shown, prefix + "remaining_percent")
+        after = getattr(fresh, prefix + "remaining_percent")
+        if before is None or not reset or reset <= fresh.updated_at:
+            advanced |= after is not None
+            continue
+        if incoming and abs(reset - incoming) > 3:
+            advanced = True
+            continue
+        if after is not None and after <= before:
+            advanced |= after < before
+            continue
+        held |= after is not None
+        for field in ("window_minutes", "used_percent", "remaining_percent", "resets_at"):
+            setattr(fresh, prefix + field, getattr(shown, prefix + field))
+    return not held or advanced
+
+
 CODEX_SIGNED_OUT = "未登录 Codex，可在设置 → 来源登录"
 CODEX_SIGNED_OUT_RE = re.compile(r"authentication required|not logged in|not signed in", re.I)
 
@@ -600,16 +644,19 @@ def keep_last_good(snapshot: QuotaSnapshot, old: QuotaSnapshot | None) -> QuotaS
     if snapshot.provider == "claude" and old and not snapshot.error:
         # Claude statusLine observations can come from another session whose
         # held account figures suddenly look much less used. In the same
-        # reset window, accept a real recovery to >=95% remaining, or a drop
-        # that a recent /usage check shows too (the limit reset early); a
-        # jump only to 70% is otherwise an anomalous reading.
-        windows = ((old.used_percent, snapshot.used_percent, old.resets_at, snapshot.resets_at, False),
+        # reset window, even >=95% remaining can be an idle session's
+        # old value redrawn after a restart. Check when the figure changed,
+        # not just when the session last wrote its status line.
+        windows = ((old.used_percent, snapshot.used_percent, old.resets_at, snapshot.resets_at,
+                    old.changed_at, snapshot.changed_at, False),
                    (old.secondary_used_percent, snapshot.secondary_used_percent,
-                    old.secondary_resets_at, snapshot.secondary_resets_at, True))
+                    old.secondary_resets_at, snapshot.secondary_resets_at,
+                    old.secondary_changed_at, snapshot.secondary_changed_at, True))
         if any(before is not None and after is not None and old_reset is not None and new_reset is not None
-               and abs(old_reset - new_reset) <= 180 and before - after >= 5 and after > 5
+               and abs(old_reset - new_reset) <= 180 and before - after >= 5
+               and (after > 5 or (changed is not None and changed <= (previous or old.updated_at or 0)))
                and not _usage_shows_drop(before, new_reset, weekly)
-               for before, after, old_reset, new_reset, weekly in windows):
+               for before, after, old_reset, new_reset, previous, changed, weekly in windows):
             # Set aside, not a failed read: the scheduler keeps reading, and
             # the next read asks /usage at once instead of the status line.
             snapshot.error, snapshot.held = CLAUDE_HELD, True
@@ -684,6 +731,7 @@ def decode_snapshots(payload: dict, *, live=False) -> dict[str, QuotaSnapshot]:
             stale=bool(item.get("stale", True)) if live else True,
             error=item.get("error") if live else None,
             held=bool(item.get("held")) if live else False,
+            changed_at=item.get("changed_at"),
             **{name: item.get(name) for name in SECONDARY_FIELDS},
             pools=item.get("pools") if isinstance(item.get("pools"), list) else None,
             today_used=item.get("today_used"),

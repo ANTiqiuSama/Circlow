@@ -747,6 +747,10 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                 log.debug("%s reading from %s (%.0f) is older than the one shown (%.0f); dropped",
                           provider, source, snapshot.updated_at or 0, current.updated_at or 0)
                 return False
+            if (provider == "codex" and current is not None
+                    and (source == "session record" or source.startswith("sync:"))
+                    and not quota_sources.reconcile_codex_record(snapshot, current)):
+                return False
             self.snapshots[provider] = snapshot
         return True
 
@@ -761,8 +765,12 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         duration = time.monotonic() - started
         with self.refresh_lock:
             now = time.time()
+            accepted = []
             for provider, snapshot in results.items():
                 old = self.snapshots.get(provider)
+                if not self.accept_snapshot(provider, snapshot, "refresh"):
+                    continue
+                accepted.append(snapshot)
                 if provider == "gemini" and old is not None and not snapshot.error:
                     def scope(item):
                         return tuple((p.get("key"), tuple(w.get("window_minutes") for w in p["windows"])
@@ -774,11 +782,9 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                 if quota_sources.switched(snapshot, old):
                     self.account_changed(provider, old, snapshot)
                 else:
-                    self.announce_resets(provider, self.snapshots.get(provider), snapshot, now)
-            for provider, snapshot in results.items():
-                self.accept_snapshot(provider, snapshot, "refresh")
+                    self.announce_resets(provider, old, snapshot, now)
             if self.history is not None:
-                if any([self.history.record(snapshot) for snapshot in results.values()]):
+                if any([self.history.record(snapshot) for snapshot in accepted]):
                     self.history.save()
             if self.scheduler is not None:
                 for provider, snapshot in results.items():

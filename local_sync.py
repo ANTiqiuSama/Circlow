@@ -149,7 +149,9 @@ class LocalSync:
         monitor = self.tps_monitor
         record = getattr(monitor, "codex_rate_limits", None)
         current = self.snapshots.get("codex")
-        if record and current is not None and record[0] > (current.updated_at or 0) and record[0] > now - 6 * 3600:
+        if (record and current is not None and record[0] > (current.updated_at or 0)
+                and record[0] > now - 6 * 3600 and record[0] != getattr(self, "codex_record_seen", None)):
+            self.codex_record_seen = record[0]
             fresh = parse_codex_session_limits(record[1], record[0])
             if fresh is not None and self.codex_record_is_ours(fresh, current):
                 fresh.account = current.account
@@ -158,13 +160,12 @@ class LocalSync:
                     fresh.reset_credits = current.reset_credits
                     if fresh.credits_balance is None:
                         fresh.credits_balance = current.credits_balance
-                self.announce_resets("codex", current, fresh, now)
-                if not self.accept_snapshot("codex", fresh, "session record"):
-                    return
-                if self.history is not None and self.history.record(fresh):
-                    self.history.save()
-                log.info("codex quota from session record: %.0f%% left, reset %s", fresh.remaining_percent, fresh.resets_at)
-                self.update_ui()
+                if self.accept_snapshot("codex", fresh, "session record"):
+                    self.announce_resets("codex", current, fresh, now)
+                    if self.history is not None and self.history.record(fresh):
+                        self.history.save()
+                    log.info("codex quota from session record: %.0f%% left, reset %s", fresh.remaining_percent, fresh.resets_at)
+                    self.update_ui()
         hit = getattr(monitor, "codex_limit_hit_at", 0.0)
         if hit and hit > getattr(self, "codex_limit_seen", 0.0):
             self.codex_limit_seen = hit

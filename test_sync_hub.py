@@ -115,6 +115,13 @@ class ClientTests(unittest.TestCase):
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_stale_readings_without_errors_never_travel(self):
+        stale = reading(at=2000)
+        stale.stale = True
+        self.assertEqual(sync_hub.snapshot_payload({"codex": stale}), {})
+        incoming = {"mac": record({"snapshots": {"codex": stale.to_dict()}})}
+        self.assertEqual(sync_hub.merge_snapshots(incoming, "win", {"codex": reading()}, lambda *a: True), [])
+
     def test_only_real_readings_are_shared(self):
         shared = sync_hub.snapshot_payload({"codex": reading(), "claude": reading("claude", error="读取失败"),
                                             "grok": None, "mimo": reading("mimo", at=0)})

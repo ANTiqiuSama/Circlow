@@ -242,6 +242,33 @@ class OutlookTests(unittest.TestCase):
 
 
 class SchedulerTests(unittest.TestCase):
+    def test_inflight_explicit_requests_coalesce_and_survive_failure(self):
+        scheduler = RefreshScheduler(("codex",), 0)
+        scheduler.take_due(0)
+        scheduler.request(["codex"], 2, "账号已切换")
+        scheduler.request(None, 3)
+        self.assertEqual(scheduler.take_due(3), [])
+        scheduler.completed("codex", self.snapshot(error="timeout"), 4)
+        self.assertEqual(scheduler.plan("codex", 4), (0, "账号已切换"))
+        self.assertEqual(scheduler.take_due(4), ["codex"])
+        scheduler.completed("codex", self.snapshot(), 6)
+        self.assertEqual(scheduler.plan("codex", 6), (IDLE["codex"], "空闲"))
+
+    def test_auto_events_respect_retry_and_stale_is_not_success(self):
+        scheduler = RefreshScheduler(("codex",), 0)
+        scheduler.take_due(0)
+        scheduler.hover("codex", True, 4)
+        scheduler.completed("codex", self.snapshot(error="timeout"), 5)
+        scheduler.hover("codex", False, 6)
+        scheduler.hover("codex", True, 7)
+        scheduler.activity("codex", True, True, 8)
+        self.assertEqual(scheduler.due["codex"], 35)
+        scheduler.take_due(35)
+        scheduler.completed("codex", SimpleNamespace(stale=True, error=None), 36)
+        self.assertEqual(scheduler.plan("codex", 36), (60, "重试"))
+        scheduler.request(None, 37)
+        self.assertEqual(scheduler.take_due(37), ["codex"])
+
     def snapshot(self, error=None, resets_at=None, secondary=None):
         return SimpleNamespace(error=error, resets_at=resets_at, secondary_resets_at=secondary)
 

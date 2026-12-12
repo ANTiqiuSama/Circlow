@@ -704,6 +704,48 @@ class RefreshCadenceTests(unittest.TestCase):
 
 
 class CodexLocalLimitTests(unittest.TestCase):
+    def test_late_header_cannot_undo_usage_or_hide_limit_hit(self):
+        tray = QuotaTray.__new__(QuotaTray)
+        shown = QuotaSnapshot("codex", "Codex", 300, 72, 28, 5000, 100, False, None, 10080, 27, 73, 9000)
+        tray.snapshots = {"codex": shown}
+        tray.history, tray.update_ui, tray.announce_resets = Mock(), Mock(), Mock()
+        tray.scheduler, tray.wake = Mock(), threading.Event()
+        limits = {"primary": {"used_percent": 63, "window_minutes": 300, "resets_at": 5001}}
+        tray.tps_monitor = SimpleNamespace(codex_rate_limits=(102, limits), codex_limit_hit_at=102)
+        tray.update_codex_locally(103)
+        self.assertIs(tray.snapshots["codex"], shown)
+        tray.history.record.assert_not_called()
+        tray.announce_resets.assert_not_called()
+        tray.scheduler.request.assert_called_once_with(["codex"], 106, "额度用尽")
+        limits["secondary"] = {"used_percent": 28, "window_minutes": 10080, "resets_at": 9000}
+        tray.tps_monitor.codex_rate_limits = (104, limits)
+        tray.update_codex_locally(105)
+        latest = tray.snapshots["codex"]
+        self.assertEqual((latest.remaining_percent, latest.secondary_remaining_percent), (28, 72))
+        tray.history.record.assert_called_once_with(latest)
+
+    def test_codex_guard_allows_real_changes_and_expires(self):
+        from dataclasses import replace
+        tray = QuotaTray.__new__(QuotaTray)
+        shown = QuotaSnapshot("codex", "Codex", 300, 72, 28, 5000, 100, False, None, 10080, 27, 73, 9000, account="me")
+        for source, fields, expected in [
+                ("sync:mac", {}, False), ("refresh", {}, True),
+                ("session record", {"updated_at": 119}, False),
+                ("session record", {"updated_at": 221}, True),
+                ("session record", {"updated_at": 160, "resets_at": 4000,
+                                    "used_percent": 100, "remaining_percent": 0}, False),
+                ("sync:mac", {"updated_at": 170, "secondary_resets_at": 7000}, False),
+                ("session record", {"resets_at": 9000}, True),
+                ("sync:mac", {"account": "other"}, True)]:
+            tray.snapshots = {"codex": shown}
+            fresh = replace(shown, used_percent=0, remaining_percent=100, updated_at=102)
+            self.assertEqual(tray.accept_snapshot("codex", replace(fresh, **fields), source), expected)
+        tray.snapshots = {"codex": shown}
+        fresh = replace(shown, used_percent=75, remaining_percent=25, updated_at=103,
+                        secondary_remaining_percent=80, secondary_used_percent=20)
+        self.assertTrue(tray.accept_snapshot("codex", fresh, "session record"))
+        self.assertEqual((fresh.remaining_percent, fresh.secondary_remaining_percent), (25, 73))
+
     def test_status_line_behind_the_shown_quota_is_ignored_on_the_tps_loop(self):
         now = time.time()
         old = QuotaSnapshot("claude", "Claude Code", 300, 80, 20, int(now + 3600), now - 60,

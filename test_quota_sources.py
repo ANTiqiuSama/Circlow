@@ -186,6 +186,23 @@ class GrokIsolationTests(unittest.TestCase):
 
 
 class QuotaTests(unittest.TestCase):
+    def test_claude_repaint_after_restart_does_not_announce_an_old_reset(self):
+        from dataclasses import replace
+        now = time.time()
+        cached = quota_sources.QuotaSnapshot("claude", "Claude", 300, 23, 77, int(now + 3600),
+                                             now - 120, False, None, 10080, 79, 21, int(now + 7200),
+                                             changed_at=now - 180, secondary_changed_at=now - 120)
+        old = quota_sources.decode_snapshots({"providers": [cached.to_dict()]})["claude"]
+        self.assertEqual(old.changed_at, cached.changed_at)
+        idle = replace(cached, used_percent=1, remaining_percent=99, updated_at=now, changed_at=now - 9000)
+        with patch.dict(quota_sources._CLAUDE_PROBE, {}, clear=True):
+            held = quota_sources.keep_last_good(idle, old)
+            self.assertTrue(held.held)
+            self.assertEqual(held.remaining_percent, 77)
+            self.assertTrue(quota_sources._CLAUDE_PROBE["verify"])
+            real = replace(cached, used_percent=1, remaining_percent=99, updated_at=now, changed_at=now)
+            self.assertFalse(quota_sources.keep_last_good(real, old).held)
+
     def test_claude_same_window_drop_is_held_as_stale_not_a_reset(self):
         now = time.time()
         reset, week = int(now + 3600), int(now + 7200)

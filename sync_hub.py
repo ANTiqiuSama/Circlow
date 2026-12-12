@@ -124,7 +124,8 @@ class HubClient:
 def snapshot_payload(snapshots: dict[str, QuotaSnapshot | None]) -> dict[str, dict]:
     """The readings worth sharing: real ones, not failures or placeholders."""
     return {provider: snapshot.to_dict() for provider, snapshot in snapshots.items()
-            if snapshot is not None and not snapshot.error and snapshot.updated_at and snapshot.used_percent is not None}
+            if snapshot is not None and not snapshot.error and not snapshot.stale
+            and snapshot.updated_at and snapshot.used_percent is not None}
 
 
 def snapshot_from(fields: Any) -> QuotaSnapshot | None:
@@ -158,7 +159,7 @@ def merge_snapshots(payloads: dict[str, dict], me: str, current: dict[str, Quota
             if provider not in current:
                 continue
             snapshot = snapshot_from(fields)
-            if snapshot is None or snapshot.error or snapshot.provider != provider:
+            if snapshot is None or snapshot.error or snapshot.stale or snapshot.provider != provider:
                 continue
             shown = current.get(provider)
             if shown is not None and (snapshot.updated_at or 0) <= (shown.updated_at or 0):
