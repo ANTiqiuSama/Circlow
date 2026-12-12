@@ -62,7 +62,7 @@ MiMo 面板顶部将套餐额度、今日用量和 TPS 并排显示。今日用�
 
 数据来源（按优先级）：
 
-1. **控制台（精确，包含所有设备）**：只读 `platform.xiaomimimo.com` 套餐页使用的 `GET /api/v1/tokenPlan/usage` 与 `/api/v1/tokenPlan/detail`。打开设置 → **来源**，在 MiMo 一行下方点“登录小米 MiMo”（或右键 M 图标选“登录小米 MiMo…”，或运行 `CodexQuotaTray.exe --mimo-login`），会在应用自有的 Edge/Chrome 配置 `mimo-edge-profile` 中打开控制台窗口；登录后程序在控制台页面内读取套餐（与网页本身的登录方式无关），成功后窗口自动关闭并弹出结果。程序只保留 `platform.xiaomimimo.com` 的 cookie 和控制台接口请求自带的令牌请求头（如有），用 Windows DPAPI（当前用户）加密为 `mimo-session.bin`，不接触小米账号密码或 `account.xiaomi.com` 的 cookie；之后直接读取接口；被拒绝（过期或需要更多凭据）时用同一配置无窗口地在页面内读取一次并更新会话，仍失败才提示重新登录（6 小时内不重复尝试）。“退出 MiMo 登录”删除保存的会话。
+1. **控制台（精确，包含所有设备）**：只读 `mimo.mi.com/platform` 套餐页（2026 年 12 月前在 `platform.xiaomimimo.com`）使用的 `GET /api/v1/tokenPlan/usage` 与 `/api/v1/tokenPlan/detail`。打开设置 → **来源**，在 MiMo 一行下方点“登录小米 MiMo”（或右键 M 图标选“登录小米 MiMo…”，或运行 `CodexQuotaTray.exe --mimo-login`），会在应用自有的 Edge/Chrome 配置 `mimo-edge-profile` 中打开控制台窗口；登录后程序在控制台页面内读取套餐（与网页本身的登录方式无关），成功后窗口自动关闭并弹出结果。程序只保留 `platform.xiaomimimo.com` 的 cookie 和控制台接口请求自带的令牌请求头（如有），用 Windows DPAPI（当前用户）加密为 `mimo-session.bin`，不接触小米账号密码或 `account.xiaomi.com` 的 cookie；之后直接读取接口；被拒绝（过期或需要更多凭据）时用同一配置无窗口地在页面内读取一次并更新会话，仍失败才提示重新登录（6 小时内不重复尝试）。“退出 MiMo 登录”删除保存的会话。
 2. **本机记录（实时，仅本机）**：把 Codex、Claude Code、MiMo Code（`mimocode.db`）中 `mimo-*` 请求的缓存命中 / 未命中输入和输出 token 按官方价格表换算为 Credits（v2.6-pro / v2.5-pro：2.5 / 300 / 600；v2.6-flash / v2.5：2 / 100 / 200；北京时间 0:00–8:00 ×0.8；未收录型号按 pro 估算并注明），记入 `mimo-ledger.json`。两次控制台读取之间，显示值 = 最近一次控制台“已用” + 本机此后增量，下次读取时校准。
 3. **手动配置（不登录）**：在设置 → **来源** 的 MiMo 一行展开“手动填写套餐”，填写套餐总量（如 `49.2B`、`492亿`）、到期日期，可选已用 Credits 与套餐名，填好总量与到期日期后自动保存；等价于在 `%LOCALAPPDATA%\CodexQuotaTray\mimo.json` 写入 `{"total_credits": 49200000000, "period_end": "2027-06-01"}`，可选 `period_start`、`used_credits`、`used_at`、`plan_name`（未给 `period_start` 时按到期日前一年计算）；用量只来自本机记录。
 
@@ -142,7 +142,7 @@ macOS 版的 Codex 使用 `codex app-server`，Gemini 使用 `agy /usage`，Grok
 
 打开设置 → **来源**，MiMo 一行下方显示是否已登录、使用的浏览器和当前套餐。二选一：
 
-- **方式一：登录控制台（推荐，含所有设备用量）**：点“登录小米 MiMo”，在弹出的 Edge/Chrome 窗口里登录 `platform.xiaomimimo.com` 并停留在控制台页面；读取成功后窗口自动关闭，生成加密的 `mimo-session.bin`。
+- **方式一：登录控制台（推荐，含所有设备用量）**：点“登录小米 MiMo”，在弹出的 Edge/Chrome 窗口里登录 `mimo.mi.com/platform` 并停留在控制台页面；读取成功后窗口自动关闭，生成加密的 `mimo-session.bin`。
 - **方式二：手动套餐（不登录）**：填写套餐总 Credits（如 `49.2B` / `492亿`）和到期日期（`2027-06-01`），可选已用 Credits，点“保存手动套餐”，生成 `mimo.json`。用量只统计本机记录。
 
 完成任意一种后，若“来源”里 M 仍是关闭，打开它并保存。
@@ -467,7 +467,7 @@ Windows 没有移动通知区域图标的接口，而且删除后重新添加的
 | `GROK_HOME` | Grok 本地记录根目录 |
 | `CLAUDE_CONFIG_DIR` | Claude Code 数据根目录，默认 `~/.claude` |
 | `CODEX_QUOTA_MIMO_BROWSER` | MiMo 登录窗口使用的 Edge/Chrome 路径 |
-| `CODEX_QUOTA_MIMO_PLATFORM` | MiMo 控制台地址，默认 `https://platform.xiaomimimo.com`（测试用） |
+| `CODEX_QUOTA_MIMO_PLATFORM` | MiMo 控制台地址，默认 `https://mimo.mi.com/platform`（测试用） |
 | `CODEX_QUOTA_SUMMARY_URL` / `_KEY` / `_MODEL` | 可选的 OpenAI 兼容接口，用于把 agent 请求归纳为气泡标题；未设置时只用本地规则 |
 | `CODEX_QUOTA_HERDR` / `_HERDR_EXE` / `_HERDR_SESSION` | herdr 适配：设 `0` 关闭、指定可执行文件、指定 herdr 会话名 |
 | `CODEX_QUOTA_LEGACY_DPI=1` | 关闭悬停线程的 Per-Monitor V2 模式，供旧显示环境排错 |

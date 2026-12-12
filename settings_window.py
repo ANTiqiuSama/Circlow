@@ -2027,7 +2027,7 @@ class SettingsWindow:
         self.mimo_toggle.pack(side="left", padx=S(8))
         stored = ("会话保存在 macOS 钥匙串（“环流 · 小米 MiMo 控制台会话”），不保存账号密码。" if sys.platform == "darwin"
                   else "会话用 Windows 加密保存在本机（mimo-session.bin），不保存账号密码。")
-        self.para(block, "登录会打开一个独立的 Chrome/Edge 窗口进入 platform.xiaomimimo.com；进入套餐页后自动读取并关闭。"
+        self.para(block, "登录会打开一个独立的 Chrome/Edge 窗口进入 mimo.mi.com/platform；进入套餐页后自动读取并关闭。"
                          + stored, 9, view.INK_3).pack(
             anchor="w", fill="x", pady=(S(8), 0))
         self.mimo_drawer = tk.Frame(block, bg=view.FIELD, height=1)     # slides open around the form

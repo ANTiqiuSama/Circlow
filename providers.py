@@ -136,6 +136,11 @@ def _mimo_used() -> bool:
     return any((root / "mimocode").is_dir() for root in (Path.home() / ".local/share", _local_appdata()))
 
 
+def _mimo_console() -> str:
+    from mimo_usage import CONSOLE_URL      # one address for the reader and the icon's link
+    return CONSOLE_URL
+
+
 @dataclass(frozen=True)
 class ProviderSpec:
     key: str
@@ -205,7 +210,7 @@ SPECS: tuple[ProviderSpec, ...] = (
         # annual plans).  The console read is a cheap HTTPS call; local token
         # records move the figure in between (see mimo_usage.py).
         "mimo", "M", "Xiaomi MiMo", None, (255, 112, 30, 255), 5 * 60, 60, 30,
-        ("url", lambda: "https://platform.xiaomimimo.com/console/plan-manage"), hover_seconds=10,
+        ("url", _mimo_console), hover_seconds=10,
         battery_idle_seconds=15 * 60,
         default=False, detect=_mimo_used,
         source_note="MiMo 控制台套餐用量（登录后只读）+ 本机 Codex / Claude Code / MiMo Code 记录折算用量",

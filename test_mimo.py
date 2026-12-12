@@ -115,12 +115,38 @@ class ConsoleParsingTests(unittest.TestCase):
 
     def test_platform_cookies_never_include_account_domain(self):
         jar = platform_cookies([
-            {"name": "sid", "value": "1", "domain": ".xiaomimimo.com"},
-            {"name": "p", "value": "2", "domain": "platform.xiaomimimo.com"},
+            {"name": "sid", "value": "1", "domain": ".mi.com"},
+            {"name": "p", "value": "2", "domain": "mimo.mi.com"},
             {"name": "passToken", "value": "3", "domain": ".account.xiaomi.com"},
-            {"name": "other", "value": "4", "domain": "evil-xiaomimimo.com"},
+            {"name": "other", "value": "4", "domain": "evil-mi.com"},
+            {"name": "old", "value": "5", "domain": "platform.xiaomimimo.com"},   # the console's former site
         ])
         self.assertEqual(jar, {"sid": "1", "p": "2"})
+
+    def test_console_reads_go_to_the_new_site_under_its_path(self):
+        self.assertEqual(mimo_usage._host(mimo_usage.PLATFORM), "mimo.mi.com")
+        seen = []
+
+        def answer(request, timeout):
+            seen.append(request.full_url)
+            raise mimo_usage.urllib.error.HTTPError(request.full_url, 401, "no", {}, None)
+        with patch.object(mimo_usage.urllib.request, "urlopen", answer), self.assertRaises(LoginRequired):
+            mimo_usage._request(mimo_usage.USAGE_PATH, {"cookies": {"a": "b"}})
+        self.assertEqual(seen, [mimo_usage.PLATFORM + "/api/v1/tokenPlan/usage"])
+
+    def test_a_redirect_to_another_site_says_the_console_moved(self):
+        # platform.xiaomimimo.com sent API calls to a 404 page of mimo.mi.com.
+        def moved(request, timeout):
+            raise mimo_usage.urllib.error.HTTPError("https://elsewhere.example/platform/api/v1", 404, "no", {}, None)
+        with patch.object(mimo_usage.urllib.request, "urlopen", moved), \
+                self.assertRaisesRegex(RuntimeError, "已跳转到 elsewhere.example"):
+            mimo_usage._request(mimo_usage.USAGE_PATH, {"cookies": {"a": "b"}, "api_base": "https://old.example"})
+
+        def missing(request, timeout):
+            raise mimo_usage.urllib.error.HTTPError(request.full_url, 404, "no", {}, None)
+        with patch.object(mimo_usage.urllib.request, "urlopen", missing), \
+                self.assertRaisesRegex(RuntimeError, r"^MiMo 控制台 HTTP 404$"):
+            mimo_usage._request(mimo_usage.USAGE_PATH, {"cookies": {"a": "b"}})
 
 
 class StorageTests(unittest.TestCase):
@@ -144,6 +170,12 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(mimo_usage.load_session(path), {"cookies": {"sid": "2"}, "headers": {"Authorization": "Bearer t"}, "api_base": "https://x"})
         path.write_bytes(mimo_usage._protect(json.dumps({"old": "jar"}).encode()))
         self.assertEqual(mimo_usage.load_session(path)["cookies"], {"old": "jar"})
+
+    @unittest.skipUnless(os.name == "nt", "console session encryption requires Windows DPAPI")
+    def test_a_session_saved_on_the_former_console_site_reads_from_the_new_one(self):
+        path = self.dir / "s.bin"
+        mimo_usage.save_session({"cookies": {"sid": "1"}, "headers": {}, "api_base": "https://platform.xiaomimimo.com"}, path)
+        self.assertEqual(mimo_usage.load_session(path), {"cookies": {"sid": "1"}, "headers": {}, "api_base": ""})
 
     @unittest.skipIf(os.name == "nt" or sys.platform == "darwin", "Linux must refuse unencrypted console sessions")
     def test_non_windows_refuses_console_session_persistence(self):

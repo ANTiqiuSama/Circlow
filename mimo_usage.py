@@ -3,7 +3,7 @@
 Data sources, best first:
 
 1. Console (exact, covers every device): the plan page of
-   platform.xiaomimimo.com is filled by `GET /api/v1/tokenPlan/usage` and
+   mimo.mi.com/platform is filled by `GET /api/v1/tokenPlan/usage` and
    `GET /api/v1/tokenPlan/detail`.  They are not a public API; they need the
    Xiaomi-account session of the console.  We log in once in an app-owned
    Microsoft Edge profile (`login()`), keep only the platform's cookies,
@@ -41,8 +41,12 @@ from typing import Any, Iterable
 
 log = logging.getLogger("Circlow")
 
-PLATFORM = os.environ.get("CIRCLOW_MIMO_PLATFORM", "https://platform.xiaomimimo.com")
+PLATFORM = os.environ.get("CIRCLOW_MIMO_PLATFORM", "https://mimo.mi.com/platform")
 CONSOLE_URL = PLATFORM + "/console/plan-manage"
+# Where the console used to live. Since December 2026 it redirects every API
+# call to a 404 page of the new site, so an API address saved from there is
+# dropped and the reader goes to PLATFORM.
+RETIRED_HOSTS = ("platform.xiaomimimo.com",)
 USAGE_PATH = "/api/v1/tokenPlan/usage"
 DETAIL_PATH = "/api/v1/tokenPlan/detail"
 DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "Circlow"
@@ -54,7 +58,7 @@ BEIJING = timezone(timedelta(hours=8))
 LEDGER_DAYS = 40
 
 # Credits per token: (input cache hit, input cache miss, output).  Source:
-# https://platform.xiaomimimo.com/docs/zh-CN/price/tokenplan/subscription
+# https://mimo.mi.com/platform/docs/zh-CN/price/tokenplan/subscription
 PRICES = {
     "mimo-v2.6-pro": (2.5, 300, 600),
     "mimo-v2.6-flash": (2, 100, 200),
@@ -263,8 +267,10 @@ def load_session(path: Path | None = None) -> dict[str, Any]:
     if "cookies" not in value and "headers" not in value:   # first format: the cookie jar itself
         value = {"cookies": value}
     clean = lambda d: {str(k): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
-    return {"cookies": clean(value.get("cookies")), "headers": clean(value.get("headers")),
-            "api_base": str(value.get("api_base") or "")}
+    api_base = str(value.get("api_base") or "")
+    if _host(api_base) in RETIRED_HOSTS:
+        api_base = ""
+    return {"cookies": clean(value.get("cookies")), "headers": clean(value.get("headers")), "api_base": api_base}
 
 
 def save_cookies(cookies: dict[str, str], path: Path | None = None) -> None:
@@ -435,13 +441,17 @@ def _request(path: str, session: dict[str, Any], timeout: float = 15.0) -> Any:
     cookies = session.get("cookies") or {}
     if cookies:
         headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
-    request = urllib.request.Request((session.get("api_base") or PLATFORM) + path, headers=headers)
+    url = (session.get("api_base") or PLATFORM) + path
+    request = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as error:
         if error.code in (401, 403):
             raise LoginRequired(f"HTTP {error.code}") from None
+        moved_to = _host(error.url or "")
+        if moved_to and moved_to != _host(url):     # redirected elsewhere, as when the console moved
+            raise RuntimeError(f"MiMo 控制台 HTTP {error.code}：{_host(url)} 已跳转到 {moved_to}，控制台地址可能已变更") from None
         raise RuntimeError(f"MiMo 控制台 HTTP {error.code}") from None
     try:
         return json.loads(body)
@@ -939,6 +949,7 @@ def _page_session(socket_: "WebSocket", attached: dict) -> str | None:
 
 
 def page_fetch(socket_: "WebSocket", session: str, base: str, headers: dict[str, str]) -> dict:
+    base = base or PLATFORM          # the console serves its API under its own path, not at the site root
     paths = [["usage", base + USAGE_PATH], ["detail", base + DETAIL_PATH]]
     expression = f"{PAGE_FETCH}({json.dumps(paths)}, {json.dumps(headers)})"
     result = socket_.call("Runtime.evaluate", {"expression": expression, "awaitPromise": True,

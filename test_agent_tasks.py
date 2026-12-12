@@ -1040,7 +1040,7 @@ class HerdrAndHelperTests(unittest.TestCase):
             self.assertEqual([w.kind for w in launchers.ways("grok", "win32")], ["herdr", "cli"])
             self.assertEqual([w.kind for w in launchers.ways("codex", "win32")], ["aumid"])
             self.assertEqual([(w.kind, w.target) for w in launchers.ways("mimo", "darwin")],
-                             [("url", "https://platform.xiaomimimo.com/console/plan-manage")])
+                             [("url", "https://mimo.mi.com/platform/console/plan-manage")])
             self.assertEqual([w.kind for w in launchers.ways("gemini", "darwin")], ["mac-app"])
         with patch.dict(os.environ, {"CIRCLOW_CLAUDE_APP": "X_y!Claude"}):
             self.assertEqual(providers.claude_desktop_aumid(), "X_y!Claude")
