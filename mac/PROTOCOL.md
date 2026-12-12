@@ -173,7 +173,9 @@ Sent only while the window is open. `page` echoes what the app asked for.
     "startup": true,
     "cadence": [{"key": "codex", "name": "Codex", "color": "#…", "idle": "5 分钟", "active": "1 分钟", "hover": "20 秒", "next": "30 秒后"}],
     "cadence_note": "…",
-    "sync": "未开启"
+    "sync": "未开启",
+    "codex": {"rows": [{"label": "Codex App", "value": "26.1209.22210"}, {"label": "本地桥接", "value": "正常", "warn": false}],
+              "busy": false, "pending": false, "note": "…"}      // codex_upkeep; omitted without Codex
   }
 }
 ```
@@ -205,4 +207,5 @@ Any command may carry `"id"`; the engine then answers with a `result`.
 | `save_mimo_manual`| `total`, `end`, `used`, `name` | manual MiMo plan |
 | `test_notify`     | — | posts a test notice (comes back as `notify`) |
 | `open_data_folder`| — | reveals the data folder in Finder |
+| `codex_update`    | — | update Codex now (codex_upkeep: app, its app-server daemon, the bridge) |
 | `quit`            | — | the engine saves, sends `quit` and exits |

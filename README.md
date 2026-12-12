@@ -343,6 +343,14 @@ OpenAI 的 Codex 团队有时会提前重置所有用户的 Codex 用量（通�
 
 这些是社区估计，不是 OpenAI 的官方时间表。请求只发送普通 HTTP GET，不包含任何账户信息。
 
+## Codex 跟随新模型更新（codex_upkeep.py）
+
+检查只在 Windows 端做，Mac 端不轮询：
+
+- **Windows**：每 6 小时运行一次 `codex debug models`（失败时读 `models_cache.json`），把 Codex 提供的云端模型名随多端同步发出（`codex_models`，只有模型名）。
+- **Mac**：同步时发现别的设备有本机 Codex 没有的模型，就弹一次通知，等 Codex 空闲 30 分钟（看本地桥接 router 的日志）后更新：Sparkle 已下载好就退出重开 App 安装；否则从公开 appcast 下载最新包，校验签名和 Team ID 后替换。随后把落后的 Codex app-server 守护进程更新到 App 内 CLI 的版本（旧守护进程会用旧客户端版本刷新模型列表，把新模型藏掉），并检查本地桥接（`codex-model on` 的 router）。默认模型是 astra 时，本机出现更新的 astra 就自动切过去。
+- 设置 → 常规 → Codex 卡片显示 App 版本、默认模型、桥接状态；有待更新时出现“立即更新”。
+
 ## 模型智商（AI Stupid Level）
 
 [AI Stupid Level](https://aistupidlevel.info/) 持续给主流模型跑基准测试，托盘只读取它的编程榜（`sortBy=coding`），显示各模型近 24 小时的编程分（0–100，越高越好）。面板顶部为两个分开的圆角标签：左侧为简短的 `Codex 重置 NN%`，右侧显示“智商”与三个模型的编程分（如 `GPT-6.1 Sol 83  GPT-6 Luna 86  Opus 5.5 93`）。

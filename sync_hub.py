@@ -6,9 +6,10 @@ Each device puts one payload of its own figures and reads everyone's back:
   shown; a failed read elsewhere never replaces a good one here);
 - this device's hourly output totals, which the others add to their usage
   insights as another device's work;
-- the weekly ledger, merged week by week.
+- the weekly ledger, merged week by week;
+- (Windows) the Codex models it is offered, for codex_upkeep on the Mac.
 
-Only numbers leave the machine: no conversation text, paths or credentials.
+Only numbers and model names leave the machine: no conversation text, paths or credentials.
 The hub sits behind Instabox's gate for private ports ("Authorization:
 Bearer <link token>") and checks its own token ("X-Sync-Token"). Settings
 come from sync.json in the data folder, or CIRCLOW_SYNC_URL /

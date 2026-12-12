@@ -73,6 +73,7 @@ enum Cmd {
     static let mimoLogout: Payload = ["cmd": "mimo_logout"]
     static let testNotify: Payload = ["cmd": "test_notify"]
     static let openDataFolder: Payload = ["cmd": "open_data_folder"]
+    static let codexUpdate: Payload = ["cmd": "codex_update"]
     static let quit: Payload = ["cmd": "quit"]
 
     /// A fresh id for a command whose `result` the app waits for.

@@ -505,9 +505,10 @@ def general_view(tray, now: float) -> dict:
                         "active": interval_text(refresh_scheduler.ACTIVE[key]),
                         "hover": interval_text(refresh_scheduler.HOVER[key]),
                         "next": tray.scheduler.describe(key, now) if key in tray.snapshots else "未开启"})
+    upkeep = getattr(tray, "codex_upkeep", None)
     return {"startup": tray.startup_enabled(), "cadence": cadence,
             "cadence_note": "点开面板或菜单时最快，正在使用其次，静默最慢；读取失败按 30 秒、1、2、5 分钟退避。",
-            "sync": tray.sync_status()}
+            "sync": tray.sync_status(), "codex": upkeep.view() if upkeep is not None else None}
 
 
 # ----- the engine ----------------------------------------------------------------------------
@@ -722,6 +723,10 @@ class Engine:
     def cmd_test_notify(self, command, now):
         self.tray.test_notification()
 
+    def cmd_codex_update(self, command, now):
+        upkeep = getattr(self.tray, "codex_upkeep", None)
+        return upkeep.update_now() if upkeep is not None else "没有 Codex"
+
     def cmd_open_data_folder(self, command, now):
         import settings_mac
         settings_mac.shell_open(settings_mac.data_dir())
@@ -864,6 +869,11 @@ def run_engine() -> int:
     EngineIcon.output = output
     icons = {key: EngineIcon(key) for key in keys}
     tray = make_tray(icons)
+    if "codex" in keys:
+        import codex_upkeep
+        tray.codex_upkeep = codex_upkeep.MacUpkeep(
+            tray_app.DATA_DIR / "codex_upkeep.json",
+            lambda title, body: output.send("notify", title=title, body=body))
     engine = Engine(tray, icons, output, mac_menu.MenuState(keys))
     inbox: queue.Queue = queue.Queue()
     commands = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace")    # UTF-8 whatever the locale (Windows)

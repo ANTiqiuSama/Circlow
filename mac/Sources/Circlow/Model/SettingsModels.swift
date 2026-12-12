@@ -436,12 +436,29 @@ struct GeneralModel: Equatable, JSONModel {
     var cadence: [CadenceRow]
     var cadenceNote: String
     var sync: String
+    var codex: CodexUpkeepModel?
 
     init(_ j: JSON) {
         startup = j["startup"].bool
         cadence = j["cadence"].list()
         cadenceNote = j["cadence_note"].string
         sync = j["sync"].string
+        codex = j["codex"].model()
+    }
+}
+
+/// Codex upkeep (codex_upkeep.py): app version, default model, bridge, update state.
+struct CodexUpkeepModel: Equatable, JSONModel {
+    var rows: [LabeledValue]
+    var busy: Bool
+    var pending: Bool
+    var note: String
+
+    init(_ j: JSON) {
+        rows = j["rows"].list()
+        busy = j["busy"].bool
+        pending = j["pending"].bool
+        note = j["note"].string
     }
 }
 

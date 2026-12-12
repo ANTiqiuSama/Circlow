@@ -52,6 +52,7 @@ import herdr_source
 import session_links
 import launchers
 import sync_hub
+import codex_upkeep
 from local_sync import LocalSync, PERFORMANCE_SAVE_SECONDS  # noqa: F401
 from quota_charts import ChartData, detail_windows, panel_windows, provider_letter, weekly_series_name, window_label  # noqa: F401
 from tray_slots import IconSlots, REORDER_MIN_SECONDS  # noqa: F401
@@ -276,6 +277,11 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         self.iq_lock = threading.Lock()
         self.iq_wake = threading.Event()
         self.power = power_source.PowerWatch()
+        # Codex upkeep: Windows checks Codex's model catalog and shares it
+        # through the sync; the Mac engine sets codex_upkeep, which updates
+        # its Codex when another device reports a model it lacks.
+        self.codex_watch = codex_upkeep.ModelWatch() if sys.platform == "win32" and "codex" in PROVIDERS else None
+        self.codex_upkeep = None
         # Cached figures may use a different alert threshold.  Notify once
         # after a fresh high forecast arrives, then suppress repeats this run.
         self.reset_alerted = "unknown"
@@ -1396,7 +1402,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
 
     def sync_payload(self, now: float) -> dict:
         """What this device shares: its quota readings, its own hourly output
-        totals, and the weekly ledger. Numbers only."""
+        totals, the weekly ledger, and (Windows) the names of the Codex models
+        it is offered. Numbers and model names only."""
         usage, ledger = getattr(self, "usage", None), getattr(self, "weekly", None)
         payload = {"label": sync_hub.device_label(), "platform": sys.platform, "sent_at": now,
                    "snapshots": sync_hub.snapshot_payload(dict(self.snapshots)),
@@ -1410,6 +1417,10 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             payload["iq"] = iq
         if grok:
             payload["grok_iq"] = grok
+        watch = getattr(self, "codex_watch", None)
+        models = watch.models(now) if watch is not None else None
+        if models:
+            payload["codex_models"] = models
         return payload
 
     def sync_merge(self, payloads: dict, now: float) -> None:
@@ -1431,6 +1442,12 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             if ledger is not None:
                 ledger.merge(payload.get("weekly"))
         iq_taken = self.merge_synced_iq(payloads, me)
+        upkeep = getattr(self, "codex_upkeep", None)
+        if upkeep is not None:
+            try:
+                upkeep.on_sync(payloads, me, now)
+            except Exception:
+                log.exception("codex upkeep: sync hook failed")
         if taken:
             log.info("sync: newer readings from other devices for %s", ", ".join(sorted({p for p, _ in taken})))
         if taken or iq_taken:

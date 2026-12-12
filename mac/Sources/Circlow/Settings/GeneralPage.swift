@@ -28,6 +28,25 @@ struct GeneralPage: View {
                 }
             }
 
+            if let codex = model.codex, !codex.rows.isEmpty {
+                SectionCard(title: "Codex") {
+                    ForEach(codex.rows) { row in
+                        if row.id > 0 { Hairline() }
+                        LabeledValueRow(row: row)
+                    }
+                    if codex.pending || codex.busy {
+                        Button {
+                            actions.send(Cmd.codexUpdate)
+                        } label: {
+                            Label(codex.busy ? "正在更新…" : "立即更新", systemImage: "arrow.down.circle")
+                        }
+                        .glassButtonStyle()
+                        .disabled(codex.busy)
+                    }
+                    NoteText(codex.note)
+                }
+            }
+
             SectionCard(title: "工具") {
                 FlowLayout(spacing: 10, lineSpacing: 10) {
                     Button {
