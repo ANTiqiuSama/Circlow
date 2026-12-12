@@ -869,7 +869,7 @@ def run_engine() -> int:
     EngineIcon.output = output
     icons = {key: EngineIcon(key) for key in keys}
     tray = make_tray(icons)
-    if "codex" in keys:
+    if "codex" in keys and sys.platform == "darwin":
         import codex_upkeep
         tray.codex_upkeep = codex_upkeep.MacUpkeep(
             tray_app.DATA_DIR / "codex_upkeep.json",
