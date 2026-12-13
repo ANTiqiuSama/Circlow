@@ -34,8 +34,14 @@ struct PanelChartView: View {
     var wellHeight: CGFloat? = nil
     /// Lines that draw themselves in and glow, as the overview's (GlowBurnPlot).
     var glow = false
-    /// The colour under the lines (the overview's); the panel leaves the well dark.
+    /// The colour under the lines.
     var filled = true
+    /// The panel's fill (the flat chart's: 0.28 for one source, 0.14 for
+    /// several) instead of the overview's lighter one.
+    var panelFill = false
+    /// The well behind the chart: a light lift on the overview's card, darker
+    /// than the card in the panel (as LumaCenter's).
+    var well: Color = .white.opacity(0.05)
 
     @LocalState private var settled = false
 
@@ -52,7 +58,7 @@ struct PanelChartView: View {
                     let base = Burn.View(start: chart.start, end: chart.end, now: chart.now)
                     let view = Burn.dwell(base, rested: context.date.timeIntervalSince(opened), lines: lines)
                     if glow {
-                        GlowBurnPlot(lines: lines, view: view, filled: filled)
+                        GlowBurnPlot(lines: lines, view: view, filled: filled, panelFill: panelFill)
                     } else {
                         BurnPlot(lines: lines, view: view)
                     }
@@ -71,7 +77,7 @@ struct PanelChartView: View {
         }
         .padding(EdgeInsets(top: 8, leading: 12, bottom: 6, trailing: 12))
         .frame(height: wellHeight, alignment: .top)
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(well, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private struct TaskKey: Equatable {
@@ -211,7 +217,7 @@ private struct BurnPlot: View {
             area.addLine(to: CGPoint(x: X(history[history.count - 1].time), y: bottom))
             area.addLine(to: CGPoint(x: X(history[0].time), y: bottom))
             area.closeSubpath()
-            let strength = filled == 1 ? 0.22 : 0.12   // the grid still shows through, as in LumaCenter's
+            let strength = filled == 1 ? 0.28 : 0.14
             context.fill(area, with: .linearGradient(Gradient(colors: [color.opacity(strength), color.opacity(0.02)]),
                                                     startPoint: CGPoint(x: 0, y: top), endPoint: CGPoint(x: 0, y: bottom)))
         }
@@ -319,6 +325,7 @@ private struct GlowBurnPlot: View {
     let lines: [ChartSeries]
     let view: Burn.View
     var filled = true
+    var panelFill = false
     @LocalState private var drawn = false
     @LocalState private var pointer: CGPoint?
 
@@ -384,9 +391,10 @@ private struct GlowBurnPlot: View {
                 .animation(.easeInOut(duration: 1.0).delay(delay), value: drawn)
         } else {
             if filled {
-                let fill = focused ? 0.34 : (dimmed ? 0.04 : 0.16)
+                let resting = panelFill ? (lines.filter { !$0.idle }.count == 1 ? 0.28 : 0.14) : 0.16
+                let fill = focused ? max(0.34, resting) : (dimmed ? 0.04 : resting)
                 GlowArea(points: item.history, floor: bottom)
-                    .fill(LinearGradient(colors: [color.opacity(fill), color.opacity(0)], startPoint: .top, endPoint: .bottom))
+                    .fill(LinearGradient(colors: [color.opacity(fill), color.opacity(panelFill ? 0.02 : 0)], startPoint: .top, endPoint: .bottom))
                     .mask(alignment: .leading) { Rectangle().frame(width: drawn ? right + 4 : 0) }
                     .animation(.easeOut(duration: 1.1).delay(delay + 0.1), value: drawn)
             }

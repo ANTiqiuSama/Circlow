@@ -28,6 +28,8 @@ struct PanelView: View {
 
     /// LumaCenter's chart: 144 pt.
     static let chartHeight: CGFloat = 144
+    /// The chart's well: darker than the card, the same in LumaCenter.
+    static let well = Color.black.opacity(0.22)
 
     /// How long the task rows stay on screen before they count as read.
     static let readAfter: Duration = .seconds(4)
@@ -55,7 +57,7 @@ struct PanelView: View {
 
             if model.chart?.hasData == true || !stats.isEmpty {
                 PanelChartView(chart: model.chart, stats: stats, opened: opened, wellHeight: Self.chartHeight,
-                               glow: true, filled: false)
+                               glow: true, panelFill: true, well: Self.well)
                     .padding(.top, 12)
             }
 
