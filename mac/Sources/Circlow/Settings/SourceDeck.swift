@@ -34,12 +34,12 @@ struct SourceDeck: View {
     /// Between the flow and the rows.
     static let restack = Animation.spring(response: 0.55, dampingFraction: 0.84)
 
-    /// How far a cover beside the middle one is turned.
-    static let turn: Double = 52
-    /// The cover's side.
-    static let cover: CGFloat = 214
     /// The narrowest deck the flow uses; narrower, the rows.
     static let narrowest: CGFloat = 520
+    /// How large the covers beside the middle one are (they sit further back).
+    static let sideScale: CGFloat = 0.84
+    /// How much of a cover's height its reflection shows.
+    static let reflection: CGFloat = 0.34
 
     /// Whether the sources lie in rows rather than a flow.
     static func stacks(width: CGFloat, count: Int) -> Bool {
@@ -56,25 +56,40 @@ struct SourceDeck: View {
         return line
     }
 
-    /// The line across `width`: where each slot's cover sits for a position.
+    /// The line across `width`, after iCarousel's CoverFlow: the middle cover
+    /// facing front, the others turned on either side, laid so that at rest
+    /// the covers on each side reach the deck's edge, slightly overlapping;
+    /// the more covers per side, the further they turn.
     struct Flow: Equatable {
         var count: Int
         var width: CGFloat
+        /// The cover's width.
+        var card: CGFloat
         /// From the middle to the centre of the first cover beside it.
         var first: CGFloat
         /// Between the covers further out.
         var step: CGFloat
+        /// How far the covers beside the middle one turn, in degrees.
+        var turn: Double
+        /// Where a cover's centre stops at the edge.
+        var edge: CGFloat
 
         init(width: CGFloat, count: Int) {
             self.count = count
             self.width = width
-            let side = SourceDeck.cover
-            first = side * 0.68
-            // At rest the outermost cover's far edge stays inside the deck;
-            // swept to one end, the covers further out pile at the edge.
-            let perSide = CGFloat((count - 1 + 1) / 2)
-            let room = width / 2 - first - side * 0.36
-            step = max(18, min(side * 0.46, room / max(perSide - 1, 1)))
+            card = min(290, max(230, width * 0.35))
+            let half = width / 2 - 24                         // perspective grows the outer edges past this
+            let perSide = CGFloat(max(count / 2, 1))          // covers on the fuller side at rest
+            let tuck = card * 0.10                            // the first slides this far under the middle one
+            // The width each side cover shows, so that they fill the side.
+            let shown = (half - card / 2 + tuck) / (1 + 0.92 * (perSide - 1))
+            let scaled = card * SourceDeck.sideScale
+            let cosine = min(max(shown / scaled, cos(72 * .pi / 180)), cos(40 * .pi / 180))
+            turn = acos(Double(cosine)) * 180 / .pi
+            let seen = scaled * cosine
+            first = card / 2 - tuck + seen / 2
+            edge = half - seen / 2
+            step = perSide > 1 ? (edge - first) / (perSide - 1) : seen * 0.92
         }
 
         var middle: CGFloat { width / 2 }
@@ -139,26 +154,47 @@ struct SourceDeck: View {
         let resting = Double(slots[restIndex] ?? 0)
         let current = min(max(focus ?? resting, 0), Double(max(sources.count - 1, 0)))
         let front = line[Int(current.rounded())]
-        let height = max(covers.values.max() ?? Self.cover, Self.cover)
+        let height = max(covers.values.max() ?? 140, 110)
+        let reflection = (height * Self.reflection).rounded()
+        let frontColor = Color.hex(sources[front].color, Palette.text)
         return ZStack(alignment: .topLeading) {
+            // A pool of the front source's colour on the floor under it.
+            Ellipse()
+                .fill(RadialGradient(colors: [frontColor.opacity(0.42), frontColor.opacity(0.10), .clear],
+                                     center: .center, startRadius: 0, endRadius: layout.card * 0.75))
+                .frame(width: layout.card * 1.7, height: 70)
+                .blur(radius: 18)
+                .offset(x: layout.middle - layout.card * 0.85, y: 14 + height - 40)
+                .opacity(spread)
+                .animation(.smooth(duration: 0.5), value: front)
             ForEach(Array(sources.enumerated()), id: \.element.key) { index, source in
                 let color = Color.hex(source.color, Palette.text)
                 let slot = Double(slots[index] ?? 0)
-                SourceCover(source: source, grown: grown, front: index == front)
-                    .frame(width: Self.cover)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { covers[source.key] = $0 }
-                    .frame(width: Self.cover, height: height, alignment: .top)
-                    .background { CoverBackground(color: color, front: index == front) }
-                    .modifier(CoverPose(offset: slot - current, spread: spread, flow: layout, color: color,
-                                        working: source.working, height: height))
-                    .zIndex(-abs(slot - current))
-                    .allowsHitTesting(false)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(.isButton)
+                VStack(spacing: 3) {
+                    SourceCover(source: source, grown: grown)
+                        .frame(width: layout.card)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { covers[source.key] = $0 }
+                        .frame(width: layout.card, height: height, alignment: .top)
+                        .background { CoverBackground(color: color, front: index == front) }
+                        .modifier(CoverSheen(offset: slot - current, spread: spread))
+                    // The reflection on the floor: the cover upside down, fading out.
+                    SourceCover(source: source, grown: grown)
+                        .frame(width: layout.card, height: height, alignment: .top)
+                        .background { CoverBackground(color: color, front: false) }
+                        .scaleEffect(x: 1, y: -1)
+                        .frame(width: layout.card, height: reflection, alignment: .top)
+                        .clipped()
+                        .mask(LinearGradient(colors: [.white.opacity(0.28), .clear], startPoint: .top, endPoint: .bottom))
+                }
+                .modifier(CoverPose(offset: slot - current, spread: spread, flow: layout, height: height))
+                .zIndex(-abs(slot - current))
+                .allowsHitTesting(false)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
             }
         }
-        .frame(width: width, height: height + 24, alignment: .topLeading)
+        .frame(width: width, height: 14 + height + reflection, alignment: .topLeading)
         .contentShape(Rectangle())
         .onContinuousHover { phase in
             guard DevHooks.deck == nil else { return }      // screenshots: the pointer is ignored
@@ -238,50 +274,49 @@ struct SourceDeck: View {
     }
 }
 
-/// A source as an album cover: its colour washed over the card, the ring in
-/// the middle, its name and windows under it.
+/// A source as a cover: its name on top, the ring on the left, its windows
+/// beside it.
 private struct SourceCover: View {
     let source: SourceQuota
     let grown: Bool
-    let front: Bool
 
     var body: some View {
         let color = Color.hex(source.color, Palette.text)
-        VStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Circle().fill(color).frame(width: 7, height: 7)
+                    .shadow(color: source.working ? color : .clear, radius: 4)
                 Text(source.name)
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(Palette.text)
                     .lineLimit(1)
-                Spacer(minLength: 0)
-                if source.working {
-                    Circle().fill(color).frame(width: 5, height: 5)
-                        .shadow(color: color, radius: 3)
+                Spacer(minLength: 4)
+                if !source.note.isEmpty {
+                    Text(source.note)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(source.warn ? Palette.warning : (source.working ? color : Palette.text2))
+                        .lineLimit(1)
                 }
             }
-            if !source.rows.isEmpty {
-                QuotaRing(columns: source.ringColumns, grown: grown, size: 86)
-                    .padding(.vertical, 2)
-            }
-            if !source.note.isEmpty {
-                Text(source.note)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(source.warn ? Palette.warning : (source.working ? color : Palette.text2))
-                    .lineLimit(1)
-            }
-            VStack(spacing: 5) {
-                ForEach(source.rows.prefix(4)) { row in
-                    RowReading(row: row, color: Color.hex(source.shade(row.id), Palette.text),
-                               compact: true, grown: grown)
+            HStack(alignment: .center, spacing: 14) {
+                if !source.rows.isEmpty {
+                    QuotaRing(columns: source.ringColumns, grown: grown, size: 70)
                 }
+                VStack(spacing: 5) {
+                    ForEach(source.rows.prefix(4)) { row in
+                        RowReading(row: row, color: Color.hex(source.shade(row.id), Palette.text),
+                                   compact: true, grown: grown)
+                    }
+                }
+                .frame(maxWidth: .infinity)
             }
         }
         .padding(14)
     }
 }
 
-/// A cover's card: the source's colour washed from the top, like an album's art.
+/// A cover's card: the source's colour washed from the top left, like an
+/// album's art, and a faint rim.
 private struct CoverBackground: View {
     let color: Color
     let front: Bool
@@ -290,24 +325,20 @@ private struct CoverBackground: View {
         ZStack {
             RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Palette.surface)
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(LinearGradient(colors: [color.opacity(0.34), color.opacity(0.08), .clear],
-                                     startPoint: .top, endPoint: .bottom))
+                .fill(LinearGradient(colors: [color.opacity(0.38), color.opacity(0.10), .clear],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.white.opacity(front ? 0.12 : 0.06), lineWidth: 0.5)
+                .strokeBorder(LinearGradient(colors: [.white.opacity(front ? 0.22 : 0.10), .white.opacity(0.03)],
+                                             startPoint: .top, endPoint: .bottom), lineWidth: 0.6)
         }
     }
 }
 
-/// One cover's pose on the line: `offset` slots from the middle (fractional
-/// while the flow moves), `spread` of the way fanned out. Animated, so the
-/// covers slide and turn continuously as the position follows the pointer.
-private struct CoverPose: ViewModifier, Animatable {
+/// The light on a cover: a gloss across it that slides as it turns, and
+/// the shade of a cover turned away.
+private struct CoverSheen: ViewModifier, Animatable {
     var offset: Double
     var spread: Double
-    let flow: SourceDeck.Flow
-    let color: Color
-    let working: Bool
-    let height: CGFloat
 
     var animatableData: AnimatablePair<Double, Double> {
         get { AnimatablePair(offset, spread) }
@@ -315,25 +346,63 @@ private struct CoverPose: ViewModifier, Animatable {
     }
 
     func body(content: Content) -> some View {
-        let side: Double = offset < 0 ? -1 : 1
-        let near = min(abs(offset), 1)                      // 0 in the middle, 1 once beside it
-        let far = max(abs(offset) - 1, 0)                   // covers further out
-        let edge = Double(flow.middle - SourceDeck.cover * 0.36)
-        let reach = min(near * Double(flow.first) + far * Double(flow.step), edge) * spread
-        let centre = Double(flow.middle) + side * reach
-        // Facing the middle: the outer edge comes forward, the inner one goes back.
-        let angle = -side * SourceDeck.turn * near * spread
-        let scale = 1 - 0.14 * near - 0.025 * min(far, 4)
+        let near = CoverPose.ease(min(abs(offset), 1)) * spread
+        let far = max(abs(offset) - 1, 0)
+        // The gloss's band moves across the face with the turn.
+        let band = 0.5 - 0.5 * max(min(offset, 1), -1)
         content
             .overlay {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.black.opacity(min(0.55, 0.22 * near + 0.09 * far)))
+                    .fill(LinearGradient(stops: [
+                        .init(color: .clear, location: max(band - 0.35, 0)),
+                        .init(color: .white.opacity(0.07 + 0.08 * near), location: band),
+                        .init(color: .clear, location: min(band + 0.35, 1)),
+                    ], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .blendMode(.plusLighter)
             }
-            .shadow(color: .black.opacity(0.45), radius: 14, x: 0, y: 8)
-            .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), anchor: .center, perspective: 0.55)
-            .scaleEffect(scale)
-            .offset(x: CGFloat(centre) - SourceDeck.cover / 2, y: 10)
-            // Behind the middle cover until fanned out; gone well past the edges.
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.black.opacity(min(0.6, 0.26 * near + 0.08 * far)))
+            }
+    }
+}
+
+/// One cover's pose on the line, `offset` slots from the middle (fractional
+/// while the flow moves) and `spread` of the way fanned out: as iCarousel's
+/// CoverFlow, the cover beside the middle one turned and set back, the
+/// ones further out at the same turn, a step further along. Animated, so
+/// the covers slide and turn continuously as the position follows the pointer.
+private struct CoverPose: ViewModifier, Animatable {
+    var offset: Double
+    var spread: Double
+    let flow: SourceDeck.Flow
+    let height: CGFloat
+
+    var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(offset, spread) }
+        set { offset = newValue.first; spread = newValue.second }
+    }
+
+    /// The turn, eased in and out as a cover passes the middle.
+    static func ease(_ t: Double) -> Double { t * t * (3 - 2 * t) }
+
+    func body(content: Content) -> some View {
+        let side: Double = offset < 0 ? -1 : 1
+        let near = min(abs(offset), 1)                      // 0 in the middle, 1 once beside it
+        let far = max(abs(offset) - 1, 0)                   // covers further out
+        let turned = Self.ease(near)
+        let reach = min(near * Double(flow.first) + far * Double(flow.step), Double(flow.edge)) * spread
+        let centre = Double(flow.middle) + side * reach
+        // Facing the middle: the outer edge forward, the inner one back.
+        let angle = -side * flow.turn * turned * spread
+        let scale = 1 - (1 - SourceDeck.sideScale) * near * spread
+        content
+            .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0),
+                              anchor: UnitPoint(x: 0.5, y: 0.35), perspective: 0.62)
+            .scaleEffect(scale, anchor: UnitPoint(x: 0.5, y: 0.35))
+            .shadow(color: .black.opacity(0.5), radius: 16, x: 0, y: 10)
+            .offset(x: CGFloat(centre) - flow.card / 2, y: 14)
+            // Behind the middle cover until fanned out; gone well past the ends.
             .opacity(abs(offset) > 6.5 ? 0 : (abs(offset) < 0.5 ? 1 : spread))
     }
 }
