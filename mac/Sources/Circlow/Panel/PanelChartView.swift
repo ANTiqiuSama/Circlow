@@ -155,10 +155,15 @@ private struct BurnPlot: View {
     }
 
     private static let grid = Color(red: 240 / 255, green: 238 / 255, blue: 230 / 255)
+    /// LumaCenter's chart grid: hairlines across and down, the same strength everywhere.
+    private static let gridLine = Color.white.opacity(0.10)
+    /// The labels' size and the time row under the plot, as LumaCenter's.
+    static let labelSize: CGFloat = 10.5
+    static let axisRow: CGFloat = 15
 
     private func draw(in context: inout GraphicsContext, size: CGSize) {
         let column: CGFloat = 30              // the %-labels, on the right as in LumaCenter's wells
-        let axisRow: CGFloat = 13
+        let axisRow = Self.axisRow
         let left: CGFloat = 0, right = size.width - column, top: CGFloat = 5, bottom = size.height - axisRow
         let span = max(1, view.end - view.start)
         let drawn = lines.map { (line: $0, points: Burn.points($0, in: view)) }
@@ -168,13 +173,17 @@ private struct BurnPlot: View {
         func X(_ t: Double) -> CGFloat { left + (right - left) * CGFloat((t - view.start) / span) }
         func Y(_ r: Double) -> CGFloat { top + (bottom - top) * CGFloat(axis.position(r)) }
 
-        // Levels: a faint rule each, 0% a little brighter, the label on the right.
+        // LumaCenter's grid: a hairline down at each labelled time, one across
+        // at each level, the level's label on the right.
+        for stamp in labelled(in: &context, X: X, left: left, right: size.width) {
+            context.stroke(vertical(X(stamp.time), top, bottom), with: .color(Self.gridLine), lineWidth: 0.5)
+        }
         for level in ticks {
             var rule = Path()
             rule.move(to: CGPoint(x: left, y: Y(level)))
             rule.addLine(to: CGPoint(x: right, y: Y(level)))
-            context.stroke(rule, with: .color(Self.grid.opacity(level == 0 ? 34 / 255 : 16 / 255)), lineWidth: 1)
-            context.draw(Text(Burn.levelText(level)).font(.system(size: 9).monospacedDigit()).foregroundColor(Palette.text3),
+            context.stroke(rule, with: .color(Self.gridLine), lineWidth: 0.5)
+            context.draw(Text(Burn.levelText(level)).font(.system(size: Self.labelSize).monospacedDigit()).foregroundColor(Palette.text3),
                          at: CGPoint(x: size.width, y: Y(level)), anchor: .trailing)
         }
 
@@ -200,7 +209,7 @@ private struct BurnPlot: View {
             area.addLine(to: CGPoint(x: X(history[history.count - 1].time), y: bottom))
             area.addLine(to: CGPoint(x: X(history[0].time), y: bottom))
             area.closeSubpath()
-            let strength = filled == 1 ? 0.28 : 0.14
+            let strength = filled == 1 ? 0.14 : 0.08   // light, so the grid shows through as in LumaCenter's
             context.fill(area, with: .linearGradient(Gradient(colors: [color.opacity(strength), color.opacity(0.02)]),
                                                     startPoint: CGPoint(x: 0, y: top), endPoint: CGPoint(x: 0, y: bottom)))
         }
@@ -243,23 +252,40 @@ private struct BurnPlot: View {
     private func clock(in context: inout GraphicsContext, X: (Double) -> CGFloat,
                        left: CGFloat, right: CGFloat, bottom: CGFloat, axisRow: CGFloat) {
         let y = bottom + 3 + axisRow / 2
-        let font = Font.system(size: 9).monospacedDigit()
         let nowX = X(min(view.now, view.end))
-        let now = context.resolve(Text(Burn.clock(view.now, now: view.now)).font(font).foregroundColor(Palette.text2))
-        let nowWidth = now.measure(in: CGSize(width: 200, height: 20)).width
-        let nowLeft = min(nowX - nowWidth / 2, right - nowWidth)
+        let now = context.resolve(Text(Burn.clock(view.now, now: view.now)).font(Self.clockFont).foregroundColor(Palette.text2))
+        let nowLeft = Self.nowLeft(nowX, now.measure(in: CGSize(width: 200, height: 20)).width, right: right)
         context.stroke(vertical(nowX, bottom, bottom + 2.5), with: .color(Palette.text2.opacity(0.6)), lineWidth: 1)
         context.draw(now, at: CGPoint(x: nowLeft, y: y), anchor: .leading)
+        for stamp in labelled(in: &context, X: X, left: left, right: right) {
+            context.draw(stamp.label, at: CGPoint(x: X(stamp.time), y: y))
+        }
+    }
+
+    private static let clockFont = Font.system(size: labelSize).monospacedDigit()
+
+    private static func nowLeft(_ x: CGFloat, _ width: CGFloat, right: CGFloat) -> CGFloat {
+        min(x - width / 2, right - width)
+    }
+
+    /// The round times that get a label: those clear of the left edge, of
+    /// each other and of "now".
+    private func labelled(in context: inout GraphicsContext, X: (Double) -> CGFloat,
+                          left: CGFloat, right: CGFloat) -> [(time: Double, label: GraphicsContext.ResolvedText)] {
+        let nowX = X(min(view.now, view.end))
+        let now = context.resolve(Text(Burn.clock(view.now, now: view.now)).font(Self.clockFont))
+        let nowLeft = Self.nowLeft(nowX, now.measure(in: CGSize(width: 200, height: 20)).width, right: right)
         var edge = left
+        var out: [(time: Double, label: GraphicsContext.ResolvedText)] = []
         for stamp in Burn.timeTicks(view) {
             let x = X(stamp)
-            let label = context.resolve(Text(Burn.clock(stamp, now: view.now)).font(font).foregroundColor(Palette.text3))
+            let label = context.resolve(Text(Burn.clock(stamp, now: view.now)).font(Self.clockFont).foregroundColor(Palette.text3))
             let half = label.measure(in: CGSize(width: 200, height: 20)).width / 2
             if x - half < edge || x + half > nowLeft - 6 { continue }
-            context.stroke(vertical(x, bottom, bottom + 2), with: .color(Palette.text3.opacity(0.5)), lineWidth: 1)
-            context.draw(label, at: CGPoint(x: x, y: y))
+            out.append((stamp, label))
             edge = x + half + 6
         }
+        return out
     }
 
     private func vertical(_ x: CGFloat, _ from: CGFloat, _ to: CGFloat) -> Path {
@@ -303,7 +329,7 @@ private struct GlowBurnPlot: View {
 
     var body: some View {
         GeometryReader { geo in
-            let right = geo.size.width - 30, top: CGFloat = 5, bottom = geo.size.height - 13
+            let right = geo.size.width - 30, top: CGFloat = 5, bottom = geo.size.height - BurnPlot.axisRow
             let items = layout(right: right, top: top, bottom: bottom)
             let lit = pointer.flatMap { nearest(items, to: $0) }
             ZStack(alignment: .topLeading) {
