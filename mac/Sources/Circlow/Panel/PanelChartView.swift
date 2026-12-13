@@ -34,6 +34,8 @@ struct PanelChartView: View {
     var wellHeight: CGFloat? = nil
     /// Lines that draw themselves in and glow, as the overview's (GlowBurnPlot).
     var glow = false
+    /// The colour under the lines (the overview's); the panel leaves the well dark.
+    var filled = true
 
     @LocalState private var settled = false
 
@@ -50,7 +52,7 @@ struct PanelChartView: View {
                     let base = Burn.View(start: chart.start, end: chart.end, now: chart.now)
                     let view = Burn.dwell(base, rested: context.date.timeIntervalSince(opened), lines: lines)
                     if glow {
-                        GlowBurnPlot(lines: lines, view: view)
+                        GlowBurnPlot(lines: lines, view: view, filled: filled)
                     } else {
                         BurnPlot(lines: lines, view: view)
                     }
@@ -316,6 +318,7 @@ private struct BurnPlot: View {
 private struct GlowBurnPlot: View {
     let lines: [ChartSeries]
     let view: Burn.View
+    var filled = true
     @LocalState private var drawn = false
     @LocalState private var pointer: CGPoint?
 
@@ -380,11 +383,13 @@ private struct GlowBurnPlot: View {
                 .stroke(color.opacity(dimmed ? 0.12 : Burn.idleAlpha * 0.7), lineWidth: 1)
                 .animation(.easeInOut(duration: 1.0).delay(delay), value: drawn)
         } else {
-            let fill = focused ? 0.55 : (dimmed ? 0.06 : 0.42)
-            GlowArea(points: item.history, floor: bottom)
-                .fill(LinearGradient(colors: [color.opacity(fill), color.opacity(fill * 0.15)], startPoint: .top, endPoint: .bottom))
-                .mask(alignment: .leading) { Rectangle().frame(width: drawn ? right + 4 : 0) }
-                .animation(.easeOut(duration: 1.1).delay(delay + 0.1), value: drawn)
+            if filled {
+                let fill = focused ? 0.34 : (dimmed ? 0.04 : 0.16)
+                GlowArea(points: item.history, floor: bottom)
+                    .fill(LinearGradient(colors: [color.opacity(fill), color.opacity(0)], startPoint: .top, endPoint: .bottom))
+                    .mask(alignment: .leading) { Rectangle().frame(width: drawn ? right + 4 : 0) }
+                    .animation(.easeOut(duration: 1.1).delay(delay + 0.1), value: drawn)
+            }
             if item.projection.count >= 2 {
                 GlowLine(points: item.projection)
                     .stroke(color.opacity(dimmed ? 0.2 : 0.75),
