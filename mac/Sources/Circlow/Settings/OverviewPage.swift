@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// 概览, in the panel's language: headline tiles, then the sources as a
-/// pile of long cards leafed through with the pointer (rows when narrow),
-/// then the activity and daily charts (side by side when wide).
+/// 概览, in the panel's language: the quota outlook, then the sources as a
+/// shelf of covers (SourceDeck), then the activity and daily charts (side
+/// by side when wide).
 struct OverviewPage: View {
     let model: OverviewModel
     @Environment(\.layoutWidth) private var width
