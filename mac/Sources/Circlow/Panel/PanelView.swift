@@ -26,10 +26,8 @@ struct PanelView: View {
     @LocalState private var fading = false
     @LocalState private var pointing = false
 
-    /// LumaCenter's card (PanelCard): 361 pt tall, its chart 144 pt; under
-    /// the chart 72 pt down to the bottom padding.
+    /// LumaCenter's chart: 144 pt.
     static let chartHeight: CGFloat = 144
-    static let footHeight: CGFloat = 72
 
     /// How long the task rows stay on screen before they count as read.
     static let readAfter: Duration = .seconds(4)
@@ -42,7 +40,7 @@ struct PanelView: View {
     }
 
     var body: some View {
-        // Two lines at most, so the card keeps LumaCenter's 361 pt.
+        // Two lines at most: the card stays short.
         let insights = Array(Insight.list(model).prefix(2))
         let stats = statLine
         let tasks = store.unread(model.bubbles)
@@ -69,9 +67,8 @@ struct PanelView: View {
                     actions.openSettings(.overview)
                 }
             }
-            .padding(.top, insights.isEmpty ? 4 : 8)
-            // The gear sits on the card's bottom line, where LumaCenter's does.
-            .frame(minHeight: Self.footHeight, alignment: .bottom)
+            // Straight under the chart, as LumaCenter's battery row.
+            .padding(.top, insights.isEmpty ? 4 : 10)
 
             if !tasks.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
