@@ -209,7 +209,7 @@ private struct BurnPlot: View {
             area.addLine(to: CGPoint(x: X(history[history.count - 1].time), y: bottom))
             area.addLine(to: CGPoint(x: X(history[0].time), y: bottom))
             area.closeSubpath()
-            let strength = filled == 1 ? 0.14 : 0.08   // light, so the grid shows through as in LumaCenter's
+            let strength = filled == 1 ? 0.22 : 0.12   // the grid still shows through, as in LumaCenter's
             context.fill(area, with: .linearGradient(Gradient(colors: [color.opacity(strength), color.opacity(0.02)]),
                                                     startPoint: CGPoint(x: 0, y: top), endPoint: CGPoint(x: 0, y: bottom)))
         }
