@@ -402,7 +402,7 @@ def detail_view(tray, provider: str, now: float) -> dict | None:
                                            {"title": "读取", "rows": as_rows(facts)}) if group["rows"]]}
 
 
-def sources_view(tray, now: float, chosen) -> dict:
+def sources_view(tray, now: float, chosen, pinned=()) -> dict:
     import providers
     import settings_view as view
     from settings_window import bar_note
@@ -416,7 +416,9 @@ def sources_view(tray, now: float, chosen) -> dict:
     for key in item_order(enabled):
         on = chosen is None or key in chosen
         menu_bar.append({"key": key, "name": view.PROVIDER_NAMES.get(key, key), "on": on,
-                         "note": bar_note(True, on, used_up_until(tray.snapshots.get(key), now), now)})
+                         "pinned": key in pinned,
+                         "note": "已固定，额度用完仍显示" if on and key in pinned else
+                         bar_note(True, on, used_up_until(tray.snapshots.get(key), now), now)})
     info = tray.mimo_status()
     manual = {}
     try:
@@ -636,6 +638,19 @@ class Engine:
         self.prefs = {**self.prefs, "menu_bar": keys}
         self.say("✓ 已自动保存", now)
 
+    def cmd_set_pin(self, command, now):
+        key = command.get("provider")
+        if key not in self.keys or not isinstance(command.get("on"), bool):
+            raise ValueError("请先开启数据来源")
+        pinned = set(self.prefs.get("pinned_icons") or [])
+        if command["on"]:
+            pinned.add(key)
+        else:
+            pinned.discard(key)
+        update = {"pinned_icons": sorted(pinned)}
+        self.tray.save_preferences(update)
+        self.prefs.update(update)
+
     def cmd_set_startup(self, command, now):
         if bool(command.get("on")) != self.tray.startup_enabled():
             self.tray.toggle_startup()
@@ -723,6 +738,12 @@ class Engine:
     def cmd_test_notify(self, command, now):
         self.tray.test_notification()
 
+    def cmd_codex_options(self, command, now):
+        upkeep = getattr(self.tray, "codex_upkeep", None)
+        if upkeep is None:
+            raise ValueError("Codex 来源未启用")
+        upkeep.configure(command, now)
+
     def cmd_codex_update(self, command, now):
         upkeep = getattr(self.tray, "codex_upkeep", None)
         return upkeep.update_now() if upkeep is not None else "没有 Codex"
@@ -751,13 +772,14 @@ class Engine:
             data = png_base64(image)
             digest = hashlib.sha1(data.encode("ascii")).hexdigest()
             if sent is None or sent[1] != digest:
-                self.output.send("icon", key=key, png=data, scale=image.size[1] / mac_menu.ICON_POINTS)
+                self.output.send("icon", key=key, png=data, scale=image.size[1] / mac_menu.ICON_POINTS,
+                                 template=os.environ.get("CIRCLOW_MENU_ICONS", "mono").strip().lower() != "color")
             self.sent_icons[key] = (id(image), digest)
 
     def state(self, now: float) -> dict:
         import mac_menu
         chosen = mac_menu.menu_bar_keys(self.keys, self.prefs)
-        shown, _waiting = mac_menu.bar_shown(chosen, self.tray.snapshots, now)
+        shown, _waiting = mac_menu.bar_shown(chosen, self.tray.snapshots, now, self.prefs.get("pinned_icons"))
         sync = f"同步：{self.tray.sync_status()}" if getattr(self.tray, "sync", None) is not None else ""
         items = [item_view(self.tray, key, key in shown, now, sync) for key in item_order(self.keys)]
         panel = None
@@ -789,13 +811,15 @@ class Engine:
                 events = list(getattr(self.tray.tps_monitor, "events", []) or [])
                 data["overview"] = overview_view(self.tray, now, request["range"], events, daily)
                 chosen = mac_menu_choice(self.prefs, self.keys)
-                hidden = [key for key in chosen if key not in mac_bar_shown(chosen, self.tray, now)]
+                shown = mac_bar_shown(chosen, self.tray, now, self.prefs.get("pinned_icons"))
+                hidden = [key for key in chosen if key not in shown]
                 data["overview"]["hidden"] = f"菜单栏暂时隐藏了 {len(hidden)} 个额度已用完的来源" if hidden else ""
             elif page == "detail" and request["detail"]:
                 data["detail"] = detail_view(self.tray, request["detail"], now)
             elif page == "sources":
                 choice = self.prefs.get("menu_bar")
-                data["sources"] = sources_view(self.tray, now, choice if isinstance(choice, list) else None)
+                data["sources"] = sources_view(self.tray, now, choice if isinstance(choice, list) else None,
+                                               self.prefs.get("pinned_icons") or [])
             elif page == "iq":
                 data["iq"] = iq_view(self.tray)
             elif page == "tasks":
@@ -820,9 +844,9 @@ def mac_menu_choice(prefs: dict, keys) -> list[str]:
     return mac_menu.menu_bar_keys(list(keys), prefs)
 
 
-def mac_bar_shown(chosen, tray, now) -> list[str]:
+def mac_bar_shown(chosen, tray, now, pinned=()) -> list[str]:
     import mac_menu
-    return mac_menu.bar_shown(chosen, tray.snapshots, now)[0]
+    return mac_menu.bar_shown(chosen, tray.snapshots, now, pinned)[0]
 
 
 def read_commands(stream, inbox: queue.Queue) -> None:
@@ -874,6 +898,10 @@ def run_engine() -> int:
         tray.codex_upkeep = codex_upkeep.MacUpkeep(
             tray_app.DATA_DIR / "codex_upkeep.json",
             lambda title, body: output.send("notify", title=title, body=body))
+        def codex_active():
+            scanned = getattr(tray, "scanned_at", 0)
+            return not scanned or not 0 <= time.time() - scanned <= 32 or tray.source_working("codex")
+        tray.codex_upkeep.active = codex_active
     engine = Engine(tray, icons, output, mac_menu.MenuState(keys))
     inbox: queue.Queue = queue.Queue()
     commands = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace")    # UTF-8 whatever the locale (Windows)

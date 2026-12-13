@@ -141,6 +141,9 @@ private struct SummaryCard: View {
         }
         .onAppear { seed(force: true) }
         .onChange(of: summary) { _, _ in seed(force: false) }
+        .onChange(of: store.online) { _, online in
+            if !online { testID = nil }
+        }
         .onChange(of: focus) { _, _ in seed(force: false) }
         .onDisappear { debouncer.flush { save() } }
     }

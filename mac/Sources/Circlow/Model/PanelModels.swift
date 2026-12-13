@@ -145,6 +145,7 @@ struct Bubble: Equatable, ListModel {
     }
 
     /// Which task this row is, for remembering it was read.
+    var needsAttention: Bool { ["blocked", "asked", "failed"].contains(waiting) }
     var readID: String { key.isEmpty ? title : key }
 
     /// What the row says that counts as news: whether it runs (not each

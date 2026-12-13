@@ -162,7 +162,7 @@ def used_up_until(snapshot: QuotaSnapshot | None, now: float) -> float | None:
     Codex plan at 0 % is used up even while credits would let it run on.
     None while quota is left, or when a reset time is unknown or already past
     (the next reading will tell)."""
-    if snapshot is None:
+    if snapshot is None or snapshot.stale or snapshot.held or snapshot.error:
         return None
     if snapshot.pools and len(snapshot.pools) > 1:
         rows = [(pool.get("remaining_percent"), pool.get("resets_at")) for pool in snapshot.pools]

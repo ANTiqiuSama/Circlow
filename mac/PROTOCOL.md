@@ -27,7 +27,7 @@ Times are Unix seconds (float).
 | `type`    | when                                    | fields |
 |-----------|-----------------------------------------|--------|
 | `hello`   | first line                              | `version` (1), `pid` |
-| `icon`    | an item's menu bar picture changed      | `key`, `png` (base64 PNG, black on transparent, a template image), `scale` (pixels per point; the picture is `height/scale` = 16 pt tall) |
+| `icon`    | an item's menu bar picture changed      | `key`, `png` (base64 PNG, template by default, original colors when the template flag is false), `scale` (pixels per point; the picture is `height/scale` = 16 pt tall) |
 | `state`   | something visible changed (≤ 1 per s)   | see below |
 | `notify`  | a notice to post                        | `title`, `body` |
 | `result`  | reply to a command that carried an `id` | `id`, `ok` (bool), `text` |
@@ -209,3 +209,9 @@ Any command may carry `"id"`; the engine then answers with a `result`.
 | `open_data_folder`| — | reveals the data folder in Finder |
 | `codex_update`    | — | update Codex now (codex_upkeep: app, its app-server daemon, the bridge) |
 | `quit`            | — | the engine saves, sends `quit` and exits |
+
+## Connection and preferences
+
+The optional boolean field `template` on icon messages defaults to true. The client sends `codex_options` with one or more boolean fields from `discover`, `auto_update`, `follow_model` and `snooze` (one hour). The general settings reply carries the first three fields. Automatic updates and model changes default to off. Writes can carry a request id. A missing acknowledgement is not success. After reconnect only request the open surfaces again.
+
+The sources page receives a boolean `pinned` on each menu bar item. Send `set_pin` with `provider` and a boolean `on` to keep a chosen icon visible when quota runs out.

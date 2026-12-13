@@ -8,11 +8,33 @@ if CommandLine.arguments.contains("--smoke") {
     MainActor.assumeIsolated {
         NSApplication.shared.setActivationPolicy(.accessory)
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let ok = item.button != nil
+        let ok = item.button != nil && engineStateSmoke()
         NSStatusBar.system.removeStatusItem(item)
-        print(ok ? "SwiftUI menu bar smoke passed" : "SwiftUI menu bar smoke failed: no status item button")
+        print(ok ? "SwiftUI menu bar smoke passed" : "SwiftUI menu bar smoke failed")
         exit(ok ? 0 : 1)
     }
+}
+
+/// Replay replies from a disconnected engine without running providers or writing settings.
+@MainActor
+private func engineStateSmoke() -> Bool {
+    let state = AppStore()
+    let update = JSON(any: ["items": [["key": "codex"]]])
+    state.applyState(update)
+    let first = state.beginWrite("iq-1")
+    state.disconnected(retry: 2)
+    guard !state.online, state.pendingWrites.isEmpty, state.results[first]?.ok == false else { return false }
+    state.applyState(update)
+    state.applyResult(JSON(any: ["id": first, "ok": true]))
+    guard state.online, state.results[first]?.ok == false, !state.commandWarning.isEmpty else { return false }
+    let a = state.beginWrite(nil), b = state.beginWrite(nil)
+    state.applyResult(JSON(any: ["id": a, "ok": false, "text": "test"]))
+    state.applyResult(JSON(any: ["id": b, "ok": true]))
+    guard state.commandWarning.contains("test") else { return false }
+    let retry = state.beginWrite("iq-2")
+    state.applyResult(JSON(any: ["id": retry, "ok": true]))
+    state.disconnected(retry: 2)
+    return state.commandWarning.isEmpty && state.results[retry]?.ok == true && state.pendingWrites.isEmpty
 }
 
 // No system blue anywhere: this app's menus, selections and any system

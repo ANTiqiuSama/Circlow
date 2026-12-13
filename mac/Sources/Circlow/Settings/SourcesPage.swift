@@ -70,9 +70,12 @@ private struct SourceSwitchesCard: View {
     @LocalState private var pending: [String: Bool] = [:]
     @LocalState private var debouncer = Debouncer(seconds: 1.2)
     @LocalState private var restarting = false
+    @LocalState private var warning = ""
+    @Environment(AppStore.self) private var store
 
     var body: some View {
         SectionCard(title: "数据来源") {
+            if !warning.isEmpty { Text(warning).font(.caption).foregroundStyle(.orange) }
             if restarting {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -97,6 +100,11 @@ private struct SourceSwitchesCard: View {
         Binding(
             get: { pending[source.key] ?? source.enabled },
             set: { value in
+                guard value || switches.contains(where: { $0.key != source.key && (pending[$0.key] ?? $0.enabled) }) else {
+                    warning = "请先开启另一个数据来源"
+                    return
+                }
+                warning = ""
                 pending[source.key] = value
                 debouncer.schedule { save() }
             })
@@ -110,6 +118,7 @@ private struct SourceSwitchesCard: View {
             pending = [:]
             return
         }
+        guard store.online else { warning = "变更未发送，请重新确认"; return }
         restarting = true
         actions.send(Cmd.setSources(changes))
         // The engine answers with `restart`; if the app is still here after
@@ -136,10 +145,22 @@ private struct MenuBarCard: View {
                 ForEach(toggles) { toggle in
                     if toggle.id > 0 { Hairline() }
                     let on = isOn(toggle)
-                    SwitchRow(title: toggle.name,
-                              caption: toggle.note,
-                              isOn: binding(for: toggle),
-                              disabled: on && onCount == 1)
+                    HStack(spacing: 12) {
+                        SwitchRow(title: toggle.name,
+                                  caption: toggle.note,
+                                  isOn: binding(for: toggle),
+                                  disabled: on && onCount == 1)
+                        Button {
+                            actions.send(["cmd": "set_pin", "provider": toggle.key, "on": !toggle.pinned])
+                        } label: {
+                            Image(systemName: toggle.pinned ? "pin.fill" : "pin")
+                                .frame(width: 22, height: 26)
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(!on)
+                        .help(toggle.pinned ? "取消固定" : "固定图标，额度用完仍显示")
+                        .accessibilityLabel(toggle.pinned ? "取消固定 " + toggle.name : "固定 " + toggle.name)
+                    }
                 }
             }
         }

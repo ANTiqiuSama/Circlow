@@ -80,7 +80,7 @@ class HelperTests(Base):
                 {"method": "POST", "path": "/responses", "t": "12-12 17:20:00"},
                 {"method": "GET", "path": "/models", "t": "12-12 17:59:00"}]))
             self.assertAlmostEqual(cu.router_log_idle_minutes(log, now), 40, delta=0.1)
-            self.assertEqual(cu.router_log_idle_minutes(Path(tmp) / "none", now), float("inf"))
+            self.assertIsNone(cu.router_log_idle_minutes(Path(tmp) / "none", now))
 
 
 class ModelWatchTests(unittest.TestCase):
@@ -108,6 +108,57 @@ class MacUpkeepTests(Base):
         upkeep = cu.MacUpkeep(home.path / "state.json", lambda t, b: notes.append((t, b)), home=home.path)
         return upkeep, notes
 
+    def test_unknown_activity_never_restarts(self):
+        upkeep, _ = self.make(self.home(models=("old",)))
+        upkeep.configure({"auto_update": True}, 0)
+        with patch.object(threading, "Thread") as worker:
+            upkeep.on_sync(payloads("new"), "mac", time.time())
+            worker.assert_not_called()
+            with patch.object(cu, "router_log_idle_minutes", return_value=45):
+                upkeep.active = lambda: True
+                self.assertFalse(upkeep.maybe_update(time.time()))
+                upkeep.active = lambda: False
+                upkeep.configure({"snooze": True}, time.time())
+                self.assertFalse(upkeep.maybe_update(time.time()))
+            self.assertTrue(upkeep.maybe_update(time.time(), force=True))
+
+    def test_unknown_tail_blocks_even_after_old_activity(self):
+        home = self.home(models=("old",))
+        path = home.path / "router.log"
+        previous = json.dumps({"method": "POST", "path": "/responses", "t": "01-01 00:01:00"})
+        for tail in ('{"broken"', '{"type":"changed"}', '{"method":"POST","path":"/new"}'):
+            path.write_text(previous + "\n" + tail)
+            self.assertIsNone(cu.router_log_idle_minutes(path, time.time()))
+
+    def test_unwritable_config_does_not_enable_auto_update(self):
+        upkeep, _ = self.make(self.home(models=("old",)))
+        with patch.object(Path, "replace", side_effect=OSError("write failed")), self.assertRaises(OSError):
+            upkeep.configure({"auto_update": True, "snooze": True}, 10.0)
+        self.assertFalse(upkeep.state.get("auto_update"))
+        self.assertNotIn("snooze_until", upkeep.state)
+
+    def test_retry_after_reporter_disconnects(self):
+        upkeep, _ = self.make(self.home(models=("old",)))
+        upkeep.state.update(auto_update=True, pending={"models": ["new"], "retry_at": 120.0})
+        with patch.object(cu, "router_log_idle_minutes", return_value=45), patch.object(threading, "Thread") as worker:
+            upkeep.on_sync({}, "mac", 119.0)
+            worker.assert_not_called()
+            upkeep.on_sync({}, "mac", 121.0)
+            worker.return_value.start.assert_called_once()
+
+    def test_update_failure_then_new_report(self):
+        upkeep, _ = self.make(self.home(models=("old",)))
+        upkeep.on_sync(payloads("first"), "mac", time.time())
+        with patch.object(upkeep, "install_update", return_value=(False, "offline")):
+            upkeep.update(["first"])
+        self.assertGreater(upkeep.state["pending"]["retry_at"], time.time())
+        self.assertNotIn("handled", upkeep.state)
+        upkeep.on_sync(payloads("first", "second"), "mac", time.time())
+        with patch.object(upkeep, "install_update", return_value=(True, "ok")), patch.object(upkeep, "update_daemon", return_value=""), patch.object(upkeep, "check_bridge", return_value=""):
+            upkeep.update(["first"])
+        self.assertEqual(upkeep.state["handled"], ["first"])
+        self.assertEqual(upkeep.state["pending"]["models"], ["second"])
+
     def test_nothing_new_does_nothing(self):
         home = self.home(models=("gpt-6.3-astra", "gpt-6.2-sol"))
         upkeep, notes = self.make(home)
@@ -120,6 +171,7 @@ class MacUpkeepTests(Base):
     def test_new_model_elsewhere_is_noted_once_and_waits_for_idle(self):
         home = self.home(models=("gpt-6.3-astra",))
         upkeep, notes = self.make(home)
+        upkeep.configure({"auto_update": True}, 0)
         with patch.object(cu, "router_log_idle_minutes", return_value=5.0), \
                 patch.object(threading, "Thread") as thread:
             upkeep.on_sync(payloads("gpt-6.3-astra", "gpt-6.4-astra"), "mac", 1000.0)
@@ -134,6 +186,7 @@ class MacUpkeepTests(Base):
     def test_idle_starts_the_update_and_handled_models_do_not_repeat(self):
         home = self.home(models=("gpt-6.3-astra",))
         upkeep, _ = self.make(home)
+        upkeep.configure({"auto_update": True}, 0)
         with patch.object(cu, "router_log_idle_minutes", return_value=90.0), \
                 patch.object(upkeep, "install_update", return_value=(True, "已是最新")), \
                 patch.object(upkeep, "check_bridge", return_value=""):
@@ -151,6 +204,7 @@ class MacUpkeepTests(Base):
     def test_default_astra_follows_the_newest_offered_here(self):
         home = self.home(models=("gpt-6.3-astra", "gpt-6.4-astra"))
         upkeep, notes = self.make(home)
+        upkeep.configure({"follow_model": True}, 0)
         upkeep.on_sync(payloads("gpt-6.4-astra"), "mac", 1000.0)
         self.assertIn('model = "gpt-6.4-astra"', home.config())
         self.assertEqual(notes, [("Codex 默认模型", "gpt-6.3-astra → gpt-6.4-astra")])
@@ -158,6 +212,7 @@ class MacUpkeepTests(Base):
     def test_a_non_astra_default_is_left_alone(self):
         home = self.home(models=("gpt-6.4-astra",), default="gpt-6.2-sol")
         upkeep, _ = self.make(home)
+        upkeep.configure({"follow_model": True}, 0)
         upkeep.on_sync(payloads("gpt-6.4-astra"), "mac", 1000.0)
         self.assertIn('model = "gpt-6.2-sol"', home.config())
 

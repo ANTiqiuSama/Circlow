@@ -214,6 +214,25 @@ class CommandTest(unittest.TestCase):
         self.engine.handle({"cmd": "settings", "open": False}, 1.0)
         self.assertIsNone(self.engine.settings)
 
+    def test_pin_keeps_other_choices(self):
+        self.engine.handle({"cmd": "set_pin", "provider": "codex", "on": True}, 1.0)
+        self.engine.handle({"cmd": "set_pin", "provider": "grok", "on": True}, 2.0)
+        self.engine.handle({"cmd": "set_pin", "provider": "codex", "on": False}, 3.0)
+        self.assertEqual(self.tray.saved[-1], {"pinned_icons": ["grok"]})
+        self.assertEqual(self.engine.prefs["pinned_icons"], ["grok"])
+
+    def test_template_follows_rendering_mode(self):
+        import os
+        from unittest.mock import patch
+        from PIL import Image
+        for icon in self.icons.values():
+            icon.icon = Image.new("RGBA", (22, 22))
+        for mode in ("color", "mono"):
+            self.engine.sent_icons.clear()
+            with patch.dict(os.environ, {"CIRCLOW_MENU_ICONS": mode}):
+                self.engine.send_icons(1.0)
+            self.assertEqual(self.sent()[-1]["template"], mode == "mono")
+
     def test_startup_follows_the_switch(self):
         self.engine.handle({"cmd": "set_startup", "on": True}, 1.0)
         self.engine.handle({"cmd": "set_startup", "on": True}, 1.0)

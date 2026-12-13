@@ -23,6 +23,7 @@ struct EngineLaunch {
 @MainActor
 final class EngineSupervisor {
     /// A decoded message from the engine (main thread).
+    var onDisconnect: (TimeInterval) -> Void = { _ in }
     var onMessage: (JSON) -> Void = { _ in }
     /// The engine exited with code 3: another copy of 环流 is running.
     var onAnotherCopy: () -> Void = {}
@@ -88,7 +89,7 @@ final class EngineSupervisor {
 
         let reader = LineReader(fileDescriptor: output.fileHandleForReading.fileDescriptor) { [weak self] json in
             DispatchQueue.main.async {
-                guard let self, gen == self.generation else { return }
+                guard let self, gen == self.generation, self.process != nil else { return }
                 self.onMessage(json)
             }
         }
@@ -190,6 +191,7 @@ final class EngineSupervisor {
     private func scheduleRestart() {
         guard !expectingExit else { return }
         let delay = backoff
+        onDisconnect(delay)
         backoff = min(backoff * 2, 60)
         Log.info("restarting engine in \(Int(delay)) s")
         let work = DispatchWorkItem { [weak self] in

@@ -412,6 +412,8 @@ def make_settings_tray():
             changes = {key: value for key, value in changes.items() if (key in shown) != bool(value)}
             if not changes:
                 return
+            if not any(changes.get(s.key, s.key in shown) for s in tray_app.provider_registry.SPECS):
+                raise ValueError("至少保留一个数据来源，可先开启其他来源。")
             tray_app.provider_registry.set_provider_choices(changes)
             log.info("source switches changed from settings: %s", changes)
             send_command(MENU, "restart")     # the menu bar comes back with the new set; this window stays open

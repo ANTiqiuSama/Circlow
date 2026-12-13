@@ -26,6 +26,13 @@ test -d "$bundle"
 # becomes its child "circlow-engine" beside it. The bootloader finds its
 # Python files from the bundle, not from its own name.
 info="$bundle/Contents/Info.plist"
+# Use the build date by default. CI may supply a semantic release and a monotonic run number.
+version="${CIRCLOW_VERSION:-$(date +%y.%-m.%-d)}"
+build="${CIRCLOW_BUILD:-$(git rev-list --count HEAD 2>/dev/null || date +%j)}"
+revision="${CIRCLOW_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo local)}"
+plutil -replace CFBundleShortVersionString -string "$version" "$info"
+plutil -replace CFBundleVersion -string "$build" "$info"
+plutil -replace CirclowCommit -string "$revision" "$info"
 executable_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info")"
 executable="$bundle/Contents/MacOS/$executable_name"
 mv "$executable" "$bundle/Contents/MacOS/circlow-engine"

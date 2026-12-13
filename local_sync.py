@@ -134,9 +134,9 @@ class LocalSync:
                 self.accept_snapshot("claude", fresh, "status line")
                 log.info("claude local quota read held: %s", fresh.error)
                 return
-            self.announce_resets("claude", old, fresh, now)
             if not self.accept_snapshot("claude", fresh, "status line"):
                 return
+            self.announce_resets("claude", old, fresh, now)
             if self.history is not None and self.history.record(fresh):
                 self.history.save()
             log.info("quota claude from native status: left=%s second=%s reset=%s/%s", fresh.remaining_percent,

@@ -20,7 +20,7 @@ struct PanelTop: View {
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(readings) { reading in
                         ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
-                                      size: readings.count >= 3 ? 30 : 40, grown: grown)
+                                      size: readings.count >= 3 ? 25 : 31, grown: grown)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -205,18 +205,14 @@ struct ReadingColumn: View {
         let blocked = column.tone == "blocked"
         let active = column.tone == "active"
         VStack(alignment: .leading, spacing: 0) {
-            TimelineView(.periodic(from: .now, by: 10)) { context in
-                HStack(spacing: 5) {
-                    Circle().fill(auxiliary ? Palette.text3 : color).frame(width: 6, height: 6)
-                    caption(now: context.date.timeIntervalSince1970)
-                        .font(.system(size: 12, weight: active ? .semibold : .regular))
-                        .foregroundStyle(active ? Palette.text : Palette.text2)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .contentTransition(.numericText())
-                }
-                .frame(height: 15)
-            }
+            let heading = column.name.isEmpty ? column.label : column.name
+            let compact = heading.replacingOccurrences(of: " · ", with: " ")
+                .replacingOccurrences(of: " 小时", with: "h").replacingOccurrences(of: " 天", with: "d")
+            Text(compact)
+                .font(.system(size: 12, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? color : Palette.text2)
+                .lineLimit(1).minimumScaleFactor(0.70)
+                .help(heading).frame(height: 15)
             Spacer(minLength: 0)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(column.value.isEmpty ? "—" : column.value)
@@ -232,6 +228,11 @@ struct ReadingColumn: View {
             .lineLimit(1)
             .minimumScaleFactor(0.6)
             .animation(Motion.fill, value: column.value)
+            TimelineView(.periodic(from: .now, by: 10)) { context in
+                caption(now: context.date.timeIntervalSince1970)
+                    .font(.system(size: 10)).foregroundStyle(Palette.text2)
+                    .lineLimit(1).minimumScaleFactor(0.75)
+            }.frame(height: 13)
             Group {
                 if let fraction = column.fraction, !auxiliary {
                     BarTrack(value: grown ? fraction : 0, color: blocked ? color.opacity(0.45) : color,
@@ -249,10 +250,10 @@ struct ReadingColumn: View {
     /// engine (bought credit); without a reset time, the window's name.
     private func caption(now: Double) -> Text {
         let countdown = column.resetAt.flatMap { ResetText.distance($0 - now) }
-        let head = countdown ?? (column.name.isEmpty ? column.label : column.name)
-        guard !column.note.isEmpty else { return Text(head) }
-        let note = Text(column.note).foregroundStyle(column.tone == "paid" ? Palette.positive : Palette.text3)
-        return head.isEmpty ? note : Text(head) + Text(" · ") + note
+        let note = column.note == column.name || column.note == column.label ? "" : column.note
+        if column.tone == "paid" { return Text(note.isEmpty ? "购买额度" : note).foregroundStyle(Palette.positive) }
+        if let countdown { return Text(countdown + "后恢复") }
+        return Text(note)
     }
 }
 

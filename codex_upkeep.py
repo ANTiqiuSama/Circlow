@@ -174,29 +174,37 @@ def parse_appcast(xml: str) -> tuple[str, str] | None:
     return best
 
 
-def router_log_idle_minutes(path: Path, now: float) -> float:
+def router_log_idle_minutes(path: Path, now: float) -> float | None:
     """Minutes since the last model request through the router (all of Codex's traffic goes through it)."""
     try:
         with open(path, "rb") as handle:
             handle.seek(max(0, path.stat().st_size - 400_000))
             lines = handle.read().decode("utf-8", "replace").splitlines()
     except OSError:
-        return float("inf")
+        return None
     year = time.localtime(now).tm_year
     for line in reversed(lines):
+        if not line.strip():
+            continue
         try:
             entry = json.loads(line)
         except ValueError:
+            return None
+        # Never fall back to an older, idle record past a partial or unfamiliar entry.
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str) or not entry.get("method"):
+            return None
+        if entry["method"] == "GET" and entry["path"].startswith("/models"):
             continue
-        if entry.get("method") == "POST" and str(entry.get("path", "")).startswith("/responses"):
-            try:
-                when = time.mktime(time.strptime(f"{year}-{entry['t']}", "%Y-%m-%d %H:%M:%S"))
-            except (KeyError, ValueError):
-                continue
-            if when > now + 86400:                       # logged last year
+        if entry["method"] != "POST" or not entry["path"].startswith("/responses"):
+            return None
+        try:
+            when = time.mktime(time.strptime(f"{year}-{entry['t']}", "%Y-%m-%d %H:%M:%S"))
+            if when > now + 86400:
                 when = time.mktime(time.strptime(f"{year - 1}-{entry['t']}", "%Y-%m-%d %H:%M:%S"))
-            return max(0.0, (now - when) / 60)
-    return float("inf")
+        except (KeyError, ValueError, TypeError, OverflowError):
+            return None
+        return max(0.0, (now - when) / 60)
+    return None
 
 
 def _split_top(text: str) -> tuple[str, str]:
@@ -236,7 +244,9 @@ class MacUpkeep:
                  app: Path = APP, run: Callable = _run):
         self.state_path, self.notify, self.app, self.run = state_path, notify, app, run
         self.home = home or codex_home()
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self.active = lambda: False
+        self.manual = False
         self.busy = False
         self.status = ""
         self.state = self.load()
@@ -249,14 +259,41 @@ class MacUpkeep:
         except (OSError, ValueError):
             return {}
 
-    def save(self) -> None:
+    def save(self, *, required: bool = False) -> None:
         try:
-            self.state_path.write_text(json.dumps(self.state, ensure_ascii=False, indent=1), encoding="utf-8")
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.state_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.replace(self.state_path)
         except OSError:
+            if required:
+                raise
             log.warning("codex upkeep: state not saved", exc_info=True)
 
     # -- the sync hook --
+    def configure(self, changes: dict, now: float) -> None:
+        with self.lock:
+            previous, status = self.state.copy(), self.status
+            for key in ("discover", "auto_update", "follow_model"):
+                if isinstance(changes.get(key), bool):
+                    self.state[key] = changes[key]
+            if changes.get("snooze"):
+                self.state["snooze_until"] = now + 3600
+                self.status = "已推迟一小时"
+            try:
+                self.save(required=True)
+            except OSError:
+                self.state, self.status = previous, status
+                raise
+
     def on_sync(self, payloads: dict, me: str, now: float) -> None:
+        with self.lock:
+            if self.state.get("follow_model", False):
+                self.follow_astra(set(cached_slugs(self.home) or []))
+            if self.state.get("discover", True):
+                self._sync_models(payloads, me, now)
+
+    def _sync_models(self, payloads: dict, me: str, now: float) -> None:
         reported, source = {}, ""
         for device, record in (payloads or {}).items():
             if device == me or not isinstance(record, dict):
@@ -267,15 +304,17 @@ class MacUpkeep:
                 for slug in found["models"]:
                     if isinstance(slug, str) and slug not in reported:
                         reported[slug] = str(payload.get("label") or device)
-        if not reported:
-            return
         mine = set(cached_slugs(self.home) or [])
         handled = set(self.state.get("handled", []))
         new = [slug for slug in reported if slug not in mine and slug not in handled]
-        self.follow_astra(mine)
         if not new:
-            if self.state.pop("pending", None) is not None:
+            pending = self.state.get("pending", {})
+            if not self.busy and pending.get("models") and set(pending["models"]) <= mine:
+                self.state.pop("pending", None)
                 self.save()
+            elif pending.get("models"):
+                # A transient loss of the reporting device must not cancel a scheduled retry.
+                self.maybe_update(now)
             return
         pending = self.state.setdefault("pending", {"models": [], "since": now})
         added = [slug for slug in new if slug not in pending["models"]]
@@ -283,29 +322,55 @@ class MacUpkeep:
             pending["models"] += added
             source = reported[added[0]]
             log.info("codex upkeep: %s reports %s, not offered here yet", source, ", ".join(added))
-            self.notify("Codex 有新模型", f"{source} 发现 {'、'.join(added)}；Codex 空闲 {IDLE_MINUTES} 分钟后自动更新本机")
+            self.notify("Codex 有新模型", f"{source} 发现 {'、'.join(added)}。可在设置中查看更新")
             self.save()
         self.maybe_update(now)
 
-    def maybe_update(self, now: float, force: bool = False) -> bool:
-        pending = self.state.get("pending")
-        if not pending or self.busy:
+    def can_restart(self, now: float) -> bool:
+        if not self.state.get("auto_update") or not self.state.get("discover", True):
+            self.status = "有可用更新，等待手动确认"
+            return False
+        if now < self.state.get("snooze_until", 0):
+            self.status = "已推迟一小时"
             return False
         idle = router_log_idle_minutes(self.home / "local-mlx" / "router.log", now)
-        if not force and idle < IDLE_MINUTES:
-            self.status = f"待更新（{'、'.join(pending['models'])}）：等 Codex 空闲 {IDLE_MINUTES} 分钟"
+        if idle is None:
+            self.status = "无法确认空闲状态，请手动更新"
             return False
-        self.busy = True
-        threading.Thread(target=self.update, args=(list(pending["models"]),), name="codex-update", daemon=True).start()
+        if idle < IDLE_MINUTES or self.active():
+            self.status = f"待更新，等 Codex 空闲 {IDLE_MINUTES} 分钟"
+            return False
         return True
 
+    def maybe_update(self, now: float, force: bool = False) -> bool:
+        with self.lock:
+            pending = self.state.get("pending")
+            if not pending or self.busy:
+                return False
+            if not force and (pending.get("retry_at", 0) > now or not self.can_restart(now)):
+                return False
+            self.busy, self.manual = True, force
+            threading.Thread(target=self.update, args=(list(pending["models"]),), name="codex-update", daemon=True).start()
+            return True
+
     def update_now(self) -> str:
-        if self.busy:
-            return "正在更新 Codex"
-        if not self.state.get("pending"):
-            self.state["pending"] = {"models": [], "since": time.time()}
-        self.maybe_update(time.time(), force=True)
-        return "开始更新 Codex"
+        with self.lock:
+            if self.busy:
+                return "正在更新 Codex"
+            self.state.setdefault("pending", {"models": [], "since": time.time()})
+            self.maybe_update(time.time(), force=True)
+            return "开始更新 Codex"
+
+    def retry(self) -> None:
+        with self.lock:
+            pending = self.state.get("pending")
+            if pending is None:
+                return
+            attempt = min(7, pending.get("attempt", 0) + 1)
+            delay = min(3600, 60 * 2 ** (attempt - 1))
+            pending.update(attempt=attempt, retry_at=time.time() + delay)
+            self.status += "，可手动重试"
+            self.save()
 
     # -- the update --
     def update(self, models: list[str]) -> None:
@@ -320,19 +385,29 @@ class MacUpkeep:
             elif not ok:
                 self.notify("Codex 未能更新", text)
             self.status = text
+            if not ok:
+                self.retry()
+                return
             for extra in (self.update_daemon(), self.check_bridge()):
                 if extra:
                     self.status += "；" + extra
             with self.lock:
                 self.state["handled"] = sorted(set(self.state.get("handled", [])) | set(models))
-                self.state.pop("pending", None)
+                pending = self.state.get("pending", {})
+                remaining = [m for m in pending.get("models", []) if m not in models]
+                if remaining:
+                    self.state["pending"] = {"models": remaining, "since": time.time()}
+                else:
+                    self.state.pop("pending", None)
                 self.state["updated_at"] = time.time()
                 self.save()
         except Exception:
             log.exception("codex upkeep: update failed")
             self.status = "更新出错，见日志"
+            self.retry()
         finally:
-            self.busy = False
+            with self.lock:
+                self.busy = self.manual = False
 
     def staged(self) -> bool:
         folder = Path.home() / "Library" / "Caches" / BUNDLE / "org.sparkle-project.Sparkle" / "PersistentDownloads"
@@ -345,6 +420,8 @@ class MacUpkeep:
         return self.run(["pgrep", "-f", str(self.app / "Contents" / "MacOS") + "/"], 10).returncode == 0
 
     def quit_app(self) -> bool:
+        if not self.manual and not self.can_restart(time.time()):
+            return False
         if not self.app_running():
             return True
         self.run(["osascript", "-e", f'tell application id "{BUNDLE}" to quit'], 60)
@@ -493,4 +570,6 @@ class MacUpkeep:
         if self.busy or pending or self.status:
             rows.append({"label": "更新", "value": self.status or "待更新", "warn": bool(pending) and not self.busy})
         return {"rows": rows, "busy": self.busy, "pending": bool(pending),
-                "note": "新模型由 Windows 端检查，经同步告知本机后自动更新。"}
+                "discover": self.state.get("discover", True), "auto_update": self.state.get("auto_update", False),
+                "follow_model": self.state.get("follow_model", False),
+                "note": "自动更新需确认空闲 30 分钟。无法确认时只提示。手动更新可能会重启 Codex。"}

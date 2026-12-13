@@ -20,7 +20,26 @@ final class AppController {
         panel = PanelController(store: store, actions: actions)
         settings = SettingsWindowController(store: store, actions: actions)
 
-        actions.sendHandler = { [weak self] command in self?.engine.send(command) }
+        engine.onDisconnect = { [weak self] delay in self?.store.disconnected(retry: delay) }
+        actions.sendHandler = { [weak self] payload in
+            guard let self else { return }
+            var command = payload
+            let name = command["cmd"] as? String ?? ""
+            if !["panel", "menu", "settings"].contains(name) {
+                guard self.store.online else {
+                    self.store.commandWarning = "引擎断开，操作未发送，请重试"
+                    return
+                }
+                if name.hasPrefix("set_") || name == "codex_options" || name == "save_mimo_manual" {
+                    let id = self.store.beginWrite(command["id"] as? String)
+                    command["id"] = id
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+                        self?.store.expireWrite(id)
+                    }
+                }
+            }
+            self.engine.send(command)
+        }
         actions.openSettingsHandler = { [weak self] section, detail in
             self?.panel.close()
             self?.settings.show(section: section, detail: detail)
@@ -75,6 +94,7 @@ final class AppController {
             if !sawFirstState {
                 sawFirstState = true
                 firstStateArrived()
+                if store.items.isEmpty && !settings.isOpen { settings.show(section: .sources, detail: nil) }
             }
         case "notify":
             Log.debug("recv notify")

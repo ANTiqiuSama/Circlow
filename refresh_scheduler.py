@@ -142,6 +142,8 @@ class RefreshScheduler:
         self.duration = {p: 0.0 for p in self.providers}     # how long the last read took
         self.dormant = {p: False for p in self.providers}     # no quota on this account
         self.running: set[str] = set()
+        self.generation = {p: 0 for p in self.providers}
+        self.settling: dict[str, float] = {}
         self.started = {p: 0.0 for p in self.providers}       # when the running read began
         self.again: set[str] = set()                           # hovered during a read: read once more
         self.pending: dict[str, tuple[float, str]] = {}         # explicit requests during a read
@@ -218,13 +220,21 @@ class RefreshScheduler:
         with self.lock:
             ready = [p for p in self.providers if p not in self.running and self.due[p] <= now]
             for provider in ready:
+                self.generation[provider] += 1
                 self.running.add(provider)
                 self.started[provider] = now
                 self.due[provider] = math.inf
             return ready
 
-    def completed(self, provider: str, snapshot: Any, now: float, duration: float | None = None) -> None:
+    def claim(self, provider: str) -> int | None:
         with self.lock:
+            return self.generation[provider] if provider in self.running else None
+
+    def completed(self, provider: str, snapshot: Any, now: float, duration: float | None = None,
+                  *, generation: int | None = None) -> None:
+        with self.lock:
+            if generation is not None and (provider not in self.running or generation != self.generation[provider]):
+                return
             self.running.discard(provider)
             self.last_done[provider] = now
             if duration is not None and duration >= 0:
@@ -283,6 +293,9 @@ class RefreshScheduler:
                 self.again.discard(provider)
                 if not error and not stale and self.hovered[provider]:
                     self._forward(provider, now, "悬停")
+            settled = self.settling.pop(provider, None)
+            if settled is not None and not error and not stale:
+                self._forward(provider, max(now, settled), "生成结束")
             pending = self.pending.pop(provider, None)
             if pending is not None:
                 self._forward(provider, max(now, pending[0]), pending[1])
@@ -301,7 +314,10 @@ class RefreshScheduler:
                 gap = self._gap(provider, ACTIVE[provider])
                 moved |= self._forward(provider, max(now + gap, self.last_done[provider] + gap), "使用中")
             if finished or (was and not active):
-                moved |= self._forward(provider, now + SETTLE[provider], "生成结束")
+                due = now + SETTLE[provider]
+                if provider in self.running:
+                    self.settling[provider] = min(due, self.settling.get(provider, due))
+                moved |= self._forward(provider, due, "生成结束")
             return moved
 
     def hover(self, provider: str, on: bool, now: float) -> bool:

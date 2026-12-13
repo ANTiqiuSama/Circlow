@@ -174,13 +174,13 @@ def menu_bar_keys(keys: list[str], prefs: dict | None = None) -> list[str]:
     return [key for key in keys if key in chosen] or list(keys)
 
 
-def bar_shown(chosen: list[str], snapshots: dict, now: float) -> tuple[list[str], dict[str, float]]:
+def bar_shown(chosen: list[str], snapshots: dict, now: float, pinned=()) -> tuple[list[str], dict[str, float]]:
     """The chosen sources that have an icon right now, and those left out
     until their quota resets: {source: when its quota is back}. A source
     whose plan quota is used up (used_up_until; purchased credits do not
     count) leaves the bar and comes back at its reset. When every chosen source is used up, the one that comes back
     first keeps its icon, which shows its countdown: the bar is never empty."""
-    waiting = {key: until for key in chosen
+    waiting = {key: until for key in chosen if key not in (pinned or ())
                if (until := used_up_until(snapshots.get(key), now)) is not None}
     shown = [key for key in chosen if key not in waiting]
     if not shown and waiting:
@@ -526,7 +526,7 @@ def run_mac() -> int:
             less those whose quota is used up until they reset (bar_shown).
             The others stay created but hidden, so neither needs a restart.
             Runs every second: an item comes back at its reset time."""
-            shown, waiting = bar_shown(menu_bar_keys(keys, self.bar_prefs), tray.snapshots, now)
+            shown, waiting = bar_shown(menu_bar_keys(keys, self.bar_prefs), tray.snapshots, now, self.bar_prefs.get("pinned_icons"))
             for key, item in self.items.items():
                 if bool(item.isVisible()) != (key in shown):
                     item.setVisible_(key in shown)

@@ -77,7 +77,7 @@ struct PanelView: View {
                     Rectangle().fill(Color.white.opacity(0.07)).frame(height: 0.5).padding(.top, 2)
                 }
                 .padding(.top, 4)
-                .opacity(fading ? 0 : 1)
+                .opacity(fading && !tasks.contains(where: \.needsAttention) ? 0 : 1)
                 .onHover { pointing = $0 }
             }
         }
@@ -89,7 +89,7 @@ struct PanelView: View {
         }
         .task(id: ReadKey(tasks: tasks.map { $0.readID + "|" + $0.readState }, opened: opened,
                           shown: store.panelShown, pointing: pointing)) {
-            await read(tasks)
+            await read(tasks.filter { !$0.needsAttention })
         }
     }
 
@@ -116,6 +116,15 @@ struct PanelView: View {
         !model.columns.isEmpty || model.tps != nil || model.extra != nil
     }
 
+    private var restricted: String {
+        guard model.tone != "stale" && model.tone != "error" else { return "" }
+        let quotas = model.columns.filter { $0.tone != "paid" && $0.fraction != nil }
+        let empty = quotas.filter { $0.fraction == 0 }
+        guard let first = empty.first, empty.count < quotas.count else { return "" }
+        let name = first.name.isEmpty ? first.label : first.name
+        return empty.count == 1 ? name + " 已用完" : "\(empty.count) 项额度已用完"
+    }
+
     private var header: some View {
         HStack(spacing: 8) {
             Circle().fill(Color.hex(model.color, Palette.text)).frame(width: 8, height: 8)
@@ -124,7 +133,11 @@ struct PanelView: View {
                 .foregroundStyle(Palette.text)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            if !model.status.isEmpty {
+            if !store.online {
+                Text("连接中 · 旧数据").font(.caption).foregroundStyle(.orange).help(store.connectionText)
+            } else if !restricted.isEmpty {
+                ToneChip(text: restricted, tone: .orange, live: false)
+            } else if !model.status.isEmpty {
                 ToneChip(text: model.status, tone: .hex(model.toneColor, Palette.text2), live: model.tone == "live")
             }
         }

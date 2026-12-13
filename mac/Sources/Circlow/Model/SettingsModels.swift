@@ -300,6 +300,7 @@ struct SourceSwitch: Equatable, ListModel {
 
 struct MenuBarToggle: Equatable, ListModel {
     var id = 0
+    var pinned: Bool
     var key: String
     var name: String
     var on: Bool
@@ -308,6 +309,7 @@ struct MenuBarToggle: Equatable, ListModel {
     init(_ j: JSON) {
         key = j["key"].string
         name = j["name"].string
+        pinned = j["pinned"].bool
         on = j["on"].bool
         note = j["note"].string
     }
@@ -449,6 +451,7 @@ struct GeneralModel: Equatable, JSONModel {
 
 /// Codex upkeep (codex_upkeep.py): app version, default model, bridge, update state.
 struct CodexUpkeepModel: Equatable, JSONModel {
+    var discover, automatic, follow: Bool
     var rows: [LabeledValue]
     var busy: Bool
     var pending: Bool
@@ -458,6 +461,7 @@ struct CodexUpkeepModel: Equatable, JSONModel {
         rows = j["rows"].list()
         busy = j["busy"].bool
         pending = j["pending"].bool
+        discover = j["discover"].bool; automatic = j["auto_update"].bool; follow = j["follow_model"].bool
         note = j["note"].string
     }
 }

@@ -199,6 +199,19 @@ class TrayQuietTests(unittest.TestCase):
         tray.icons["claude"].details_visible = True       # the panel is open
         self.assertFalse(tray.saving(1000))
 
+    def test_idle_mains_still_reacts_to_new_output_or_looking(self):
+        tray = QuietTray(battery=False)
+        self.assertFalse(tray.scan_due(1001, False))
+        self.assertTrue(tray.scan_due(1005, False))
+        tray.stirs = True
+        self.assertTrue(tray.scan_due(1001, False))
+        tray.stirs = False
+        tray.icons["codex"].details_visible = True
+        self.assertTrue(tray.scan_due(1001, False))
+        tray.icons["codex"].details_visible = False
+        tray.working.add("claude")
+        self.assertTrue(tray.scan_due(1001, False))
+
     def test_while_saving_the_records_are_read_only_when_they_moved(self):
         tray = QuietTray()
         self.assertFalse(tray.scan_due(1005, True))

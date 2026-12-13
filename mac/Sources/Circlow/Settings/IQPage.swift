@@ -5,10 +5,15 @@ struct IQPage: View {
     let model: IQModel
     @Environment(\.appActions) private var actions
     @LocalState private var key = ""
+    @Environment(AppStore.self) private var store
+    @LocalState private var submission: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             PageTitle("模型智商")
+            if let submission, let reply = store.results[submission], !reply.ok {
+                NoteText(reply.text, color: Palette.warning)
+            }
 
             SectionCard(title: "API Key") {
                 ViewThatFits(in: .horizontal) {
@@ -31,6 +36,9 @@ struct IQPage: View {
                     .glassCard(radius: 16)
             }
         }
+        .onChange(of: submission.flatMap { store.results[$0] }) { _, reply in
+            if reply?.ok == true { key = ""; submission = nil }
+        }
     }
 
     private var keyField: some View {
@@ -38,6 +46,7 @@ struct IQPage: View {
             .fieldWell()
             .frame(minWidth: 220, maxWidth: 420)
             .onSubmit(saveKey)
+            .onChange(of: key) { _, _ in submission = nil }
     }
 
     private var buttons: some View {
@@ -60,8 +69,11 @@ struct IQPage: View {
     private func saveKey() {
         let value = key.trimmed
         guard !value.isEmpty else { return }
-        actions.send(Cmd.setIQKey(value))
-        key = ""
+        let id = Cmd.newID("iq")
+        submission = id
+        var command = Cmd.setIQKey(value)
+        command["id"] = id
+        actions.send(command)
     }
 }
 

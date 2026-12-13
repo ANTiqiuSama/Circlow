@@ -163,6 +163,7 @@ def quota_line(snapshot: QuotaSnapshot) -> str:
 # seconds, so a reset countdown moves within that.
 QUIET_AFTER = 120
 QUIET_SCAN = 30
+IDLE_SCAN = 5                 # AC, no panel or recent output; check for changed records every second
 QUIET_DRAW = 15
 PREFERENCES_PATH = DATA_DIR / "settings.json"
 
@@ -312,7 +313,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
     def window_outlooks(self, provider: str, now: float | None = None) -> list[tuple]:
         """(label, Forecast, remaining %, resets_at, minutes) per quota window."""
         snapshot = self.snapshots[provider]
-        if self.history is None:
+        if self.history is None or snapshot.stale or snapshot.held or snapshot.error:
             return []
         now = now or time.time()
         result = [(window_label(snapshot.window_minutes), self.history.forecast_for(snapshot, now),
@@ -329,7 +330,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if provider == "mimo":
             return self.mimo_forecast()
         snapshot = self.snapshots.get(provider)
-        if snapshot is not None and snapshot.stale:
+        if snapshot is not None and (snapshot.stale or snapshot.held or snapshot.error):
             return stale_note(snapshot, time.time()), "warn"
         if snapshot is not None and snapshot.pools and len(snapshot.pools) > 1:
             return self.pool_forecast(provider)
@@ -495,7 +496,9 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                     quota[slot] = quota[slot][:2] + (note,)
                     tones[slot] = "paid" if state in ("paid", "inferred") else "blocked"
         data = self.performance["providers"].get(provider, {})
-        if state == "paid":
+        if snapshot is not None and (snapshot.stale or snapshot.held):
+            status, tone = "待核对" if snapshot.held else "旧数据", "stale"
+        elif state == "paid":
             status, tone = ("购买额度运行" if working or self.source_working(provider) else "可用购买额度"), "paid"
         elif state == "inferred":
             status, tone = "可能使用额外额度", "paid"
@@ -626,7 +629,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
               if provider == "codex" else ()),
             pystray.MenuItem(lambda _: "打开诊断信息", self.open_diagnostics),
             pystray.MenuItem("Claude Code 额度与 TPS", self.toggle_claude,
-                             checked=lambda _: "claude" in PROVIDERS),
+                             checked=lambda _: "claude" in PROVIDERS,
+                             enabled=lambda _: set(PROVIDERS) != {"claude"}),
             pystray.MenuItem(
                 lambda _: "开机自启",
                 self.toggle_startup,
@@ -742,6 +746,12 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         lock = self.__dict__.setdefault("snapshot_lock", threading.RLock())
         with lock:
             current = self.snapshots.get(provider)
+            if (current is not None and snapshot.error and not snapshot.held
+                    and current.updated_at and (snapshot.updated_at or 0) < current.updated_at
+                    and not quota_sources.switched(snapshot, current)):
+                # Preserve values, account and reset times. This failure only changes freshness.
+                self.snapshots[provider] = dataclasses.replace(current, stale=True, error=snapshot.error, held=False)
+                return False
             if (current is not None and not snapshot.error
                     and (snapshot.updated_at or 0) < (current.updated_at or 0)):
                 log.debug("%s reading from %s (%.0f) is older than the one shown (%.0f); dropped",
@@ -754,7 +764,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             self.snapshots[provider] = snapshot
         return True
 
-    def refresh_providers(self, providers) -> None:
+    def refresh_providers(self, providers, *, generation=None) -> None:
         providers = list(providers)
         if not providers:
             return
@@ -787,8 +797,14 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                 if any([self.history.record(snapshot) for snapshot in accepted]):
                     self.history.save()
             if self.scheduler is not None:
-                for provider, snapshot in results.items():
-                    self.scheduler.completed(provider, snapshot, now, duration)
+                for provider in providers:
+                    snapshot = self.snapshots.get(provider)
+                    if provider not in results or snapshot is None:
+                        snapshot = placeholder(provider, "未返回刷新结果")
+                    if generation is None:
+                        self.scheduler.completed(provider, snapshot, now, duration)
+                    else:
+                        self.scheduler.completed(provider, snapshot, now, duration, generation=generation)
             for provider, snapshot in results.items():
                 log.info("quota %s: left=%s second=%s reset=%s/%s stale=%s error=%s (%.1fs)", provider,
                          snapshot.remaining_percent, snapshot.secondary_remaining_percent, snapshot.resets_at,
@@ -835,13 +851,16 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             self.wake.clear()
 
     def refresh_one(self, provider: str) -> None:
+        generation = self.scheduler.claim(provider)
+        if generation is None:
+            return
         try:
-            self.refresh_providers([provider])
+            self.refresh_providers([provider], generation=generation)
         except Exception:
             log.exception("quota refresh of %s failed", provider)
+            # A late presentation error cannot finish a newer read of this provider.
+            self.scheduler.completed(provider, placeholder(provider, "刷新异常"), time.time(), generation=generation)
         finally:
-            if provider in self.scheduler.running:    # never leave a provider stuck "running"
-                self.scheduler.completed(provider, placeholder(provider, "刷新异常"), time.time())
             self.wake.set()                          # its next due time may be the earliest now
 
 
@@ -870,9 +889,12 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             return ()
 
     def scan_due(self, now: float, saving: bool) -> bool:
-        """Read the local records this second? Always, unless saving: then
-        when they grew, the status line moved, or QUIET_SCAN has passed."""
-        if not saving or now - getattr(self, "scanned_at", 0.0) >= QUIET_SCAN or now < getattr(self, "scanned_at", 0.0):
+        """Poll active sources each second. Quiet records only need a cheap change check."""
+        elapsed = now - getattr(self, "scanned_at", 0.0)
+        if elapsed < 0 or elapsed >= (QUIET_SCAN if saving else IDLE_SCAN):
+            return True
+        if not saving and (self.looked_at() or now - getattr(self.tps_monitor, "last_output_at", 0.0) < QUIET_AFTER
+                           or any(self.source_working(p) for p in PROVIDERS)):
             return True
         if "claude" in PROVIDERS and self.claude_status_stamp() != getattr(self, "claude_status_seen", ()):
             return True
@@ -1292,6 +1314,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         self.startup_path().unlink(missing_ok=True)
 
     def toggle_claude(self, _icon=None, _item=None) -> None:
+        if set(PROVIDERS) == {"claude"}:
+            return
         self.set_providers({"claude": "claude" not in PROVIDERS})
 
     def set_providers(self, changes: dict) -> None:
@@ -1299,6 +1323,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         changes = {key: value for key, value in changes.items() if (key in PROVIDERS) != bool(value)}
         if not changes:
             return
+        if not any(changes.get(spec.key, spec.key in PROVIDERS) for spec in provider_registry.SPECS):
+            raise ValueError("至少保留一个数据来源，可先开启其他来源。")
         provider_registry.set_provider_choices(changes)
         log.info("source switches changed: %s", changes)
         self.restart_requested = True
@@ -1534,6 +1560,11 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             self.stop_event.wait(usage_ledger.REFRESH_SECONDS * (5 if self.saving(time.time()) else 1))
 
     def run(self) -> None:
+        if not self.slots:
+            # Legacy empty configuration. Keep an entry point without collecting anything.
+            self.open_settings_page("sources")
+            self.settings_ui.thread.join()
+            return
         self.start_workers()
         hover = HoverDetails(self.icons, self.hover_text, self.stop_event, agents=self)
         threading.Thread(target=hover.run, name="hover-details", daemon=True).start()

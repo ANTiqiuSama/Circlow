@@ -13,6 +13,41 @@ struct StatusIcon {
 @MainActor
 @Observable
 final class AppStore {
+    var online = false
+    var reconnectAt: Date?
+    var commandWarning = ""
+    private(set) var pendingWrites = Set<String>()
+    @ObservationIgnored private var requestedReplies = Set<String>()
+    @ObservationIgnored private var failedInBatch = false
+    @ObservationIgnored private(set) var lastState: Date?
+    var connectionText: String {
+        if online { return commandWarning }
+        let last = lastState.map { " · 上次同步 " + $0.formatted(date: .omitted, time: .standard) } ?? ""
+        guard let date = reconnectAt else { return "正在连接引擎…" + last }
+        return "引擎断开，将于 " + date.formatted(date: .omitted, time: .standard) + " 重连" + last
+    }
+    func disconnected(retry: TimeInterval) {
+        online = false; reconnectAt = Date().addingTimeInterval(retry)
+        for id in pendingWrites { expireWrite(id) }
+    }
+
+    /// Track only IDs. Commands may contain private form data and must never be replayed.
+    func beginWrite(_ callerID: String?) -> String {
+        if pendingWrites.isEmpty { failedInBatch = false }
+        let id = callerID ?? Cmd.newID("save")
+        if callerID != nil { requestedReplies.insert(id) }
+        pendingWrites.insert(id)
+        return id
+    }
+
+    func expireWrite(_ id: String) {
+        guard pendingWrites.remove(id) != nil else { return }
+        failedInBatch = true
+        commandWarning = "上次更改未确认，请核对后重试"
+        if requestedReplies.remove(id) != nil {
+            results[id] = CommandResult(ok: false, text: commandWarning)
+        }
+    }
     @ObservationIgnored private(set) var items: [StatusItemModel] = []
     @ObservationIgnored private(set) var icons: [String: StatusIcon] = [:]
     @ObservationIgnored private var iconRevision = 0
@@ -32,7 +67,7 @@ final class AppStore {
     }
 
     func unread(_ bubbles: [Bubble]) -> [Bubble] {
-        bubbles.filter { readBubbles[$0.readID] != $0.readState }
+        bubbles.filter { $0.needsAttention || readBubbles[$0.readID] != $0.readState }
     }
     /// The last panel model of every provider, so a panel reopens at once.
     private(set) var panels: [String: PanelModel] = [:]
@@ -47,6 +82,8 @@ final class AppStore {
     /// Applies a `state` message. Returns true when the items changed.
     @discardableResult
     func applyState(_ j: JSON) -> Bool {
+        lastState = Date()
+        if !online { online = true; reconnectAt = nil }
         var seen = Set<String>()
         let newItems = j["items"].array
             .filter(\.isObject)
@@ -77,7 +114,7 @@ final class AppStore {
         if let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
             image.size = NSSize(width: CGFloat(rep.pixelsWide) / scale, height: CGFloat(rep.pixelsHigh) / scale)
         }
-        image.isTemplate = true
+        image.isTemplate = j["template"].bool(default: true)
         iconRevision += 1
         icons[key] = StatusIcon(image: image, revision: iconRevision)
         return key
@@ -86,7 +123,18 @@ final class AppStore {
     func applyResult(_ j: JSON) {
         let id = j["id"].string
         guard !id.isEmpty else { return }
-        results[id] = CommandResult(ok: j["ok"].bool, text: j["text"].string)
+        let reply = CommandResult(ok: j["ok"].bool, text: j["text"].string)
+        if pendingWrites.remove(id) != nil {
+            if !reply.ok {
+                failedInBatch = true
+                commandWarning = "更改未保存 · " + reply.text
+            } else if pendingWrites.isEmpty && !failedInBatch { commandWarning = "" }
+            if requestedReplies.remove(id) != nil { results[id] = reply }
+            return
+        }
+        // A reply after a timeout or disconnect cannot confirm the current draft.
+        guard !id.hasPrefix("save-"), results[id] == nil else { return }
+        results[id] = reply
     }
 
     func item(_ key: String) -> StatusItemModel? {

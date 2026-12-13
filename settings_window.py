@@ -2637,6 +2637,9 @@ class SettingsWindow:
         if problems and not self.messagebox.askyesno("有设置未能保存", "\n".join(problems.values()) + "\n\n仍然关闭？",
                                                      parent=self.root):
             return
+        if hasattr(self.app, "slots") and not self.app.slots and not self.app.snapshots:
+            self.root.destroy()
+            return
         self.root.withdraw()
 
     # ----- loop ------------------------------------------------------------------------------------

@@ -146,6 +146,8 @@ class MacMenuTests(unittest.TestCase):
         snapshots = {"claude": quota(left=0.0), "codex": quota("codex")}
         shown, waiting = mac_menu.bar_shown(["claude", "codex"], snapshots, now)
         self.assertEqual((shown, waiting), (["codex"], {"claude": now + 3600}))
+        self.assertEqual(mac_menu.bar_shown(["claude", "codex"], snapshots, now, ["claude"]),
+                         (["claude", "codex"], {}))
         shown, waiting = mac_menu.bar_shown(["claude", "codex"], snapshots, now + 3601)   # past the reset: back
         self.assertEqual((shown, waiting), (["claude", "codex"], {}))
         snapshots["codex"] = quota("codex", week=0.0)

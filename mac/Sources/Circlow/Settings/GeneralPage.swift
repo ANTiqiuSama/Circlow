@@ -8,6 +8,11 @@ struct GeneralPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             PageTitle("常规")
+            let info = Bundle.main.infoDictionary ?? [:]
+            let version = info["CFBundleShortVersionString"] as? String ?? "开发版"
+            let build = info["CFBundleVersion"] as? String ?? "local"
+            let commit = info["CirclowCommit"] as? String ?? "local"
+            NoteText("环流 " + version + "  ·  " + build + "  ·  " + commit)
 
             SectionCard {
                 OptimisticSwitchRow(title: "开机自启", remote: model.startup) { on in
@@ -28,11 +33,23 @@ struct GeneralPage: View {
                 }
             }
 
-            if let codex = model.codex, !codex.rows.isEmpty {
+            if let codex = model.codex {
                 SectionCard(title: "Codex") {
                     ForEach(codex.rows) { row in
                         if row.id > 0 { Hairline() }
                         LabeledValueRow(row: row)
+                    }
+                    OptimisticSwitchRow(title: "发现其他设备的新模型", remote: codex.discover) { on in
+                        actions.send(["cmd": "codex_options", "discover": on])
+                    }
+                    OptimisticSwitchRow(title: "空闲后自动更新并重启 Codex", remote: codex.automatic) { on in
+                        actions.send(["cmd": "codex_options", "auto_update": on])
+                    }.disabled(!codex.discover)
+                    OptimisticSwitchRow(title: "自动跟随新的 Astra 默认模型", remote: codex.follow) { on in
+                        actions.send(["cmd": "codex_options", "follow_model": on])
+                    }
+                    if codex.pending && codex.automatic && !codex.busy {
+                        Button("推迟一小时") { actions.send(["cmd": "codex_options", "snooze": true]) }
                     }
                     if codex.pending || codex.busy {
                         Button {

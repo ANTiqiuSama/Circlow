@@ -31,6 +31,14 @@ struct SettingsRootView: View {
         HStack(spacing: 0) {
             SettingsSidebar()
             SettingsDetailArea()
+                .disabled(!store.online)
+                .safeAreaInset(edge: .bottom) {
+                    if !store.connectionText.isEmpty || !store.pendingWrites.isEmpty {
+                        Text(store.connectionText.isEmpty ? "正在确认保存…" : store.connectionText)
+                            .font(.caption).foregroundStyle(.orange).padding(10)
+                            .frame(maxWidth: .infinity).background(Palette.canvas)
+                    }
+                }
         }
         .background(Palette.canvas)
         .ignoresSafeArea()
