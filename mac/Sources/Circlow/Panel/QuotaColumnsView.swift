@@ -8,9 +8,9 @@ struct PanelTop: View {
     let model: PanelModel
     let grown: Bool
 
-    /// LumaCenter's card: an 82 pt ring in an 86 pt row (PanelRings, PanelAppsBlock).
-    static let ring: CGFloat = 82
-    static let height: CGFloat = 86
+    /// LumaCenter's card: a 70 pt ring in a 74 pt row (PanelRings, PanelAppsBlock).
+    static let ring: CGFloat = 70
+    static let height: CGFloat = 74
 
     var body: some View {
         let readings = PanelTop.readings(model)
@@ -69,7 +69,7 @@ struct QuotaRing: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             let now = context.date.timeIntervalSince1970
             let focus = QuotaRing.focus(columns, now: now)
-            let line = 8 * size / 82
+            let line = 7 * size / 70
             ZStack {
                 if let focus, let fraction = focus.fraction {
                     let color = ringColor(focus)

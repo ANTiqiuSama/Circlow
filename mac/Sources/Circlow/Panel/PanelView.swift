@@ -26,7 +26,7 @@ struct PanelView: View {
     @LocalState private var fading = false
     @LocalState private var pointing = false
 
-    /// LumaCenter's card (PanelCard): 376 pt tall, its chart 144 pt; under
+    /// LumaCenter's card (PanelCard): 361 pt tall, its chart 144 pt; under
     /// the chart 72 pt down to the bottom padding.
     static let chartHeight: CGFloat = 144
     static let footHeight: CGFloat = 72
@@ -42,7 +42,7 @@ struct PanelView: View {
     }
 
     var body: some View {
-        // Two lines at most, so the card keeps LumaCenter's 376 pt.
+        // Two lines at most, so the card keeps LumaCenter's 361 pt.
         let insights = Array(Insight.list(model).prefix(2))
         let stats = statLine
         let tasks = store.unread(model.bubbles)
@@ -52,7 +52,7 @@ struct PanelView: View {
 
             if hasTop {
                 PanelTop(model: model, grown: grown)
-                    .padding(.top, 13)
+                    .padding(.top, 10)
             }
 
             if model.chart?.hasData == true || !stats.isEmpty {
