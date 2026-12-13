@@ -1,292 +1,243 @@
 import SwiftUI
 
-/// The overview's sources as a shelf of covers, every one facing front and
-/// readable at a glance, the most important first.
+/// The overview's sources as a pile of long cards: the most important in
+/// front at the left, the others behind it in priority order, each a little
+/// smaller and darker, stacked toward the lower right with a strip of each
+/// showing past the one in front.
 ///
-/// - Pointing at a cover brings it forward: a little larger, lifted, lit in
-///   its colour. The covers beside it turn toward it, as in Cover Flow, step
-///   back and dim a little, still readable; leaving lays them flat again.
-///   A click opens the cover's detail.
-/// - On appear the covers stand packed in the middle as spines, turned
-///   away, and unfold outward to their places, turning to face front, the
-///   middle ones first.
-/// - The covers share out the width, as many to a row as fit at 136 points
-///   or more (at most 230 each); further rows below, each row centred.
+/// Pointing along the strips leafs through the pile: the cards in front of
+/// the one pointed at fade out until it shows, growing to full size as it
+/// comes up; moving back to the left fades them in again. Which card lies on
+/// which never changes; every card's pose comes from one animated position.
+/// Leaving the pile returns to the front card; a click opens the card that
+/// shows.
+///
+/// The cards are as long as the pile leaves room for and only as tall as
+/// their faces need. When even that has no room, the cards slide flat into
+/// rows.
 struct SourceDeck: View {
     let sources: [SourceQuota]
     let width: CGFloat
     @Environment(SettingsNav.self) private var nav
-    /// The cover under the pointer.
-    @LocalState private var pointed: Int?
+    @LocalState private var focus: Double?
     @LocalState private var grown = false
-    /// 0 while the covers stand packed in the middle, 1 once in place.
-    @LocalState private var unfold = 0.0
     @LocalState private var faces: [String: CGFloat] = [:]
 
-    static let gap: CGFloat = 12
-    static let narrowest: CGFloat = 136
-    static let widest: CGFloat = 230
-    /// Pointing and leaving.
-    static let lean = Animation.spring(response: 0.42, dampingFraction: 0.82)
-    /// The shelf rewrapping as the window changes.
+    static let spacing: CGFloat = 14
+    /// Back to rest, or a step of the screenshot cycle.
+    static let settle = Animation.spring(response: 0.5, dampingFraction: 0.86)
+    /// Following the pointer: quick, so the cards track it as it moves.
+    static let follow = Animation.interactiveSpring(response: 0.3, dampingFraction: 0.88)
+    /// Between the pile and the rows.
     static let restack = Animation.spring(response: 0.55, dampingFraction: 0.84)
+    /// Each card behind is this much smaller than the one in front of it.
+    static let recede = 0.86
+    /// The shortest card the pile uses; shorter, the rows.
+    static let shortest: CGFloat = 380
 
-    /// Whether the shelf takes more than one row (the page below moves along when that changes).
-    static func stacks(width: CGFloat, count: Int) -> Bool {
-        Shelf(width: width, count: count, height: 0).rows > 1
+    /// The pile across `width`: every card's length, the strip each card
+    /// behind shows, and whether there is room for it.
+    struct Pile: Equatable {
+        var count: Int
+        var strip: CGFloat
+        var card: CGFloat
+        var fits: Bool
+
+        init(width: CGFloat, count: Int) {
+            self.count = count
+            strip = count > 1 ? min(max((width * 0.04).rounded(), 26), 44) : 0
+            card = max(width - strip * CGFloat(count - 1), 1)
+            fits = count > 0 && card >= SourceDeck.shortest
+        }
+
+        /// Which card the pointer at `x` brings up, fractional between two:
+        /// the card whose strip it is on, easing to the next across the
+        /// edge between them (so each strip has a stretch where its card
+        /// shows whole); the front card left of the strips.
+        func focus(at x: CGFloat) -> Double {
+            guard count > 1 else { return 0 }
+            let ease = strip * 0.6
+            var focus = 0.0
+            for index in 1..<count {
+                let edge = card + strip * CGFloat(index - 1)
+                let t = Double(min(max((x - edge + ease / 2) / ease, 0), 1))
+                focus += t * t * (3 - 2 * t)
+            }
+            return focus
+        }
     }
 
-    /// Where each cover sits.
-    struct Shelf: Equatable {
-        var count: Int
-        var width: CGFloat
-        var height: CGFloat
+    /// Whether the sources lie in rows rather than a pile.
+    static func stacks(width: CGFloat, count: Int) -> Bool {
+        !Pile(width: width, count: count).fits
+    }
+
+    /// The rows: as many columns of at least 300 points as fit, in tray order.
+    struct Rows: Equatable {
         var columns: Int
         var card: CGFloat
+        var height: CGFloat
+        var count: Int
 
         init(width: CGFloat, count: Int, height: CGFloat) {
             self.count = count
-            self.width = width
             self.height = height
-            columns = max(1, min(count, Int((width + SourceDeck.gap) / (SourceDeck.narrowest + SourceDeck.gap))))
-            card = min(SourceDeck.widest, (width - SourceDeck.gap * CGFloat(columns - 1)) / CGFloat(columns))
+            columns = max(1, min(count, Int((width + SourceDeck.spacing) / (300 + SourceDeck.spacing))))
+            card = (width - SourceDeck.spacing * CGFloat(columns - 1)) / CGFloat(columns)
         }
 
-        var rows: Int { count == 0 ? 0 : (count + columns - 1) / columns }
-        var total: CGFloat { CGFloat(rows) * height + CGFloat(max(rows - 1, 0)) * SourceDeck.gap }
-
-        func row(_ index: Int) -> Int { index / columns }
-        func column(_ index: Int) -> Int { index % columns }
-
-        /// How many covers lie in `row`.
-        func length(_ row: Int) -> Int { min(columns, count - row * columns) }
-
-        func origin(_ index: Int) -> CGPoint {
-            let row = row(index), length = CGFloat(length(row))
-            let start = (width - (length * card + (length - 1) * SourceDeck.gap)) / 2
-            return CGPoint(x: start + CGFloat(column(index)) * (card + SourceDeck.gap),
-                           y: CGFloat(row) * (height + SourceDeck.gap))
+        var total: CGFloat {
+            let rows = (count + columns - 1) / columns
+            return CGFloat(rows) * height + CGFloat(max(rows - 1, 0)) * SourceDeck.spacing
         }
 
-        /// The cover under `point`, gaps included, so the pointer moving
-        /// along the row never falls between two.
-        func index(at point: CGPoint) -> Int? {
-            guard height > 0, point.y >= 0 else { return nil }
-            let row = Int(point.y / (height + SourceDeck.gap))
-            guard row < rows else { return nil }
-            let first = row * columns, length = length(row)
-            let start = origin(first).x
-            let column = Int(((point.x - start + SourceDeck.gap / 2) / (card + SourceDeck.gap)).rounded(.down))
-            guard column >= 0, column < length else { return nil }
-            return first + column
+        func origin(_ slot: Int) -> CGPoint {
+            CGPoint(x: CGFloat(slot % columns) * (card + SourceDeck.spacing),
+                    y: CGFloat(slot / columns) * (height + SourceDeck.spacing))
+        }
+
+        func slot(at point: CGPoint) -> Int? {
+            guard point.x >= 0, point.y >= 0 else { return nil }
+            let column = Int(point.x / (card + SourceDeck.spacing))
+            let row = Int(point.y / (height + SourceDeck.spacing))
+            let slot = row * columns + column
+            guard column < columns, slot < count else { return nil }
+            let origin = origin(slot)
+            return point.x - origin.x <= card && point.y - origin.y <= height ? slot : nil
         }
     }
 
+    /// The card that shows while the pointer is elsewhere: the first, the most important.
+    private var resting: Double { DevHooks.deck.flatMap { Double($0) } ?? 0 }
+
     var body: some View {
-        let height = max(faces.values.max() ?? 180, 120)
-        let shelf = Shelf(width: width, count: sources.count, height: height)
-        let lit = DevHooks.deck.flatMap { Int($0) } ?? pointed
+        let pile = Pile(width: width, count: sources.count)
+        let stacked = !pile.fits
+        // As tall as the tallest face, nothing left blank under it.
+        let height = max(faces.values.max() ?? 110, 60)
+        let rows = Rows(width: width, count: sources.count, height: height)
+        let current = min(max(focus ?? resting, 0), Double(sources.count - 1))
+        let front = Int(current.rounded())
         ZStack(alignment: .topLeading) {
             ForEach(Array(sources.enumerated()), id: \.element.key) { index, source in
                 let color = Color.hex(source.color, Palette.text)
-                let mine = lit.map { shelf.row($0) == shelf.row(index) } ?? false
-                let lean = mine ? Double(shelf.column(index) - shelf.column(lit ?? index)) : 0
-                SourceCover(source: source, grown: grown)
-                    .frame(width: shelf.card)
+                let pointed = focus != nil && index == front
+                SourceCardFace(source: source, grown: grown, hovering: pointed)
                     .fixedSize(horizontal: false, vertical: true)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { faces[source.key] = $0 }
-                    .frame(width: shelf.card, height: height, alignment: .top)
-                    .background { CoverCard(color: color, working: source.working, lit: lit == index) }
-                    .modifier(ShelfPose(
-                        lean: lean,
-                        active: lit == nil ? 0 : (mine ? 1 : 0.4),
-                        unfold: unfold,
-                        spot: Double(shelf.column(index)) - Double(shelf.length(shelf.row(index)) - 1) / 2,
-                        origin: shelf.origin(index), middle: width / 2, card: shelf.card,
-                        glow: color, lit: lit == index))
-                    .zIndex(lit == index ? 2 : -abs(lean))
+                    .modifier(PilePose(focus: current, rows: stacked ? 1 : 0, index: index, pile: pile,
+                                       height: height, slot: rows.origin(index), slotWidth: rows.card,
+                                       color: color, tint: source.working ? color : nil,
+                                       fill: pointed ? Palette.surfaceHi : Palette.surface))
+                    .zIndex(-Double(index))
                     .allowsHitTesting(false)
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(.isButton)
             }
         }
-        .frame(width: width, height: shelf.total, alignment: .topLeading)
+        .frame(width: width, height: stacked ? rows.total : height, alignment: .topLeading)
         .contentShape(Rectangle())
         .onContinuousHover { phase in
+            guard DevHooks.deck == nil else { return }      // screenshots: the pointer is ignored
             switch phase {
             case .active(let point):
-                let next = shelf.index(at: point)
-                if next != pointed { withAnimation(Self.lean) { pointed = next } }
+                if stacked {
+                    let next = rows.slot(at: point).map(Double.init)
+                    withAnimation(.snappy(duration: 0.18)) { focus = next }
+                } else {
+                    withAnimation(focus == nil ? Self.settle : Self.follow) { focus = pile.focus(at: point.x) }
+                }
             case .ended:
-                withAnimation(Self.lean) { pointed = nil }
+                withAnimation(Self.settle) { focus = nil }
             }
         }
         .onTapGesture {
-            guard let lit, sources.indices.contains(lit) else { return }
-            nav.showDetail(sources[lit].key)
+            guard !stacked || focus != nil else { return }
+            nav.showDetail(sources[front].key)
         }
+        .animation(Self.restack, value: stacked)
         .accessibilityElement(children: .contain)
+        // As wide as the page offers, never holding it wider: the pile is
+        // laid out for the width it is given and follows the window down.
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .task { await run() }
+        .task { await run(pile) }
     }
 
-    private func run() async {
+    private func run(_ pile: Pile) async {
         try? await Task.sleep(nanoseconds: 120_000_000)
         grown = true
-        withAnimation(.spring(response: 1.1, dampingFraction: 0.86)) { unfold = 1 }
-        guard DevHooks.deck == "cycle" else { return }
-        try? await Task.sleep(nanoseconds: 1_400_000_000)
-        while !Task.isCancelled {
-            for next in sources.indices.map(Optional.some) + [nil] {
-                withAnimation(Self.lean) { pointed = next }
-                try? await Task.sleep(nanoseconds: 900_000_000)
-                if Task.isCancelled { return }
+        switch DevHooks.deck {
+        case "cycle":
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                let next = ((focus ?? resting).rounded() + 1).truncatingRemainder(dividingBy: Double(sources.count))
+                withAnimation(Self.settle) { focus = next }
             }
+        case "sweep":
+            // A pointer gliding along the strips and back, for screenshots of the live poses.
+            let start = pile.card - pile.strip, span = pile.strip * CGFloat(pile.count)
+            var tick = 0.0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 33_000_000)
+                tick += 1
+                let x = start + span * CGFloat(0.5 - 0.5 * cos(tick / 150 * 2 * .pi))
+                withAnimation(Self.follow) { focus = pile.focus(at: x) }
+            }
+        default:
+            break
         }
     }
 }
 
-/// A source as a cover: its name beside its ring on top, its windows
-/// under them.
-private struct SourceCover: View {
-    let source: SourceQuota
-    let grown: Bool
-
-    var body: some View {
-        let color = Color.hex(source.color, Palette.text)
-        VStack(alignment: .leading, spacing: 9) {
-            // The name (and its state) beside the ring, so the windows start high.
-            HStack(alignment: .center, spacing: 6) {
-                VStack(alignment: .leading, spacing: 3) {
-                    // The ring and the card's wash carry the colour; the name has the room.
-                    Text(source.name)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Palette.text)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    if !source.note.isEmpty {
-                        Text(source.note)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(source.warn ? Palette.warning : (source.working ? color : Palette.text3))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                }
-                .layoutPriority(1)
-                Spacer(minLength: 0)
-                if !source.rows.isEmpty {
-                    QuotaRing(columns: source.ringColumns, grown: grown, size: 44)
-                }
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(Self.groups(source.rows), id: \.name) { group in
-                    if group.titled {
-                        Text(group.name)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(Palette.text3)
-                            .lineLimit(1)
-                    }
-                    ForEach(group.rows) { row in
-                        RowReading(row: row, color: Color.hex(source.shade(row.id), Palette.text),
-                                   compact: true, grown: grown)
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 11)
-    }
-
-    /// The windows by model: a source quoting several models ("Claude/GPT ·
-    /// 5 小时", "Gemini · 5 小时") gets each model's name once above its
-    /// windows, which then read "5 小时", "7 天"; a single model's stay as they are.
-    static func groups(_ rows: [QuotaRow]) -> [(name: String, titled: Bool, rows: [QuotaRow])] {
-        let split = rows.map { row -> (String, QuotaRow) in
-            guard let cut = row.label.range(of: " · ") else { return ("", row) }
-            var short = row
-            short.label = String(row.label[cut.upperBound...])
-            return (String(row.label[..<cut.lowerBound]), short)
-        }
-        let names = split.map(\.0).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        guard names.count > 1 else { return [("", false, rows)] }
-        return names.map { name in (name, !name.isEmpty, split.filter { $0.0 == name }.map(\.1)) }
-    }
-}
-
-/// A cover's card: the source's colour washed from the top, a faint rim,
-/// lit in its colour while pointed at.
-private struct CoverCard: View {
+/// One card's pose in a pile showing card `focus` (fractional between two),
+/// `rows` of the way from the pile to its slot in the rows. Animated, so the
+/// cards fade and grow smoothly as the pointer moves, and flatten into rows
+/// (and back) as the window narrows (and widens).
+private struct PilePose: ViewModifier, Animatable {
+    var focus: Double
+    var rows: Double
+    let index: Int
+    let pile: SourceDeck.Pile
+    let height: CGFloat
+    let slot: CGPoint
+    let slotWidth: CGFloat
     let color: Color
-    let working: Bool
-    let lit: Bool
+    let tint: Color?
+    let fill: Color
 
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(lit ? Palette.surfaceHi : Palette.surface)
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(LinearGradient(colors: [color.opacity(lit ? 0.34 : (working ? 0.22 : 0.14)), .clear],
-                                     startPoint: .top, endPoint: .center))
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(lit ? color.opacity(0.55) : Color.white.opacity(0.07), lineWidth: lit ? 1 : 0.5)
-        }
+    var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(focus, rows) }
+        set { focus = newValue.first; rows = newValue.second }
     }
-}
-
-/// One cover's pose on the shelf, animated as a whole so the turns and
-/// shifts glide as the pointer moves from cover to cover.
-///
-/// - `lean`: how many places the cover lies from the pointed one in its
-///   row (0 for that one), `active` how much the pointing shows (0 with
-///   nothing pointed at, less for covers on other rows).
-/// - `unfold`: 0 with the covers packed in the middle and turned away, 1 in
-///   place; `spot` is the cover's place from the row's middle, so the
-///   middle ones arrive first.
-private struct ShelfPose: ViewModifier, Animatable {
-    var lean: Double
-    var active: Double
-    var unfold: Double
-    let spot: Double
-    let origin: CGPoint
-    let middle: CGFloat
-    let card: CGFloat
-    let glow: Color
-    let lit: Bool
-
-    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, Double> {
-        get { AnimatablePair(AnimatablePair(lean, active), unfold) }
-        set { lean = newValue.first.first; active = newValue.first.second; unfold = newValue.second }
-    }
-
-    static func ease(_ t: Double) -> Double { t * t * (3 - 2 * t) }
 
     func body(content: Content) -> some View {
-        // Pointing: the pointed cover forward, the others turned toward it.
-        let side: Double = lean < 0 ? -1 : 1
-        let near = min(abs(lean), 1), far = max(abs(lean) - 1, 0)
-        let angle = -side * (14 * near + 3 * min(far, 2)) * active
-        let scale = 1 + (0.06 * (1 - near) - 0.06 * near) * active
-        // Away from the pointed cover, to make room for it; the turn's
-        // perspective already widens the outer edges, so only a little.
-        let shift = side * (6 * near + 2 * min(far, 2)) * active
-        let lift = -5 * (1 - near) * active
-        let shade = min(0.3, 0.16 * near + 0.05 * far) * active
-
-        // Unfolding: middle ones first, each from the middle, turned away, to its place.
-        let delay = min(abs(spot) * 0.14, 0.5)
-        let t = Self.ease(min(max((unfold - delay) / (1 - delay), 0), 1))
-        let place = Double(origin.x) + Double(card) / 2
-        let x = Double(middle) + (place - Double(middle)) * t
-        let turnAway = spot == 0 ? 0 : (spot < 0 ? 1.0 : -1.0) * 72 * (1 - t)
-
+        let pileShare = 1 - rows
+        // How far behind the card that shows this card lies, and how far it
+        // has faded out in front of it.
+        let depth = max(Double(index) - focus, 0)
+        let faded = min(max(focus - Double(index), 0), 1)
+        let scale = pow(SourceDeck.recede, depth)
         content
+            // A card behind shows only its colour; its face comes in as it comes up.
+            .opacity(1 - 0.92 * min(depth, 1) * pileShare)
+            .frame(width: pile.card * pileShare + slotWidth * rows, height: height, alignment: .topLeading)
+            .surfaceCard(radius: 18, tint: tint, fill: fill)
             .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(shade))
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color.black.opacity(pileShare * min(0.5, 0.14 * depth)))
             }
-            .shadow(color: lit ? glow.opacity(0.35 * active) : .black.opacity(0.3),
-                    radius: lit ? 18 : 8, x: 0, y: lit ? 8 : 4)
-            .rotation3DEffect(.degrees(angle + turnAway), axis: (x: 0, y: 1, z: 0), anchor: .center, perspective: 0.5)
-            .scaleEffect(scale * (0.9 + 0.1 * t))
-            .offset(x: CGFloat(x + shift) - card / 2, y: origin.y + CGFloat(lift))
-            .opacity(0.25 + 0.75 * min(t * 1.6, 1))
+            // A card behind shows its colour on the strip past the one in front.
+            .overlay(alignment: .trailing) {
+                Capsule()
+                    .fill(color.opacity(0.85))
+                    .frame(width: 3, height: height * 0.42)
+                    .padding(.trailing, 8)
+                    .opacity(pileShare * min(depth, 1))
+            }
+            // Smaller toward the lower right, the right edge on its strip.
+            .scaleEffect(1 + (scale - 1) * pileShare, anchor: UnitPoint(x: 1, y: 0.8))
+            .shadow(color: .black.opacity(0.35 * pileShare), radius: 10, x: 4, y: 4)
+            .opacity(1 - faded * pileShare)
+            .offset(x: pile.strip * CGFloat(index) * pileShare + slot.x * rows, y: slot.y * rows)
     }
 }
