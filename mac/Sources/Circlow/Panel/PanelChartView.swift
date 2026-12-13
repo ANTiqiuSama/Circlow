@@ -29,6 +29,8 @@ struct PanelChartView: View {
     /// The well's inner width (the legend wraps to it).
     var width: CGFloat = PanelChartView.width
     var plotHeight: CGFloat = PanelChartView.plotHeight
+    /// Lines that draw themselves in and glow, as the overview's (GlowBurnPlot).
+    var glow = false
 
     @LocalState private var settled = false
 
@@ -44,7 +46,11 @@ struct PanelChartView: View {
                 TimelineView(.animation(minimumInterval: 1.0 / 30, paused: settled)) { context in
                     let base = Burn.View(start: chart.start, end: chart.end, now: chart.now)
                     let view = Burn.dwell(base, rested: context.date.timeIntervalSince(opened), lines: lines)
-                    BurnPlot(lines: lines, view: view)
+                    if glow {
+                        GlowBurnPlot(lines: lines, view: view)
+                    } else {
+                        BurnPlot(lines: lines, view: view)
+                    }
                 }
                 .frame(height: plotHeight)
                 .task(id: TaskKey(opened: opened, start: chart.start, now: chart.now)) {
@@ -134,6 +140,8 @@ struct PanelChartView: View {
 private struct BurnPlot: View {
     let lines: [ChartSeries]
     let view: Burn.View
+    /// Only the levels, resets and clock: GlowBurnPlot draws the lines over them.
+    var axesOnly = false
 
     var body: some View {
         Canvas { context, size in
@@ -170,6 +178,11 @@ private struct BurnPlot: View {
         for reset in resets where view.start <= reset && reset <= view.end {
             context.stroke(vertical(X(reset), top, bottom), with: .color(Self.grid.opacity(70 / 255)),
                            style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+        }
+
+        if axesOnly {
+            clock(in: &context, X: X, left: left, right: size.width, bottom: bottom, axisRow: axisRow)
+            return
         }
 
         // Fills under the sources in use (lighter when several overlap), then
@@ -258,6 +271,207 @@ private struct BurnPlot: View {
             if index == 0 { path.move(to: p) } else { path.addLine(to: p) }
         }
         return path
+    }
+}
+
+// MARK: The glowing plot (the overview's)
+
+/// The same lines as BurnPlot over its levels and clock, drawn as views so
+/// they can move: on appear each line draws itself from the left, its fill
+/// sweeping in under it, the pace carried forward fading in after it and
+/// the last reading's dot springing up and breathing. The pointer lights
+/// the line nearest it (a glow and a fill), dims the others and marks its
+/// reading under the pointer with a dot on a faint rule.
+private struct GlowBurnPlot: View {
+    let lines: [ChartSeries]
+    let view: Burn.View
+    @LocalState private var drawn = false
+    @LocalState private var pointer: CGPoint?
+
+    private struct Drawn: Identifiable {
+        var id: Int
+        var line: ChartSeries
+        var history: [CGPoint]
+        var projection: [CGPoint]
+        var exhausts: CGPoint?
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let right = geo.size.width - 30, top: CGFloat = 5, bottom = geo.size.height - 13
+            let items = layout(right: right, top: top, bottom: bottom)
+            let lit = pointer.flatMap { nearest(items, to: $0) }
+            ZStack(alignment: .topLeading) {
+                BurnPlot(lines: lines, view: view, axesOnly: true)
+                ForEach(Array(items.reversed())) { item in
+                    lineView(item, lit: lit, bottom: bottom, right: right)
+                        .zIndex(item.id == lit ? 1 : (item.line.idle ? -1 : 0))
+                }
+                if let pointer, let lit, let item = items.first(where: { $0.id == lit }),
+                   let level = Self.level(item.history + item.projection, at: pointer.x) {
+                    let color = Color.hex(item.line.color)
+                    Path { path in
+                        path.move(to: CGPoint(x: pointer.x, y: top))
+                        path.addLine(to: CGPoint(x: pointer.x, y: bottom))
+                    }
+                    .stroke(color.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                    Circle().fill(color).frame(width: 7, height: 7)
+                        .shadow(color: color, radius: 5)
+                        .position(x: pointer.x, y: level)
+                }
+                Color.clear
+                    .contentShape(Rectangle())
+                    .frame(width: right, height: bottom)
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let point): pointer = point
+                        case .ended: pointer = nil
+                        }
+                    }
+            }
+            .animation(.smooth(duration: 0.22), value: lit)
+        }
+        .task {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            drawn = true
+        }
+    }
+
+    @ViewBuilder
+    private func lineView(_ item: Drawn, lit: Int?, bottom: CGFloat, right: CGFloat) -> some View {
+        let color = Color.hex(item.line.color)
+        let delay = 0.08 * Double(item.id)
+        let focused = lit == item.id
+        let dimmed = lit != nil && !focused
+        if item.line.idle {
+            GlowLine(points: item.history)
+                .trim(from: 0, to: drawn ? 1 : 0)
+                .stroke(color.opacity(dimmed ? 0.12 : Burn.idleAlpha * 0.7), lineWidth: 1)
+                .animation(.easeInOut(duration: 1.0).delay(delay), value: drawn)
+        } else {
+            let fill = focused ? 0.34 : (dimmed ? 0.04 : 0.16)
+            GlowArea(points: item.history, floor: bottom)
+                .fill(LinearGradient(colors: [color.opacity(fill), color.opacity(0)], startPoint: .top, endPoint: .bottom))
+                .mask(alignment: .leading) { Rectangle().frame(width: drawn ? right + 4 : 0) }
+                .animation(.easeOut(duration: 1.1).delay(delay + 0.1), value: drawn)
+            if item.projection.count >= 2 {
+                GlowLine(points: item.projection)
+                    .stroke(color.opacity(dimmed ? 0.2 : 0.75),
+                            style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [4, 4]))
+                    .opacity(drawn ? 1 : 0)
+                    .animation(.easeOut(duration: 0.5).delay(delay + 1.0), value: drawn)
+            }
+            GlowLine(points: item.history)
+                .trim(from: 0, to: drawn ? 1 : 0)
+                .stroke(color.opacity(dimmed ? 0.3 : 1),
+                        style: StrokeStyle(lineWidth: focused ? 2.4 : 1.8, lineCap: .round, lineJoin: .round))
+                .shadow(color: color.opacity(dimmed ? 0 : (focused ? 0.9 : 0.5)), radius: focused ? 6 : 3)
+                .animation(.easeInOut(duration: 1.0).delay(delay), value: drawn)
+            if let exhausts = item.exhausts {
+                // Where it runs out: a ring on the floor, in its colour.
+                Circle().strokeBorder(color.opacity(dimmed ? 0.25 : 0.85), lineWidth: 1.4)
+                    .frame(width: 8, height: 8)
+                    .position(exhausts)
+                    .opacity(drawn ? 1 : 0)
+                    .animation(.easeOut(duration: 0.4).delay(delay + 1.3), value: drawn)
+            }
+            if let end = item.history.last {
+                PulseDot(color: color, live: !dimmed)
+                    .position(end)
+                    .opacity(drawn ? (dimmed ? 0.4 : 1) : 0)
+                    .scaleEffect(drawn ? 1 : 0.2)
+                    .animation(.spring(response: 0.45, dampingFraction: 0.6).delay(delay + 0.95), value: drawn)
+            }
+        }
+    }
+
+    private func layout(right: CGFloat, top: CGFloat, bottom: CGFloat) -> [Drawn] {
+        let span = max(1, view.end - view.start)
+        let pieces = lines.map { (line: $0, points: Burn.points($0, in: view)) }
+        let fitted = Burn.axisValues(pieces.map { ($0.line, $0.points.history) })
+        let axis = view.axis ?? Burn.scale(fitted)
+        func X(_ t: Double) -> CGFloat { right * CGFloat((t - view.start) / span) }
+        func Y(_ r: Double) -> CGFloat { top + (bottom - top) * CGFloat(axis.position(r)) }
+        return pieces.enumerated().compactMap { index, piece in
+            guard piece.points.history.count >= 2 else { return nil }
+            let exhausts = piece.points.exhausts.flatMap { at in
+                view.start <= at && at <= view.end ? CGPoint(x: X(at), y: Y(0)) : nil
+            }
+            return Drawn(id: index, line: piece.line,
+                         history: piece.points.history.map { CGPoint(x: X($0.time), y: Y($0.value)) },
+                         projection: Burn.curve(piece.points.projection).map { CGPoint(x: X($0.time), y: Y($0.value)) },
+                         exhausts: exhausts)
+        }
+    }
+
+    /// The line in use nearest the pointer, within reach.
+    private func nearest(_ items: [Drawn], to point: CGPoint) -> Int? {
+        var best: (Int, CGFloat)?
+        for item in items where !item.line.idle {
+            guard let level = Self.level(item.history + item.projection, at: point.x) else { continue }
+            let distance = abs(level - point.y)
+            if best == nil || distance < best!.1 { best = (item.id, distance) }
+        }
+        return best.flatMap { $0.1 < 30 ? $0.0 : nil }
+    }
+
+    /// The line's height at `x`, or nil outside it.
+    private static func level(_ points: [CGPoint], at x: CGFloat) -> CGFloat? {
+        guard let first = points.first, let last = points.last, first.x <= x, x <= last.x else { return nil }
+        for (a, b) in zip(points, points.dropFirst()) where x <= b.x {
+            let t = b.x > a.x ? (x - a.x) / (b.x - a.x) : 0
+            return a.y + (b.y - a.y) * t
+        }
+        return last.y
+    }
+}
+
+/// A line's last reading: a dot on a dark rim, breathing a ring while live.
+private struct PulseDot: View {
+    let color: Color
+    let live: Bool
+    @LocalState private var pulse = false
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(color.opacity(0.7), lineWidth: 1)
+                .frame(width: 14, height: 14)
+                .scaleEffect(pulse ? 1.7 : 0.5)
+                .opacity(live ? (pulse ? 0 : 0.9) : 0)
+            Circle().fill(Palette.surface).frame(width: 9, height: 9)
+            Circle().fill(color).frame(width: 5.5, height: 5.5)
+                .shadow(color: color, radius: 3)
+        }
+        .onAppear {
+            withAnimation(.easeOut(duration: 1.8).repeatForever(autoreverses: false)) { pulse = true }
+        }
+    }
+}
+
+private struct GlowLine: Shape {
+    let points: [CGPoint]
+
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            guard let first = points.first else { return }
+            path.move(to: first)
+            for point in points.dropFirst() { path.addLine(to: point) }
+        }
+    }
+}
+
+private struct GlowArea: Shape {
+    let points: [CGPoint]
+    let floor: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            guard let first = points.first, let last = points.last else { return }
+            path.move(to: CGPoint(x: first.x, y: floor))
+            for point in points { path.addLine(to: point) }
+            path.addLine(to: CGPoint(x: last.x, y: floor))
+            path.closeSubpath()
+        }
     }
 }
 

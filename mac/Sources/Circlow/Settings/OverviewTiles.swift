@@ -25,7 +25,7 @@ struct QuotaOutlookCard: View {
             .fixedSize(horizontal: false, vertical: true)
             if let burn, burn.hasData {
                 // The chart well pads 12 on each side; the legend wraps to what is left.
-                PanelChartView(chart: burn, stats: [], opened: opened, width: max(200, inner - 24), plotHeight: 150)
+                PanelChartView(chart: burn, stats: [], opened: opened, width: max(200, inner - 24), plotHeight: 150, glow: true)
             }
         }
         .padding(16)

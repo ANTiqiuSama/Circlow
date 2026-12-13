@@ -22,6 +22,8 @@ struct SourceDeck: View {
     @LocalState private var focus: Double?
     /// Where the pointer was when the flow last moved (or the pointer came in).
     @LocalState private var anchor: CGFloat?
+    /// Returning to rest after the pointer left, unless it comes back first.
+    @LocalState private var leaving: Task<Void, Never>?
     @LocalState private var grown = false
     /// 0 while the covers still lie behind the middle one, 1 once fanned out.
     @LocalState private var spread = 0.0
@@ -32,7 +34,7 @@ struct SourceDeck: View {
     /// Back to rest, or a step of the screenshot cycle.
     static let settle = Animation.spring(response: 0.55, dampingFraction: 0.84)
     /// From one cover to the next.
-    static let follow = Animation.spring(response: 0.5, dampingFraction: 0.82)
+    static let follow = Animation.spring(response: 0.46, dampingFraction: 0.92)
     /// Between the flow and the rows.
     static let restack = Animation.spring(response: 0.55, dampingFraction: 0.84)
 
@@ -41,7 +43,7 @@ struct SourceDeck: View {
     /// How large the covers beside the middle one are (they sit further back).
     static let sideScale: CGFloat = 0.84
     /// How much of a cover's height its reflection shows.
-    static let reflection: CGFloat = 0.34
+    static let reflection: CGFloat = 0.16
 
     /// Whether the sources lie in rows rather than a flow.
     static func stacks(width: CGFloat, count: Int) -> Bool {
@@ -166,13 +168,13 @@ struct SourceDeck: View {
                                      center: .center, startRadius: 0, endRadius: layout.card * 0.75))
                 .frame(width: layout.card * 1.7, height: 70)
                 .blur(radius: 18)
-                .offset(x: layout.middle - layout.card * 0.85, y: 14 + height - 40)
+                .offset(x: layout.middle - layout.card * 0.85, y: 8 + height - 46)
                 .opacity(spread)
                 .animation(.smooth(duration: 0.5), value: front)
             ForEach(Array(sources.enumerated()), id: \.element.key) { index, source in
                 let color = Color.hex(source.color, Palette.text)
                 let slot = Double(slots[index] ?? 0)
-                VStack(spacing: 3) {
+                VStack(spacing: 1) {
                     SourceCover(source: source, grown: grown)
                         .frame(width: layout.card)
                         .fixedSize(horizontal: false, vertical: true)
@@ -196,16 +198,25 @@ struct SourceDeck: View {
                 .accessibilityAddTraits(.isButton)
             }
         }
-        .frame(width: width, height: 14 + height + reflection, alignment: .topLeading)
+        .frame(width: width, height: 8 + height + reflection, alignment: .topLeading)
         .contentShape(Rectangle())
         .onContinuousHover { phase in
             guard DevHooks.deck == nil else { return }      // screenshots: the pointer is ignored
             switch phase {
             case .active(let point):
-                track(point.x, layout: layout, from: current)
+                leaving?.cancel()
+                leaving = nil
+                track(point.x, layout: layout, resting: resting)
             case .ended:
+                // Brushing past the deck's top or bottom edge mid-sweep
+                // keeps the cover; only staying away returns to rest.
                 anchor = nil
-                withAnimation(Self.settle) { focus = nil }
+                leaving?.cancel()
+                leaving = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    guard !Task.isCancelled else { return }
+                    withAnimation(Self.settle) { focus = nil }
+                }
             }
         }
         .onTapGesture { nav.showDetail(sources[front].key) }
@@ -217,13 +228,15 @@ struct SourceDeck: View {
     /// The pointer at `x`: once it has moved a stride from where the flow
     /// last moved, the next cover that way comes to the middle. At either
     /// end the anchor follows the pointer, so turning back moves at once.
-    private func track(_ x: CGFloat, layout: Flow, from current: Double) {
+    private func track(_ x: CGFloat, layout: Flow, resting: Double) {
         guard let start = anchor else { anchor = x; return }
         let moved = x - start
         guard abs(moved) >= layout.stride else { return }
-        let target = min(max(current.rounded() + (moved > 0 ? 1 : -1), 0), Double(sources.count - 1))
+        // From the cover in front now (the state, not a value captured earlier).
+        let current = (focus ?? resting).rounded()
+        let target = min(max(current + (moved > 0 ? 1 : -1), 0), Double(sources.count - 1))
         anchor = x
-        guard target != current.rounded() else { return }
+        guard target != current else { return }
         withAnimation(Self.follow) { focus = target }
     }
 
@@ -246,8 +259,7 @@ struct SourceDeck: View {
                 try? await Task.sleep(nanoseconds: 33_000_000)
                 tick += 1
                 let x = layout.width * CGFloat(0.5 + 0.5 * sin(tick / 150 * 2 * .pi))
-                let current = min(max(focus ?? resting, 0), Double(sources.count - 1))
-                track(x, layout: layout, from: current)
+                track(x, layout: layout, resting: resting)
             }
         default:
             break
@@ -419,7 +431,7 @@ private struct CoverPose: ViewModifier, Animatable {
                               anchor: UnitPoint(x: 0.5, y: 0.35), perspective: 0.62)
             .scaleEffect(scale, anchor: UnitPoint(x: 0.5, y: 0.35))
             .shadow(color: .black.opacity(0.5), radius: 16, x: 0, y: 10)
-            .offset(x: CGFloat(centre) - flow.card / 2, y: 14)
+            .offset(x: CGFloat(centre) - flow.card / 2, y: 8)
             // Behind the middle cover until fanned out; gone well past the ends.
             .opacity(abs(offset) > 6.5 ? 0 : (abs(offset) < 0.5 ? 1 : spread))
     }
