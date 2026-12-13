@@ -17,7 +17,7 @@ struct PanelTop: View {
         HStack(alignment: .top, spacing: 14) {
             QuotaRing(columns: model.columns, grown: grown, size: Self.ring)
             if !readings.isEmpty {
-                // LumaCenter's readings: caption, the 36 pt figure under it, the bar at 62 pt.
+                // LumaCenter's readings: caption, the 36 pt figure under it, the bar level with the ring's bottom.
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(readings) { reading in
                         ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
@@ -200,8 +200,9 @@ struct ReadingColumn: View {
     let grown: Bool
 
     static let bar: CGFloat = 4
-    /// Where the bar sits, as LumaCenter's.
-    static let barTop: CGFloat = 62
+    /// Where the bar sits, as LumaCenter's: its lower edge level with the
+    /// ring's (the readings sit 1 pt lower).
+    static let barTop: CGFloat = PanelTop.ring - bar - 1
 
     var body: some View {
         let color = Color.hex(column.color, Palette.text2)
