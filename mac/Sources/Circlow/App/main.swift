@@ -37,10 +37,11 @@ private func engineStateSmoke() -> Bool {
     return state.commandWarning.isEmpty && state.results[retry]?.ok == true && state.pendingWrites.isEmpty
 }
 
-// No system blue anywhere: this app's menus, selections and any system
-// control use the graphite accent (its own defaults domain; read by AppKit
-// when the application starts).
-UserDefaults.standard.set(-1, forKey: "AppleAccentColor")
+// Text selections are graphite, not system blue (this app's own defaults
+// domain; read by AppKit when the application starts). The accent itself
+// stays the system's: a graphite accent (AppleAccentColor -1) also turns
+// the window's traffic lights grey. Earlier builds wrote it, so clear it.
+UserDefaults.standard.removeObject(forKey: "AppleAccentColor")
 UserDefaults.standard.set("0.847059 0.847059 0.862745 Graphite", forKey: "AppleHighlightColor")
 
 MainActor.assumeIsolated {
