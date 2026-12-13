@@ -380,7 +380,7 @@ private struct GlowBurnPlot: View {
                 .stroke(color.opacity(dimmed ? 0.12 : Burn.idleAlpha * 0.7), lineWidth: 1)
                 .animation(.easeInOut(duration: 1.0).delay(delay), value: drawn)
         } else {
-            let fill = focused ? 0.34 : (dimmed ? 0.04 : 0.16)
+            let fill = focused ? 0.42 : (dimmed ? 0.05 : 0.28)
             GlowArea(points: item.history, floor: bottom)
                 .fill(LinearGradient(colors: [color.opacity(fill), color.opacity(0)], startPoint: .top, endPoint: .bottom))
                 .mask(alignment: .leading) { Rectangle().frame(width: drawn ? right + 4 : 0) }
