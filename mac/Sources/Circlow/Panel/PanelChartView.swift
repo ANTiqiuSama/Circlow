@@ -29,6 +29,9 @@ struct PanelChartView: View {
     /// The well's inner width (the legend wraps to it).
     var width: CGFloat = PanelChartView.width
     var plotHeight: CGFloat = PanelChartView.plotHeight
+    /// The whole well's height, when it is fixed (the panel: LumaCenter's
+    /// 144 pt chart); the plot takes what the legend leaves.
+    var wellHeight: CGFloat? = nil
     /// Lines that draw themselves in and glow, as the overview's (GlowBurnPlot).
     var glow = false
 
@@ -52,7 +55,8 @@ struct PanelChartView: View {
                         BurnPlot(lines: lines, view: view)
                     }
                 }
-                .frame(height: plotHeight)
+                .frame(minHeight: wellHeight == nil ? plotHeight : 40, idealHeight: plotHeight,
+                       maxHeight: wellHeight == nil ? plotHeight : .infinity)
                 .task(id: TaskKey(opened: opened, start: chart.start, now: chart.now)) {
                     let base = (chart.now - chart.start) / 60
                     let left = opened.timeIntervalSinceNow + Burn.duration(base: base) + 0.1
@@ -64,6 +68,7 @@ struct PanelChartView: View {
             }
         }
         .padding(EdgeInsets(top: 8, leading: 12, bottom: 6, trailing: 12))
+        .frame(height: wellHeight, alignment: .top)
         .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 

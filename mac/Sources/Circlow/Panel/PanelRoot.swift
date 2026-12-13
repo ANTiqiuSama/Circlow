@@ -29,7 +29,7 @@ struct PanelRoot: View {
         }
         .padding(.horizontal, 18)
         .padding(.top, 15)
-        .padding(.bottom, 14)
+        .padding(.bottom, 10)
         .frame(width: PanelMetrics.width)
         .fixedSize(horizontal: false, vertical: true)
         .modifier(FirstClicks())

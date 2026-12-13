@@ -8,23 +8,24 @@ struct PanelTop: View {
     let model: PanelModel
     let grown: Bool
 
-    static let ring: CGFloat = 70
-    static let height: CGFloat = ring + 2
+    /// LumaCenter's card: an 82 pt ring in an 86 pt row (PanelRings, PanelAppsBlock).
+    static let ring: CGFloat = 82
+    static let height: CGFloat = 86
 
     var body: some View {
         let readings = PanelTop.readings(model)
         HStack(alignment: .top, spacing: 14) {
             QuotaRing(columns: model.columns, grown: grown, size: Self.ring)
             if !readings.isEmpty {
-                // As tall as the ring: the bars lie level with its bottom edge.
+                // LumaCenter's readings: caption, the 36 pt figure under it, the bar at 62 pt.
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(readings) { reading in
                         ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
-                                      size: readings.count >= 3 ? 30 : 40, grown: grown)
+                                      size: readings.count >= 3 ? 30 : 36, grown: grown)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .frame(height: Self.ring)
+                .padding(.top, 1)
             }
         }
         .frame(height: Self.height, alignment: .top)
@@ -138,13 +139,13 @@ private struct CenterReading: View {
         VStack(spacing: 0) {
             if let reset = column?.resetAt, reset > now {
                 let figure = ResetText.short(reset - now)
-                (Text(figure.number).font(.digits(28 * scale))
-                    + Text(figure.unit).font(.system(size: 14 * scale, weight: .semibold)))
+                (Text(figure.number).font(.digits(30 * scale))
+                    + Text(figure.unit).font(.system(size: 15 * scale, weight: .semibold)))
                     .foregroundStyle(Palette.text)
                     .contentTransition(.numericText())
             } else if let fraction = column?.fraction {
-                (Text("\(Int((fraction * 100).rounded()))").font(.digits(28 * scale))
-                    + Text("%").font(.system(size: 14 * scale, weight: .semibold)))
+                (Text("\(Int((fraction * 100).rounded()))").font(.digits(30 * scale))
+                    + Text("%").font(.system(size: 15 * scale, weight: .semibold)))
                     .foregroundStyle(Palette.text)
             } else {
                 Text("—").font(.digits(24 * scale)).foregroundStyle(Palette.text3)
@@ -198,13 +199,15 @@ struct ReadingColumn: View {
     let size: CGFloat
     let grown: Bool
 
-    static let bar: CGFloat = 3
+    static let bar: CGFloat = 4
+    /// Where the bar sits, as LumaCenter's.
+    static let barTop: CGFloat = 62
 
     var body: some View {
         let color = Color.hex(column.color, Palette.text2)
         let blocked = column.tone == "blocked"
         let active = column.tone == "active"
-        VStack(alignment: .leading, spacing: 0) {
+        ZStack(alignment: .topLeading) {
             TimelineView(.periodic(from: .now, by: 10)) { context in
                 HStack(spacing: 5) {
                     Circle().fill(auxiliary ? Palette.text3 : color).frame(width: 6, height: 6)
@@ -215,10 +218,9 @@ struct ReadingColumn: View {
                         .minimumScaleFactor(0.75)
                         .contentTransition(.numericText())
                 }
-                .frame(height: 15)
+                .frame(height: 17)
                 .help(column.name.isEmpty ? column.label : column.name)
             }
-            Spacer(minLength: 0)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(column.value.isEmpty ? "—" : column.value)
                     .font(.digits(size))
@@ -226,24 +228,22 @@ struct ReadingColumn: View {
                     .contentTransition(.numericText())
                 if !column.unit.isEmpty {
                     Text(column.unit)
-                        .font(.system(size: size >= 40 ? 16 : 13))
+                        .font(.system(size: size >= 36 ? 15 : 13))
                         .foregroundStyle(Palette.text2)
                 }
             }
             .lineLimit(1)
             .minimumScaleFactor(0.6)
             .animation(Motion.fill, value: column.value)
-            Group {
-                if let fraction = column.fraction, !auxiliary {
-                    BarTrack(value: grown ? fraction : 0, color: blocked ? color.opacity(0.45) : color,
-                             height: Self.bar)
-                        .animation(.spring(duration: 0.9, bounce: 0.12), value: grown)
-                } else {
-                    Color.clear.frame(height: Self.bar)
-                }
+            .padding(.top, 17)
+            if let fraction = column.fraction, !auxiliary {
+                BarTrack(value: grown ? fraction : 0, color: blocked ? color.opacity(0.45) : color,
+                         height: Self.bar)
+                    .animation(.spring(duration: 0.9, bounce: 0.12), value: grown)
+                    .padding(.top, Self.barTop)
             }
-            .padding(.top, 4)
         }
+        .frame(height: PanelTop.height - 1, alignment: .topLeading)
     }
 
     /// How long until the window resets, counting down ("4小时20分钟"),
