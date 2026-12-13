@@ -1,17 +1,22 @@
 import SwiftUI
 
 /// The overview's sources in a Cover Flow, as the album wall of iPad QQ
-/// Music: square covers on a line, the one in the middle facing front and
-/// larger, the others on both sides turned toward it and overlapping, each
-/// a little further back and darker.
+/// Music: covers on a line, the one in the middle facing front, the others
+/// on both sides turned toward it like books on a shelf, near enough the
+/// same size, perspective making their outer edges taller.
 ///
-/// The most important source sits in the middle, the next ones alternate
-/// right and left of it, so the flow is balanced at rest. The flow has one
-/// state per cover and never stops between two: moving the pointer a
-/// stride along the deck brings the next cover in that direction to the
-/// middle, the covers sliding and turning there in one spring. Leaving the deck brings
-/// the most important back; a click opens the cover in front. On appear the
-/// covers fan out from behind the middle one.
+/// - The most important source sits in the middle, the next ones alternate
+///   right and left of it, so the wall is balanced at rest.
+/// - Pointing at a cover brings it to the middle. Where each cover lies is
+///   taken from the wall at rest, so the cover under the pointer stays the
+///   one shown however the wall has moved; leaving brings the most
+///   important back (after a moment, so brushing an edge keeps the cover).
+/// - A move closes the wall: the middle cover turns away with the rest and
+///   the gap around it shuts while the wall slides, then the gap opens and
+///   the new cover turns to face front.
+/// - On appear the middle cover settles in from larger and tilted, and the
+///   others slide in from both edges.
+/// - The page behind takes a faint wash of the middle cover's colour.
 ///
 /// When the deck has no room for the flow, the sources lie in rows of long
 /// cards instead.
@@ -21,11 +26,16 @@ struct SourceDeck: View {
     @Environment(SettingsNav.self) private var nav
     @LocalState private var focus: Double?
     /// Where the pointer was when the flow last moved (or the pointer came in).
-    @LocalState private var anchor: CGFloat?
+    /// 1 with the gap open around a cover facing front, 0 while the wall moves.
+    @LocalState private var open = 1.0
+    /// The way the wall last moved (+1: covers came from the right).
+    @LocalState private var motion = 1.0
+    /// Opening the wall again once it stops.
+    @LocalState private var opening: Task<Void, Never>?
     /// Returning to rest after the pointer left, unless it comes back first.
     @LocalState private var leaving: Task<Void, Never>?
     @LocalState private var grown = false
-    /// 0 while the covers still lie behind the middle one, 1 once fanned out.
+    /// 0 while the side covers are still off the edges, 1 once in place.
     @LocalState private var spread = 0.0
     @LocalState private var faces: [String: CGFloat] = [:]
     @LocalState private var covers: [String: CGFloat] = [:]
@@ -34,16 +44,14 @@ struct SourceDeck: View {
     /// Back to rest, or a step of the screenshot cycle.
     static let settle = Animation.spring(response: 0.55, dampingFraction: 0.84)
     /// From one cover to the next.
-    static let follow = Animation.spring(response: 0.46, dampingFraction: 0.92)
+    static let follow = Animation.spring(response: 0.42, dampingFraction: 0.9)
     /// Between the flow and the rows.
     static let restack = Animation.spring(response: 0.55, dampingFraction: 0.84)
 
     /// The narrowest deck the flow uses; narrower, the rows.
     static let narrowest: CGFloat = 520
-    /// How large the covers beside the middle one are (they sit further back).
-    static let sideScale: CGFloat = 0.84
-    /// How much of a cover's height its reflection shows.
-    static let reflection: CGFloat = 0.16
+    /// How large the covers beside the middle one are (a touch further back).
+    static let sideScale: CGFloat = 0.95
 
     /// Whether the sources lie in rows rather than a flow.
     static func stacks(width: CGFloat, count: Int) -> Bool {
@@ -77,6 +85,8 @@ struct SourceDeck: View {
         var turn: Double
         /// Where a cover's centre stops at the edge.
         var edge: CGFloat
+        /// The width a turned cover shows.
+        var seen: CGFloat
 
         init(width: CGFloat, count: Int) {
             self.count = count
@@ -90,7 +100,7 @@ struct SourceDeck: View {
             let scaled = card * SourceDeck.sideScale
             let cosine = min(max(shown / scaled, cos(72 * .pi / 180)), cos(40 * .pi / 180))
             turn = acos(Double(cosine)) * 180 / .pi
-            let seen = scaled * cosine
+            seen = scaled * cosine
             first = card / 2 - tuck + seen / 2
             edge = half - seen / 2
             step = perSide > 1 ? (edge - first) / (perSide - 1) : seen * 0.92
@@ -98,12 +108,30 @@ struct SourceDeck: View {
 
         var middle: CGFloat { width / 2 }
 
-        /// How far the pointer moves to bring the next cover to the middle:
-        /// from the middle to either edge holds as many strides as covers
-        /// lie on the fuller side, at most 130 points.
-        var stride: CGFloat {
-            let perSide = CGFloat(max(count / 2, 1))
-            return min(130, max(70, (width / 2 - 30) / perSide))
+        /// How far from the middle a cover `offset` slots away sits, with the
+        /// gap around the middle `open` of the way open.
+        func reach(_ offset: Double, open: Double) -> CGFloat {
+            let near = min(abs(offset), 1), far = max(abs(offset) - 1, 0)
+            let gap = Double(first) * open + Double(seen) * 0.95 * (1 - open)
+            return CGFloat(min(near * gap + far * Double(step), Double(edge)))
+        }
+
+        /// The slot under the pointer at `x` on the wall at rest on `resting`:
+        /// the middle cover's face, or the strip a side cover shows beyond
+        /// the one before it (the outermost reaching the deck's edge).
+        func slot(at x: CGFloat, resting: Int) -> Int {
+            let dx = x - middle
+            let side = dx < 0 ? -1 : 1
+            var edge = card / 2
+            var slot = resting
+            guard abs(dx) > edge else { return resting }
+            while true {
+                let next = slot + side
+                guard next >= 0, next < count else { return slot }
+                slot = next
+                edge = reach(Double(slot - resting), open: 1) + seen / 2
+                if abs(dx) <= edge { return slot }
+            }
         }
     }
 
@@ -159,46 +187,37 @@ struct SourceDeck: View {
         let current = min(max(focus ?? resting, 0), Double(max(sources.count - 1, 0)))
         let front = line[Int(current.rounded())]
         let height = max(covers.values.max() ?? 140, 110)
-        let reflection = (height * Self.reflection).rounded()
         let frontColor = Color.hex(sources[front].color, Palette.text)
         return ZStack(alignment: .topLeading) {
-            // A pool of the front source's colour on the floor under it.
+            // A faint wash of the middle cover's colour behind the wall.
             Ellipse()
-                .fill(RadialGradient(colors: [frontColor.opacity(0.42), frontColor.opacity(0.10), .clear],
-                                     center: .center, startRadius: 0, endRadius: layout.card * 0.75))
-                .frame(width: layout.card * 1.7, height: 70)
-                .blur(radius: 18)
-                .offset(x: layout.middle - layout.card * 0.85, y: 8 + height - 46)
+                .fill(RadialGradient(colors: [frontColor.opacity(0.22), frontColor.opacity(0.06), .clear],
+                                     center: .center, startRadius: 0, endRadius: width * 0.42))
+                .frame(width: width * 0.9, height: height * 1.1)
+                .blur(radius: 26)
+                .offset(x: width * 0.05, y: 8)
                 .opacity(spread)
-                .animation(.smooth(duration: 0.5), value: front)
+                .animation(.smooth(duration: 0.6), value: front)
+                .allowsHitTesting(false)
             ForEach(Array(sources.enumerated()), id: \.element.key) { index, source in
                 let color = Color.hex(source.color, Palette.text)
                 let slot = Double(slots[index] ?? 0)
-                VStack(spacing: 1) {
-                    SourceCover(source: source, grown: grown)
-                        .frame(width: layout.card)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { covers[source.key] = $0 }
-                        .frame(width: layout.card, height: height, alignment: .top)
-                        .background { CoverBackground(color: color, front: index == front) }
-                        .modifier(CoverSheen(offset: slot - current, spread: spread))
-                    // The reflection on the floor: the cover upside down, fading out.
-                    SourceCover(source: source, grown: grown)
-                        .frame(width: layout.card, height: height, alignment: .top)
-                        .background { CoverBackground(color: color, front: false) }
-                        .scaleEffect(x: 1, y: -1)
-                        .frame(width: layout.card, height: reflection, alignment: .top)
-                        .clipped()
-                        .mask(LinearGradient(colors: [.white.opacity(0.28), .clear], startPoint: .top, endPoint: .bottom))
-                }
-                .modifier(CoverPose(offset: slot - current, spread: spread, flow: layout, height: height))
-                .zIndex(-abs(slot - current))
-                .allowsHitTesting(false)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isButton)
+                SourceCover(source: source, grown: grown)
+                    .frame(width: layout.card)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { covers[source.key] = $0 }
+                    .frame(width: layout.card, height: height, alignment: .top)
+                    .background { CoverBackground(color: color, front: index == front) }
+                    .modifier(CoverSheen(offset: slot - current, open: open, spread: spread))
+                    .modifier(CoverPose(offset: slot - current, open: open, spread: spread,
+                                        motion: motion, flow: layout))
+                    .zIndex(-abs(slot - current))
+                    .allowsHitTesting(false)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
             }
         }
-        .frame(width: width, height: 8 + height + reflection, alignment: .topLeading)
+        .frame(width: width, height: height + 22, alignment: .topLeading)
         .contentShape(Rectangle())
         .onContinuousHover { phase in
             guard DevHooks.deck == nil else { return }      // screenshots: the pointer is ignored
@@ -206,16 +225,15 @@ struct SourceDeck: View {
             case .active(let point):
                 leaving?.cancel()
                 leaving = nil
-                track(point.x, layout: layout, resting: resting)
+                select(Double(layout.slot(at: point.x, resting: Int(resting))), resting: resting)
             case .ended:
-                // Brushing past the deck's top or bottom edge mid-sweep
-                // keeps the cover; only staying away returns to rest.
-                anchor = nil
+                // Brushing past the deck's top or bottom edge keeps the
+                // cover; only staying away returns to rest.
                 leaving?.cancel()
                 leaving = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 700_000_000)
                     guard !Task.isCancelled else { return }
-                    withAnimation(Self.settle) { focus = nil }
+                    select(nil, resting: resting)
                 }
             }
         }
@@ -225,31 +243,36 @@ struct SourceDeck: View {
         .task { await run(layout, resting: resting) }
     }
 
-    /// The pointer at `x`: once it has moved a stride from where the flow
-    /// last moved, the next cover that way comes to the middle. At either
-    /// end the anchor follows the pointer, so turning back moves at once.
-    private func track(_ x: CGFloat, layout: Flow, resting: Double) {
-        guard let start = anchor else { anchor = x; return }
-        let moved = x - start
-        guard abs(moved) >= layout.stride else { return }
-        // From the cover in front now (the state, not a value captured earlier).
-        let current = (focus ?? resting).rounded()
-        let target = min(max(current + (moved > 0 ? 1 : -1), 0), Double(sources.count - 1))
-        anchor = x
-        guard target != current else { return }
-        withAnimation(Self.follow) { focus = target }
+    /// Bring `slot` (nil: the resting one) to the middle: the wall closes
+    /// as it slides and opens again around the new cover once it stops.
+    private func select(_ slot: Double?, resting: Double) {
+        let current = focus ?? resting
+        let target = slot ?? resting
+        guard target != current else {
+            if slot == nil { focus = nil }
+            return
+        }
+        motion = target > current ? 1 : -1
+        opening?.cancel()
+        withAnimation(.easeOut(duration: 0.16)) { open = 0 }
+        withAnimation(Self.follow) { focus = slot }
+        opening = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 230_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.78)) { open = 1 }
+        }
     }
 
     private func run(_ layout: Flow, resting: Double) async {
         try? await Task.sleep(nanoseconds: 120_000_000)
         grown = true
-        withAnimation(.spring(response: 0.95, dampingFraction: 0.78)) { spread = 1 }
+        withAnimation(.spring(response: 1.0, dampingFraction: 0.82)) { spread = 1 }
         switch DevHooks.deck {
         case "cycle":
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 let next = ((focus ?? resting).rounded() + 1).truncatingRemainder(dividingBy: Double(sources.count))
-                withAnimation(Self.settle) { focus = next }
+                select(next, resting: resting)
             }
         case "sweep":
             // A pointer gliding from the middle to either end and back, for
@@ -259,7 +282,7 @@ struct SourceDeck: View {
                 try? await Task.sleep(nanoseconds: 33_000_000)
                 tick += 1
                 let x = layout.width * CGFloat(0.5 + 0.5 * sin(tick / 150 * 2 * .pi))
-                track(x, layout: layout, resting: resting)
+                select(Double(layout.slot(at: x, resting: Int(resting))), resting: resting)
             }
         default:
             break
@@ -364,19 +387,20 @@ private struct CoverBackground: View {
     }
 }
 
-/// The light on a cover: a gloss across it that slides as it turns, and
-/// the shade of a cover turned away.
+/// The light on a cover: a gloss across it that slides as it turns, and a
+/// little shade on a cover turned away.
 private struct CoverSheen: ViewModifier, Animatable {
     var offset: Double
+    var open: Double
     var spread: Double
 
-    var animatableData: AnimatablePair<Double, Double> {
-        get { AnimatablePair(offset, spread) }
-        set { offset = newValue.first; spread = newValue.second }
+    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, Double> {
+        get { AnimatablePair(AnimatablePair(offset, open), spread) }
+        set { offset = newValue.first.first; open = newValue.first.second; spread = newValue.second }
     }
 
     func body(content: Content) -> some View {
-        let near = CoverPose.ease(min(abs(offset), 1)) * spread
+        let turned = max(CoverPose.ease(min(abs(offset), 1)), 1 - open) * spread
         let far = max(abs(offset) - 1, 0)
         // The gloss's band moves across the face with the turn.
         let band = 0.5 - 0.5 * max(min(offset, 1), -1)
@@ -385,54 +409,58 @@ private struct CoverSheen: ViewModifier, Animatable {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(LinearGradient(stops: [
                         .init(color: .clear, location: max(band - 0.35, 0)),
-                        .init(color: .white.opacity(0.07 + 0.08 * near), location: band),
+                        .init(color: .white.opacity(0.06 + 0.08 * turned), location: band),
                         .init(color: .clear, location: min(band + 0.35, 1)),
                     ], startPoint: .topLeading, endPoint: .bottomTrailing))
                     .blendMode(.plusLighter)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.black.opacity(min(0.6, 0.26 * near + 0.08 * far)))
+                    .fill(Color.black.opacity(min(0.4, 0.16 * turned + 0.07 * far)))
             }
     }
 }
 
-/// One cover's pose on the line, `offset` slots from the middle (fractional
-/// while the flow moves) and `spread` of the way fanned out: as iCarousel's
-/// CoverFlow, the cover beside the middle one turned and set back, the
-/// ones further out at the same turn, a step further along. Animated, so
-/// the covers slide and turn continuously as the position follows the pointer.
+/// One cover's pose on the wall, `offset` slots from the middle (fractional
+/// while it slides), the gap around the middle `open` of the way open and
+/// the wall `spread` of the way in. Animated, so the covers slide, the gap
+/// shuts and opens and the turns follow continuously.
 private struct CoverPose: ViewModifier, Animatable {
     var offset: Double
+    var open: Double
     var spread: Double
+    /// The way the wall last moved: which way the middle cover turns while it is shut.
+    let motion: Double
     let flow: SourceDeck.Flow
-    let height: CGFloat
 
-    var animatableData: AnimatablePair<Double, Double> {
-        get { AnimatablePair(offset, spread) }
-        set { offset = newValue.first; spread = newValue.second }
+    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, Double> {
+        get { AnimatablePair(AnimatablePair(offset, open), spread) }
+        set { offset = newValue.first.first; open = newValue.first.second; spread = newValue.second }
     }
 
     /// The turn, eased in and out as a cover passes the middle.
     static func ease(_ t: Double) -> Double { t * t * (3 - 2 * t) }
 
     func body(content: Content) -> some View {
-        let side: Double = offset < 0 ? -1 : 1
-        let near = min(abs(offset), 1)                      // 0 in the middle, 1 once beside it
-        let far = max(abs(offset) - 1, 0)                   // covers further out
-        let turned = Self.ease(near)
-        let reach = min(near * Double(flow.first) + far * Double(flow.step), Double(flow.edge)) * spread
-        let centre = Double(flow.middle) + side * reach
-        // Facing the middle: the outer edge forward, the inner one back.
-        let angle = -side * flow.turn * turned * spread
-        let scale = 1 - (1 - SourceDeck.sideScale) * near * spread
+        let side: Double = abs(offset) < 0.001 ? motion : (offset < 0 ? -1 : 1)
+        let near = min(abs(offset), 1)
+        let shut = 1 - open
+        // Every cover turned while the wall is shut; at rest only those beside the middle.
+        let turned = max(Self.ease(near), shut)
+        let settled = Double(flow.middle) + side * Double(flow.reach(offset, open: open))
+        // Coming in: the side covers slide in from beyond the deck's edges.
+        let outside = Double(flow.middle) + side * Double(flow.width / 2 + flow.card)
+        let centre = abs(offset) < 0.5 ? settled : outside + (settled - outside) * spread
+        let angle = -side * flow.turn * turned
+        let scale = 1 - (1 - SourceDeck.sideScale) * turned
+        // The middle cover settles in from larger and tilted.
+        let arrival = abs(offset) < 0.5 ? 1 - spread : 0
         content
-            .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0),
-                              anchor: UnitPoint(x: 0.5, y: 0.35), perspective: 0.62)
-            .scaleEffect(scale, anchor: UnitPoint(x: 0.5, y: 0.35))
-            .shadow(color: .black.opacity(0.5), radius: 16, x: 0, y: 10)
+            .rotation3DEffect(.degrees(angle - 14 * arrival), axis: (x: 0.12 * arrival, y: 1, z: 0),
+                              anchor: .center, perspective: 0.62)
+            .scaleEffect(scale * (1 + 0.22 * arrival))
+            .shadow(color: .black.opacity(0.5), radius: 14, x: 0, y: 8)
             .offset(x: CGFloat(centre) - flow.card / 2, y: 8)
-            // Behind the middle cover until fanned out; gone well past the ends.
-            .opacity(abs(offset) > 6.5 ? 0 : (abs(offset) < 0.5 ? 1 : spread))
+            .opacity(abs(offset) > 6.5 ? 0 : 1)
     }
 }
