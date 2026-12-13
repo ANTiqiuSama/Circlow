@@ -214,14 +214,19 @@ def overview_metrics(snapshots, history, outputs, names, now, active=(), last=No
                              INK, provider)
 
     trends = quota_trends(snapshots, history, names, now)
-    drops = [(t.change, t.name, t.provider, t.first, t.last) for t in trends if t.change is not None and t.change >= 1.0]
+    # Every window with two readings in the 30 minutes: the biggest drop shows,
+    # however small ("−0.4%"); none used reads "0%".
+    drops = [(t.change, t.name, t.provider, t.first, t.last) for t in trends if t.change is not None]
     runs = [(t.exhausts_at, t.name, t.provider, t.remaining, t.basis, t.paid) for t in trends if t.runs_out]
     resets = [(t.reset, t.name, t.provider) for t in trends if t.reset]
 
     drop = OverviewMetric("近 30 分钟额度变化", "—", "暂无可比较读数")
     if drops:
         change, name, provider, start, end = max(drops, key=lambda item: item[0])
-        drop = OverviewMetric(drop.label, f"−{percent(change)}", f"{name} · {percent(start)} → {percent(end)}", provider=provider)
+        # From the readings as shown, so "15.9% → 15.8%" reads −0.1%, not 0%.
+        shown = max(round(round(start, 1) - round(end, 1), 1), 0.0)
+        drop = OverviewMetric(drop.label, f"−{percent(shown)}" if shown > 0 else "0%",
+                              f"{name} · {percent(start)} → {percent(end)}", provider=provider)
     if runs:
         eta, name, provider, remaining, basis, paid = min(runs, key=lambda item: (item[-1], item[0]))
         value = ("免费额度已用完" if paid else "额度已用完") if remaining <= .5 else f"约 {duration_text(eta - now)}后用完"

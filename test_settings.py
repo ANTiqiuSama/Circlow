@@ -36,6 +36,18 @@ class SettingsViewTests(unittest.TestCase):
         self.assertIn("30% → 5%", metrics[1].context)
         self.assertIn("后用完", metrics[2].value)
 
+    def test_overview_change_shows_a_small_drop_and_a_flat_window(self):
+        from forecast import Sample
+        now = 1_800_000_000
+        reset = now + 7200
+        codex = snapshot(provider="codex", updated_at=now - 30, resets_at=reset)
+        for used, expected in ((39.6, "−0.4%"), (40, "0%")):
+            samples = {"codex": [Sample(now - 900, used, reset), Sample(now - 30, 40, reset)]}
+            history = SimpleNamespace(samples=lambda name, samples=samples: samples.get(name, []))
+            metrics = view.overview_metrics({"codex": codex}, history, {}, {"codex": "Codex"}, now)
+            self.assertEqual((metrics[1].value, metrics[1].provider), (expected, "codex"))
+            self.assertIn("→ 60%", metrics[1].context)
+
     def test_overview_without_a_trend_uses_a_real_reset_and_keeps_unknown_blank(self):
         now = 1_800_000_000
         codex = snapshot(provider="codex", updated_at=now, resets_at=now + 3600)
