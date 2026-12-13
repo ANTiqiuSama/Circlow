@@ -26,6 +26,9 @@ struct PanelChartView: View {
     let stats: [String]
     /// When the panel came up: the view widens from then on.
     var opened: Date = .distantPast
+    /// The well's inner width (the legend wraps to it).
+    var width: CGFloat = PanelChartView.width
+    var plotHeight: CGFloat = PanelChartView.plotHeight
 
     @LocalState private var settled = false
 
@@ -43,7 +46,7 @@ struct PanelChartView: View {
                     let view = Burn.dwell(base, rested: context.date.timeIntervalSince(opened), lines: lines)
                     BurnPlot(lines: lines, view: view)
                 }
-                .frame(height: Self.plotHeight)
+                .frame(height: plotHeight)
                 .task(id: TaskKey(opened: opened, start: chart.start, now: chart.now)) {
                     let base = (chart.now - chart.start) / 60
                     let left = opened.timeIntervalSinceNow + Burn.duration(base: base) + 0.1
@@ -73,11 +76,11 @@ struct PanelChartView: View {
         let statsWidth = statsText.isEmpty ? 0 : Burn.measure(statsText, size: 11, digits: true) + 10
         let tag = Burn.tag(lines, now: chart?.now ?? Date().timeIntervalSince1970)
         let tagWidth = tag.map { Burn.measure($0.text, size: 10) + 12 } ?? 0
-        let legend = Burn.legend(lines, firstRow: Self.width - statsWidth, rows: Self.width, idleReserve: tagWidth)
+        let legend = Burn.legend(lines, firstRow: width - statsWidth, rows: width, idleReserve: tagWidth)
         let firstRowEnd = legend.filter { $0.row == 0 }.map(\.end).max() ?? 0
         // The row's gaps (8 between items, at least 6 of spacer) on top of
         // the measured widths, and a little slack for rounding.
-        let showTag = tag != nil && firstRowEnd + tagWidth + statsWidth + 12 <= Self.width
+        let showTag = tag != nil && firstRowEnd + tagWidth + statsWidth + 12 <= width
         let rows = (legend.map(\.row).max() ?? -1) + 1
         return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {

@@ -22,8 +22,8 @@ struct OverviewPage: View {
                 }
             }
 
-            if !model.metrics.isEmpty {
-                OverviewTiles(metrics: model.metrics)
+            if !model.metrics.isEmpty || model.burn?.hasData == true {
+                QuotaOutlookCard(metrics: model.metrics, burn: model.burn)
             }
 
             if !sources.isEmpty {

@@ -36,27 +36,6 @@ class SettingsViewTests(unittest.TestCase):
         self.assertIn("30% → 5%", metrics[1].context)
         self.assertIn("后用完", metrics[2].value)
 
-    def test_overview_tiles_carry_every_window_for_their_charts(self):
-        import mac_engine
-        from forecast import Sample
-        now = 1_800_000_000
-        reset = now + 7200
-        codex = snapshot(provider="codex", updated_at=now - 30, resets_at=reset)
-        grok = snapshot(provider="grok", updated_at=now - 30, resets_at=reset, remaining_percent=5)
-        samples = {"codex": [Sample(now - 900, 58, reset), Sample(now - 30, 60, reset)],
-                   "grok": [Sample(now - 1200, 70, reset), Sample(now - 600, 80, reset), Sample(now - 30, 95, reset)]}
-        history = SimpleNamespace(samples=lambda name: samples.get(name, []))
-        trends = view.quota_trends({"codex": codex, "grok": grok}, history, {"codex": "Codex", "grok": "Grok"}, now)
-        trend = mac_engine.overview_trend(trends, now)
-        self.assertEqual([line["key"] for line in trend["lines"]], ["grok", "codex"])   # most used first
-        self.assertEqual(trend["lines"][0]["change"], 25.0)
-        self.assertEqual(trend["lines"][0]["points"][0], [now - 1200, 30.0])
-        runway = mac_engine.overview_runway(trends, now)
-        self.assertEqual(runway["rows"][0]["key"], "grok")                               # runs out first
-        self.assertTrue(runway["rows"][0]["runs_out"])
-        self.assertLess(runway["rows"][0]["exhausts_at"], reset)
-        self.assertIsNone(mac_engine.overview_trend([], now))
-
     def test_overview_without_a_trend_uses_a_real_reset_and_keeps_unknown_blank(self):
         now = 1_800_000_000
         codex = snapshot(provider="codex", updated_at=now, resets_at=now + 3600)

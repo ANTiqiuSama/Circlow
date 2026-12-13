@@ -1,26 +1,27 @@
 import SwiftUI
 
-/// The overview's sources as a pile of long cards: the most important in
-/// front at the left, the others behind it in priority order, each a little
-/// smaller and darker, stacked toward the lower right with a strip of each
-/// showing past the one in front.
+/// The overview's sources in a Cover Flow (as iPad QQ Music's album wall):
+/// the most important card faces front in the middle, the others turn
+/// toward it on either side, the first beside it half seen and the rest as
+/// coloured spines, each a little smaller and darker.
 ///
-/// Pointing along the strips leafs through the pile: the cards in front of
-/// the one pointed at fade out until it shows, growing to full size as it
-/// comes up; moving back to the left fades them in again. Which card lies on
-/// which never changes; every card's pose comes from one animated position.
-/// Leaving the pile returns to the front card; a click opens the card that
-/// shows.
+/// Sweeping the pointer across the deck leafs through it: every card slides
+/// through the turn as the position follows the pointer, and the one
+/// reaching the middle turns to face front. Which card lies where never
+/// changes; every card's pose comes from one animated position. Leaving the
+/// deck returns to the front card; a click opens the card in front. On
+/// appear the front card settles in and the others fan out from behind it.
 ///
-/// The cards are as long as the pile leaves room for and only as tall as
-/// their faces need. When even that has no room, the cards slide flat into
-/// rows.
+/// The cards are only as tall as their faces need. When the deck has no
+/// room, the cards slide flat into rows.
 struct SourceDeck: View {
     let sources: [SourceQuota]
     let width: CGFloat
     @Environment(SettingsNav.self) private var nav
     @LocalState private var focus: Double?
     @LocalState private var grown = false
+    /// 0 while the cards still lie behind the front one, 1 once fanned out.
+    @LocalState private var spread = 0.0
     @LocalState private var faces: [String: CGFloat] = [:]
 
     static let spacing: CGFloat = 14
@@ -30,40 +31,36 @@ struct SourceDeck: View {
     static let follow = Animation.interactiveSpring(response: 0.3, dampingFraction: 0.88)
     /// Between the pile and the rows.
     static let restack = Animation.spring(response: 0.55, dampingFraction: 0.84)
-    /// Each card behind is this much smaller than the one in front of it.
-    static let recede = 0.86
-    /// The shortest card the pile uses; shorter, the rows.
+    /// How far a card turns once it is beside the front one.
+    static let turn: Double = 58
+    /// Width of each spine past the first card on a side.
+    static let spine: CGFloat = 16
+    /// The shortest front card the flow uses; shorter, the rows.
     static let shortest: CGFloat = 380
 
-    /// The pile across `width`: every card's length, the strip each card
-    /// behind shows, and whether there is room for it.
+    /// The flow across `width`: the front card's length and where it sits.
     struct Pile: Equatable {
         var count: Int
-        var strip: CGFloat
+        var width: CGFloat
         var card: CGFloat
         var fits: Bool
 
         init(width: CGFloat, count: Int) {
             self.count = count
-            strip = count > 1 ? min(max((width * 0.04).rounded(), 26), 44) : 0
-            card = max(width - strip * CGFloat(count - 1), 1)
+            self.width = width
+            card = count > 1 ? min(width * 0.58, 600) : width
             fits = count > 0 && card >= SourceDeck.shortest
         }
 
-        /// Which card the pointer at `x` brings up, fractional between two:
-        /// the card whose strip it is on, easing to the next across the
-        /// edge between them (so each strip has a stretch where its card
-        /// shows whole); the front card left of the strips.
+        /// The front card's left edge (centred).
+        var left: CGFloat { (width - card) / 2 }
+
+        /// Which card the pointer at `x` brings to the front, fractional
+        /// between two: the deck's width shared out evenly among the cards.
         func focus(at x: CGFloat) -> Double {
             guard count > 1 else { return 0 }
-            let ease = strip * 0.6
-            var focus = 0.0
-            for index in 1..<count {
-                let edge = card + strip * CGFloat(index - 1)
-                let t = Double(min(max((x - edge + ease / 2) / ease, 0), 1))
-                focus += t * t * (3 - 2 * t)
-            }
-            return focus
+            let share = Double(min(max(x / max(width, 1), 0), 1))
+            return min(max(share * Double(count) - 0.5, 0), Double(count - 1))
         }
     }
 
@@ -125,11 +122,11 @@ struct SourceDeck: View {
                 SourceCardFace(source: source, grown: grown, hovering: pointed)
                     .fixedSize(horizontal: false, vertical: true)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { faces[source.key] = $0 }
-                    .modifier(PilePose(focus: current, rows: stacked ? 1 : 0, index: index, pile: pile,
+                    .modifier(PilePose(focus: current, rows: stacked ? 1 : 0, spread: spread, index: index, pile: pile,
                                        height: height, slot: rows.origin(index), slotWidth: rows.card,
                                        color: color, tint: source.working ? color : nil,
                                        fill: pointed ? Palette.surfaceHi : Palette.surface))
-                    .zIndex(-Double(index))
+                    .zIndex(stacked ? -Double(index) : -abs(Double(index) - current))
                     .allowsHitTesting(false)
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(.isButton)
@@ -166,6 +163,7 @@ struct SourceDeck: View {
     private func run(_ pile: Pile) async {
         try? await Task.sleep(nanoseconds: 120_000_000)
         grown = true
+        withAnimation(.spring(response: 0.9, dampingFraction: 0.8)) { spread = 1 }
         switch DevHooks.deck {
         case "cycle":
             while !Task.isCancelled {
@@ -175,7 +173,7 @@ struct SourceDeck: View {
             }
         case "sweep":
             // A pointer gliding along the strips and back, for screenshots of the live poses.
-            let start = pile.card - pile.strip, span = pile.strip * CGFloat(pile.count)
+            let start: CGFloat = 0, span = pile.width
             var tick = 0.0
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 33_000_000)
@@ -189,13 +187,15 @@ struct SourceDeck: View {
     }
 }
 
-/// One card's pose in a pile showing card `focus` (fractional between two),
-/// `rows` of the way from the pile to its slot in the rows. Animated, so the
-/// cards fade and grow smoothly as the pointer moves, and flatten into rows
-/// (and back) as the window narrows (and widens).
+/// One card's pose in a Cover Flow showing card `focus` (fractional between
+/// two), `rows` of the way from the flow to its slot in the rows, the flow
+/// `spread` of the way fanned out. Animated, so the cards slide through the
+/// turn as the pointer moves, fan out on appear, and flatten into rows (and
+/// back) as the window narrows (and widens).
 private struct PilePose: ViewModifier, Animatable {
     var focus: Double
     var rows: Double
+    var spread: Double
     let index: Int
     let pile: SourceDeck.Pile
     let height: CGFloat
@@ -205,39 +205,42 @@ private struct PilePose: ViewModifier, Animatable {
     let tint: Color?
     let fill: Color
 
-    var animatableData: AnimatablePair<Double, Double> {
-        get { AnimatablePair(focus, rows) }
-        set { focus = newValue.first; rows = newValue.second }
+    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, Double> {
+        get { AnimatablePair(AnimatablePair(focus, rows), spread) }
+        set { focus = newValue.first.first; rows = newValue.first.second; spread = newValue.second }
     }
 
     func body(content: Content) -> some View {
-        let pileShare = 1 - rows
-        // How far behind the card that shows this card lies, and how far it
-        // has faded out in front of it.
-        let depth = max(Double(index) - focus, 0)
-        let faded = min(max(focus - Double(index), 0), 1)
-        let scale = pow(SourceDeck.recede, depth)
+        let flow = 1 - rows
+        let offset = Double(index) - focus                  // in cards, negative to the left
+        let side: Double = offset < 0 ? -1 : 1
+        let near = min(abs(offset), 1)                      // 0 in front, 1 once beside it
+        let far = max(abs(offset) - 1, 0)                   // spines past the first
+        let x = Double(pile.left) + side * (near * Double(pile.card) * 0.60 + far * Double(SourceDeck.spine)) * spread
+        let angle = side * SourceDeck.turn * near * spread * flow
+        let scale = 1 - (0.12 * near + 0.03 * min(far, 3)) * flow
         content
-            // A card behind shows only its colour; its face comes in as it comes up.
-            .opacity(1 - 0.92 * min(depth, 1) * pileShare)
-            .frame(width: pile.card * pileShare + slotWidth * rows, height: height, alignment: .topLeading)
+            // A turned card shows its face dimmed; past the first, only its colour.
+            .opacity(1 - 0.85 * min(far, 1) * flow)
+            .frame(width: pile.card * flow + slotWidth * rows, height: height, alignment: .topLeading)
             .surfaceCard(radius: 18, tint: tint, fill: fill)
             .overlay {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color.black.opacity(pileShare * min(0.5, 0.14 * depth)))
+                    .fill(Color.black.opacity(flow * min(0.6, 0.34 * near + 0.08 * far)))
             }
-            // A card behind shows its colour on the strip past the one in front.
-            .overlay(alignment: .trailing) {
+            // The spine's colour, on the edge turned away.
+            .overlay(alignment: side < 0 ? .leading : .trailing) {
                 Capsule()
-                    .fill(color.opacity(0.85))
-                    .frame(width: 3, height: height * 0.42)
-                    .padding(.trailing, 8)
-                    .opacity(pileShare * min(depth, 1))
+                    .fill(color.opacity(0.9))
+                    .frame(width: 3, height: height * 0.46)
+                    .padding(.horizontal, 9)
+                    .opacity(flow * min(near * 1.4, 1))
             }
-            // Smaller toward the lower right, the right edge on its strip.
-            .scaleEffect(1 + (scale - 1) * pileShare, anchor: UnitPoint(x: 1, y: 0.8))
-            .shadow(color: .black.opacity(0.35 * pileShare), radius: 10, x: 4, y: 4)
-            .opacity(1 - faded * pileShare)
-            .offset(x: pile.strip * CGFloat(index) * pileShare + slot.x * rows, y: slot.y * rows)
+            .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), anchor: .center, perspective: 0.38)
+            .scaleEffect(scale)
+            .shadow(color: .black.opacity(0.4 * flow), radius: 12, x: 0, y: 6)
+            // Hidden while it still lies behind the front card, and far past the edges.
+            .opacity(abs(offset) < 0.5 ? 1 : (abs(offset) > 5.5 ? 0 : 1 - (1 - spread) * flow))
+            .offset(x: CGFloat(x) * flow + slot.x * rows, y: slot.y * rows)
     }
 }
