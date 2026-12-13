@@ -124,6 +124,73 @@ def ago_text(seconds: float) -> str:
     return f"{seconds / 3600:.0f} 小时前"
 
 
+@dataclass(frozen=True)
+class QuotaTrend:
+    """One quota window's last 30 minutes and its outlook: the readings behind
+    the overview's 额度变化 and 预计用尽 tiles, and the charts on them."""
+    provider: str
+    slot: int
+    label: str
+    name: str                       # "Codex · 5 小时"
+    remaining: float
+    reset: float | None
+    points: tuple                   # (time, remaining %) of the last 30 minutes, oldest first
+    rate: float | None              # % per hour
+    exhausts_at: float | None
+    before_reset: bool | None
+    basis: str
+    paid: bool
+
+    @property
+    def first(self) -> float | None:
+        return self.points[0][1] if len(self.points) > 1 else None
+
+    @property
+    def last(self) -> float | None:
+        return self.points[-1][1] if len(self.points) > 1 else None
+
+    @property
+    def change(self) -> float | None:
+        """Points of quota used in the last 30 minutes (nil without two readings)."""
+        return None if self.first is None else self.first - self.last
+
+    @property
+    def runs_out(self) -> bool:
+        return self.exhausts_at is not None and (self.remaining <= .5 or self.before_reset is True)
+
+
+TREND_SECONDS = 1800
+
+
+def quota_trends(snapshots, history, names, now) -> list[QuotaTrend]:
+    """Every window with a fresh reading, as the overview tiles read them."""
+    out = []
+    for provider, snapshot in snapshots.items():
+        if snapshot.stale or snapshot.error or snapshot.held:
+            continue
+        for slot, (label, remaining, reset, minutes, series) in enumerate(detail_windows(snapshot)):
+            if remaining is None or (reset and reset <= now):
+                continue
+            series = series[0] if series else None
+            samples = history.samples(series) if history is not None and series else []
+            if snapshot.updated_at and (not samples or snapshot.updated_at > samples[-1].at):
+                samples = [*samples, Sample(snapshot.updated_at, 100 - remaining, reset)]
+            window = current_window((sample for sample in samples if sample.at <= now), reset)
+            recent = [sample for sample in window if now - TREND_SECONDS <= sample.at <= now]
+            prediction = forecast(recent, now, remaining, reset, minutes)
+            basis = "按近 30 分钟"
+            if prediction.rate_per_hour is None and remaining > .5:
+                prediction = forecast(window, now, remaining, reset, minutes)
+                basis = "按已有用量"
+            out.append(QuotaTrend(
+                provider, slot, label, f"{names.get(provider, provider)} · {label}", float(remaining),
+                float(reset) if reset else None,
+                tuple((float(sample.at), max(0.0, 100.0 - sample.used)) for sample in recent),
+                prediction.rate_per_hour, prediction.exhausts_at, prediction.before_reset, basis,
+                bool(snapshot.credits_balance and snapshot.credits_balance > 0)))
+    return out
+
+
 def overview_metrics(snapshots, history, outputs, names, now, active=(), last=None) -> tuple[OverviewMetric, ...]:
     """Which agent is in use comes first; output and limit changes are separate
     signals. Forecasts use that limit's own history."""
@@ -146,34 +213,10 @@ def overview_metrics(snapshots, history, outputs, names, now, active=(), last=No
                              (f"{ago_text(now - when)} · " if when else "") + f"近 30 分钟 {tokens_text(amount)} tokens",
                              INK, provider)
 
-    drops, runs, resets = [], [], []
-    for provider, snapshot in snapshots.items():
-        if snapshot.stale or snapshot.error or snapshot.held:
-            continue
-        for label, remaining, reset, minutes, series in detail_windows(snapshot):
-            if remaining is None or (reset and reset <= now):
-                continue
-            name = f"{names[provider]} · {label}"
-            if reset:
-                resets.append((reset, name, provider))
-            series = series[0] if series else None
-            samples = history.samples(series) if history is not None and series else []
-            if snapshot.updated_at and (not samples or snapshot.updated_at > samples[-1].at):
-                samples = [*samples, Sample(snapshot.updated_at, 100 - remaining, reset)]
-            window = current_window((sample for sample in samples if sample.at <= now), reset)
-            recent = [sample for sample in window if now - 1800 <= sample.at <= now]
-            if len(recent) > 1:
-                drop = recent[-1].used - recent[0].used
-                if drop >= 1.0:
-                    drops.append((drop, name, provider, 100 - recent[0].used, 100 - recent[-1].used))
-            prediction = forecast(recent, now, remaining, reset, minutes)
-            basis = "按近 30 分钟"
-            if prediction.rate_per_hour is None and remaining > .5:
-                prediction = forecast(window, now, remaining, reset, minutes)
-                basis = "按已有用量"
-            if prediction.exhausts_at is not None and (remaining <= .5 or prediction.before_reset is True):
-                paid = bool(snapshot.credits_balance and snapshot.credits_balance > 0)
-                runs.append((prediction.exhausts_at, name, provider, remaining, basis, paid))
+    trends = quota_trends(snapshots, history, names, now)
+    drops = [(t.change, t.name, t.provider, t.first, t.last) for t in trends if t.change is not None and t.change >= 1.0]
+    runs = [(t.exhausts_at, t.name, t.provider, t.remaining, t.basis, t.paid) for t in trends if t.runs_out]
+    resets = [(t.reset, t.name, t.provider) for t in trends if t.reset]
 
     drop = OverviewMetric("近 30 分钟额度变化", "—", "暂无可比较读数")
     if drops:

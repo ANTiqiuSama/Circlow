@@ -13,6 +13,10 @@ struct Metric: Equatable, ListModel {
     var caption: String
     var color: String
     var key: String
+    /// 额度变化: every window's last 30 minutes.
+    var trend: QuotaTrendModel?
+    /// 预计用尽: when every window runs out, against its reset.
+    var runway: RunwayModel?
 
     init(_ j: JSON) {
         title = j["title"].string
@@ -20,6 +24,8 @@ struct Metric: Equatable, ListModel {
         caption = j["caption"].string
         color = j["color"].string
         key = j["key"].string
+        trend = j["trend"].model()
+        runway = j["runway"].model()
     }
 }
 
@@ -513,5 +519,103 @@ struct SettingsData: Equatable {
         if j.has("tasks") { next.tasks = j["tasks"].model() }
         if j.has("general") { next.general = j["general"].model() }
         return next
+    }
+}
+
+// MARK: Overview tiles' charts (mac/PROTOCOL.md `overview.metrics`)
+
+/// A quota window as the overview tiles name and colour it.
+struct QuotaHead: Equatable {
+    var key: String
+    var agent: String
+    var window: String
+    var slot: Int
+    var color: String
+
+    init(_ j: JSON) {
+        key = j["key"].string
+        agent = j["agent"].string
+        window = j["window"].string
+        slot = j["slot"].int ?? 0
+        color = j["color"].string
+    }
+
+    var name: String {
+        if window.isEmpty || window == agent { return agent }
+        return window.hasPrefix(agent + " · ") ? window : "\(agent) · \(window)"
+    }
+    /// A stable identity across updates (the list position is not).
+    var identity: String { "\(key)#\(slot)" }
+}
+
+struct TrendLine: Equatable, ListModel {
+    var id = 0
+    var head: QuotaHead
+    /// Points of quota used in the 30 minutes (positive = used).
+    var change: Double
+    var points: [ChartPoint]
+
+    init(_ j: JSON) {
+        head = QuotaHead(j)
+        change = j["change"].double ?? 0
+        points = []
+        for pair in j["points"].array {
+            guard let t = pair[0].double, let v = pair[1].double else { continue }
+            points.append(ChartPoint(id: points.count, time: t, value: min(max(v, 0), 100)))
+        }
+    }
+
+    /// Remaining % at `time`, relative to the first reading (0 at the start, negative as quota goes).
+    var deltas: [ChartPoint] {
+        guard let base = points.first?.value else { return [] }
+        return points.map { ChartPoint(id: $0.id, time: $0.time, value: $0.value - base) }
+    }
+}
+
+struct QuotaTrendModel: Equatable, JSONModel {
+    var start: Double
+    var now: Double
+    var lines: [TrendLine]
+
+    init(_ j: JSON) {
+        start = j["start"].double ?? 0
+        now = j["now"].double ?? 0
+        lines = j["lines"].list().filter { $0.points.count > 1 }
+    }
+}
+
+struct RunwayRow: Equatable, ListModel {
+    var id = 0
+    var head: QuotaHead
+    var remaining: Double
+    var rate: Double?
+    var exhaustsAt: Double?
+    var resetAt: Double?
+    var runsOut: Bool
+    var paid: Bool
+    var basis: String
+
+    init(_ j: JSON) {
+        head = QuotaHead(j)
+        remaining = j["remaining"].double ?? 0
+        rate = j["rate"].double.flatMap { $0 > 0 ? $0 : nil }
+        exhaustsAt = j["exhausts_at"].double
+        resetAt = j["reset_at"].double
+        runsOut = j["runs_out"].bool
+        paid = j["paid"].bool
+        basis = j["basis"].string
+    }
+
+    /// Already used up (waiting for its reset).
+    var empty: Bool { remaining <= 0.5 }
+}
+
+struct RunwayModel: Equatable, JSONModel {
+    var now: Double
+    var rows: [RunwayRow]
+
+    init(_ j: JSON) {
+        now = j["now"].double ?? 0
+        rows = j["rows"].list()
     }
 }

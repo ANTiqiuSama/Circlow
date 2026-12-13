@@ -23,12 +23,7 @@ struct OverviewPage: View {
             }
 
             if !model.metrics.isEmpty {
-                LazyVGrid(columns: FillColumns.make(width: width, minimum: 190, items: model.metrics.count),
-                          alignment: .leading, spacing: 14) {
-                    ForEach(model.metrics) { metric in
-                        MetricCard(metric: metric, prominent: false)
-                    }
-                }
+                OverviewTiles(metrics: model.metrics)
             }
 
             if !sources.isEmpty {

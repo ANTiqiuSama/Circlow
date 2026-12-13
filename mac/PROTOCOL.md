@@ -120,6 +120,12 @@ Sent only while the window is open. `page` echoes what the app asked for.
   "overview": {
     "metrics": [{"title": "预计用尽", "value": "约 2 小时后用完", "caption": "Codex · 每周 · …", "color": "#…", "key": "codex"}],
                                     // no "in use" tile: the source cards' chips say which one works
+                                    // the 额度变化 tile (first) may carry "trend": every window's last 30 minutes,
+                                    //   most used first: {"start": t, "now": t, "lines": [{"key": "codex", "agent": "Codex",
+                                    //   "window": "5 小时", "slot": 0, "color": "#…", "change": 6.0, "points": [[t, 95.0], …]}]}
+                                    // the 预计用尽 tile (second) may carry "runway", running-out windows first:
+                                    //   {"now": t, "rows": [{…same head…, "remaining": 62.0, "rate": 4.2 (%/h or null),
+                                    //   "exhausts_at": t|null, "reset_at": t|null, "runs_out": true, "paid": false, "basis": "按近 30 分钟"}]}
     "hidden": "",                                     // e.g. "菜单栏隐藏了 1 个来源图标"
     "sources": [                                      // 剩余额度, one row per source
       {"key": "codex", "name": "Codex", "color": "#…", "working": true,

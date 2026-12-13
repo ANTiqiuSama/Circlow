@@ -325,9 +325,52 @@ def overview_view(tray, now: float, minutes: int, events, daily) -> dict:
                             "values": [bar[index] for bar in chart.buckets]} for index, key in enumerate(keys)],
                 "total": f"近 {view.RANGE_NAMES[minutes]} {view.tokens_text(chart.total)} tokens"}
     # The first tile (正在使用 / 最近使用) repeats what the source cards' chips say.
-    return {"metrics": [{"title": metric.label, "value": metric.value, "caption": metric.context,
-                         "color": hex_rgb(metric.tone), "key": metric.provider} for metric in metrics[1:]],
-            "sources": sources, "activity": activity, "daily": daily}
+    tiles = [{"title": metric.label, "value": metric.value, "caption": metric.context,
+              "color": hex_rgb(metric.tone), "key": metric.provider} for metric in metrics[1:]]
+    trends = view.quota_trends(tray.snapshots, getattr(tray, "history", None), names, now)
+    if len(tiles) == 2:
+        tiles[0]["trend"] = overview_trend(trends, now)
+        tiles[1]["runway"] = overview_runway(trends, now)
+    return {"metrics": tiles, "sources": sources, "activity": activity, "daily": daily}
+
+
+TREND_LINES, RUNWAY_ROWS = 6, 5
+
+
+def _trend_head(trend, names) -> dict:
+    import settings_view as view
+    return {"key": trend.provider, "agent": names.get(trend.provider, trend.provider), "window": trend.label,
+            "slot": trend.slot, "color": view.monitor_color(trend.provider)}
+
+
+def overview_trend(trends, now: float) -> dict | None:
+    """额度变化's chart: every window's last 30 minutes, most used first (mac/PROTOCOL.md)."""
+    import settings_view as view
+    names = view.PROVIDER_NAMES
+    lines = sorted((t for t in trends if t.change is not None), key=lambda t: (-t.change, t.provider, t.slot))
+    if not lines:
+        return None
+    return {"start": now - view.TREND_SECONDS, "now": now,
+            "lines": [{**_trend_head(t, names), "change": round(t.change, 2),
+                       "points": [[round(at, 1), round(value, 2)] for at, value in t.points]}
+                      for t in lines[:TREND_LINES]]}
+
+
+def overview_runway(trends, now: float) -> dict | None:
+    """预计用尽's timeline: when each window runs out at its pace, against its reset."""
+    import settings_view as view
+    names = view.PROVIDER_NAMES
+    rows = [t for t in trends if t.exhausts_at is not None or t.reset]
+    if not rows:
+        return None
+    rows.sort(key=lambda t: (not t.runs_out, t.exhausts_at if t.runs_out else (t.reset or t.exhausts_at or now)))
+    return {"now": now,
+            "rows": [{**_trend_head(t, names), "remaining": round(t.remaining, 2),
+                      "rate": None if t.rate is None else round(t.rate, 3),
+                      "exhausts_at": None if t.exhausts_at is None else round(max(now, t.exhausts_at), 1),
+                      "reset_at": None if not t.reset else round(t.reset, 1),
+                      "runs_out": t.runs_out, "paid": t.paid, "basis": t.basis}
+                     for t in rows[:RUNWAY_ROWS]]}
 
 
 def daily_view(tray, now: float) -> dict | None:
