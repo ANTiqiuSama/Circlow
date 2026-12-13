@@ -6,10 +6,10 @@ import SwiftUI
 /// a little further back and darker.
 ///
 /// The most important source sits in the middle, the next ones alternate
-/// right and left of it, so the flow is balanced at rest. Sweeping the
-/// pointer across the deck leafs through it: the position follows the
-/// pointer, every cover slides along the line and through the turn, and
-/// the one reaching the middle turns to face front. Leaving the deck brings
+/// right and left of it, so the flow is balanced at rest. The flow has one
+/// state per cover and never stops between two: moving the pointer a
+/// stride along the deck brings the next cover in that direction to the
+/// middle, the covers sliding and turning there in one spring. Leaving the deck brings
 /// the most important back; a click opens the cover in front. On appear the
 /// covers fan out from behind the middle one.
 ///
@@ -20,6 +20,8 @@ struct SourceDeck: View {
     let width: CGFloat
     @Environment(SettingsNav.self) private var nav
     @LocalState private var focus: Double?
+    /// Where the pointer was when the flow last moved (or the pointer came in).
+    @LocalState private var anchor: CGFloat?
     @LocalState private var grown = false
     /// 0 while the covers still lie behind the middle one, 1 once fanned out.
     @LocalState private var spread = 0.0
@@ -29,8 +31,8 @@ struct SourceDeck: View {
     static let spacing: CGFloat = 14
     /// Back to rest, or a step of the screenshot cycle.
     static let settle = Animation.spring(response: 0.55, dampingFraction: 0.84)
-    /// Following the pointer: quick, so the covers track it as it moves.
-    static let follow = Animation.interactiveSpring(response: 0.32, dampingFraction: 0.86)
+    /// From one cover to the next.
+    static let follow = Animation.spring(response: 0.5, dampingFraction: 0.82)
     /// Between the flow and the rows.
     static let restack = Animation.spring(response: 0.55, dampingFraction: 0.84)
 
@@ -94,12 +96,12 @@ struct SourceDeck: View {
 
         var middle: CGFloat { width / 2 }
 
-        /// Which slot the pointer at `x` brings to the middle, fractional
-        /// between two: the deck's width shared out evenly among the covers.
-        func focus(at x: CGFloat) -> Double {
-            guard count > 1 else { return 0 }
-            let share = Double(min(max(x / max(width, 1), 0), 1))
-            return min(max(share * Double(count) - 0.5, 0), Double(count - 1))
+        /// How far the pointer moves to bring the next cover to the middle:
+        /// from the middle to either edge holds as many strides as covers
+        /// lie on the fuller side, at most 130 points.
+        var stride: CGFloat {
+            let perSide = CGFloat(max(count / 2, 1))
+            return min(130, max(70, (width / 2 - 30) / perSide))
         }
     }
 
@@ -200,8 +202,9 @@ struct SourceDeck: View {
             guard DevHooks.deck == nil else { return }      // screenshots: the pointer is ignored
             switch phase {
             case .active(let point):
-                withAnimation(focus == nil ? Self.settle : Self.follow) { focus = layout.focus(at: point.x) }
+                track(point.x, layout: layout, from: current)
             case .ended:
+                anchor = nil
                 withAnimation(Self.settle) { focus = nil }
             }
         }
@@ -209,6 +212,19 @@ struct SourceDeck: View {
         .accessibilityElement(children: .contain)
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .task { await run(layout, resting: resting) }
+    }
+
+    /// The pointer at `x`: once it has moved a stride from where the flow
+    /// last moved, the next cover that way comes to the middle. At either
+    /// end the anchor follows the pointer, so turning back moves at once.
+    private func track(_ x: CGFloat, layout: Flow, from current: Double) {
+        guard let start = anchor else { anchor = x; return }
+        let moved = x - start
+        guard abs(moved) >= layout.stride else { return }
+        let target = min(max(current.rounded() + (moved > 0 ? 1 : -1), 0), Double(sources.count - 1))
+        anchor = x
+        guard target != current.rounded() else { return }
+        withAnimation(Self.follow) { focus = target }
     }
 
     private func run(_ layout: Flow, resting: Double) async {
@@ -223,13 +239,15 @@ struct SourceDeck: View {
                 withAnimation(Self.settle) { focus = next }
             }
         case "sweep":
-            // A pointer gliding across the deck and back, for screenshots of the live poses.
+            // A pointer gliding from the middle to either end and back, for
+            // screenshots of the steps.
             var tick = 0.0
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 33_000_000)
                 tick += 1
-                let x = layout.width * CGFloat(0.5 - 0.5 * cos(tick / 150 * 2 * .pi))
-                withAnimation(Self.follow) { focus = layout.focus(at: x) }
+                let x = layout.width * CGFloat(0.5 + 0.5 * sin(tick / 150 * 2 * .pi))
+                let current = min(max(focus ?? resting, 0), Double(sources.count - 1))
+                track(x, layout: layout, from: current)
             }
         default:
             break
