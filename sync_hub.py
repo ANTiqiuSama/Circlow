@@ -7,9 +7,10 @@ Each device puts one payload of its own figures and reads everyone's back:
 - this device's hourly output totals, which the others add to their usage
   insights as another device's work;
 - the weekly ledger, merged week by week;
-- (Windows) the Codex models it is offered, for codex_upkeep on the Mac.
+- (Windows) the Codex models it is offered, for codex_upkeep on the Mac;
+- Luma Center's hardware readings, when it runs here, for the status site.
 
-Only numbers and model names leave the machine: no conversation text, paths or credentials.
+Only numbers, model names and fan names leave the machine: no conversation text, paths or credentials.
 The hub sits behind Instabox's gate for private ports ("Authorization:
 Bearer <link token>") and checks its own token ("X-Sync-Token"). Settings
 come from sync.json in the data folder, or CIRCLOW_SYNC_URL /
@@ -57,6 +58,34 @@ LIVE_FRESH = 90
 LIVE_TIMEOUT = 15
 SAMPLE_AGE = 300
 SNAPSHOT_FIELDS = {field.name for field in dataclasses.fields(QuotaSnapshot)}
+# Luma Center's status file (StatusExport.cs / StatusExport.swift): carried along when Luma wrote it
+# within LUMA_FRESH seconds, so the status site can draw this machine. Larger files are not read.
+LUMA_FRESH = 600
+LUMA_MAX_BYTES = 256 * 1024
+LUMA_FIELDS = ("schema", "platform", "written_at", "interval", "current", "minutes")
+
+
+def luma_path() -> Path:
+    """Next to Luma's own settings: %LOCALAPPDATA%/Luma Center on Windows, ~/Library/Application
+    Support/Luma Center on the Mac (mac_menu points LOCALAPPDATA there)."""
+    default = Path.home() / ("Library/Application Support" if sys.platform == "darwin" else "AppData/Local")
+    return Path(os.environ.get("LOCALAPPDATA") or default) / "Luma Center" / "luma-status.json"
+
+
+def luma_status(now: float, path: Path | None = None) -> dict | None:
+    """Luma's newest readings and its last hour as minute means, when the file is fresh; else None.
+    Only the known fields are passed on, and nothing is added to them."""
+    path = path or luma_path()
+    try:
+        if path.stat().st_size > LUMA_MAX_BYTES:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    written = data.get("written_at") if isinstance(data, dict) else None
+    if not isinstance(written, (int, float)) or not -60 <= now - written <= LUMA_FRESH:
+        return None
+    return {key: data[key] for key in LUMA_FIELDS if key in data}
 
 
 def load_config(path: Path = CONFIG_PATH) -> dict | None:

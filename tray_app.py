@@ -1434,13 +1434,17 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
 
     def sync_payload(self, now: float) -> dict:
         """What this device shares: its quota readings, its own hourly output
-        totals, the weekly ledger, and (Windows) the names of the Codex models
-        it is offered. Numbers and model names only."""
+        totals, the weekly ledger, (Windows) the names of the Codex models it is
+        offered, and Luma Center's hardware readings. Numbers and names only."""
         usage, ledger = getattr(self, "usage", None), getattr(self, "weekly", None)
         payload = {"label": sync_hub.device_label(), "platform": sys.platform, "sent_at": now,
                    "snapshots": sync_hub.snapshot_payload(dict(self.snapshots)),
                    "usage": usage.export_hours(now - sync_hub.USAGE_DAYS * 86400) if usage is not None else {},
                    "weekly": ledger.export() if ledger is not None else {}}
+        # Luma Center's hardware readings, when it runs here (numbers and fan names only).
+        luma = sync_hub.luma_status(now)
+        if luma:
+            payload["luma"] = luma
         # The model IQ scores read here (AI Stupid Level, LiveBench), so a
         # device without its own key, or between its reads, shows them too.
         with self.__dict__.setdefault("iq_lock", threading.Lock()):

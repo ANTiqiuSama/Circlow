@@ -586,5 +586,52 @@ class LiveTpsTests(unittest.TestCase):
         self.assertIs(tray.with_other_devices(local, self.NOW), local)
 
 
+class LumaStatusTest(unittest.TestCase):
+    """Luma Center's status file rides along in the payload while it is fresh."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.path = self.folder / "luma-status.json"
+
+    def write(self, **fields):
+        data = {"schema": 1, "platform": "win32", "written_at": 5000.0, "interval": 1,
+                "current": {"t": 5000.0, "power": 321.5, "fans": [{"name": "CPU", "rpm": 900}]},
+                "minutes": [{"t": 4980, "power": 300.0}], "label": "not passed on"}
+        data.update(fields)
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_a_fresh_file_is_passed_on_without_extras(self):
+        self.write()
+        status = sync_hub.luma_status(5100, self.path)
+        self.assertEqual(status["current"]["power"], 321.5)
+        self.assertEqual(set(status), set(sync_hub.LUMA_FIELDS))
+
+    def test_a_stale_missing_or_broken_file_is_left_out(self):
+        self.write()
+        self.assertIsNone(sync_hub.luma_status(5000 + sync_hub.LUMA_FRESH + 1, self.path))   # Luma stopped
+        self.assertIsNone(sync_hub.luma_status(4000, self.path))                              # written in the future
+        self.assertIsNone(sync_hub.luma_status(5100, self.folder / "missing.json"))
+        self.path.write_text("{not json", encoding="utf-8")
+        self.assertIsNone(sync_hub.luma_status(5100, self.path))
+        self.write(written_at="soon")
+        self.assertIsNone(sync_hub.luma_status(5100, self.path))
+
+    def test_an_oversized_file_is_not_read(self):
+        self.write(minutes=[{"t": i, "power": 1.0} for i in range(20000)])
+        self.assertGreater(self.path.stat().st_size, sync_hub.LUMA_MAX_BYTES)
+        self.assertIsNone(sync_hub.luma_status(5100, self.path))
+
+    def test_the_tray_payload_carries_it(self):
+        from tray_app import QuotaTray
+        self.write()
+        tray = QuotaTray.__new__(QuotaTray)
+        tray.snapshots = {"codex": reading(at=1000)}
+        tray.usage = tray.weekly = None
+        with mock.patch.object(sync_hub, "luma_path", return_value=self.path):
+            self.assertEqual(tray.sync_payload(5100)["luma"]["platform"], "win32")
+            self.assertNotIn("luma", tray.sync_payload(99999))
+
+
 if __name__ == "__main__":
     unittest.main()
