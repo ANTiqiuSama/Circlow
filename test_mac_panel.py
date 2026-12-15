@@ -1,5 +1,6 @@
 """macOS agent panel: geometry, click logic, headless tray wiring and menu bar stand-ins.
 The AppKit window itself is exercised on a Mac by hand; these stay pure."""
+import sys
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -178,6 +179,7 @@ class PanelLogicTest(unittest.TestCase):
 
 
 class HeadlessTrayTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "Windows reorders its tray icons")
     def test_quota_tray_accepts_stand_in_icons_without_windows_parts(self):
         import mac_menu
         import tray_app

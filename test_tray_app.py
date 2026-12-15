@@ -202,7 +202,9 @@ class HoverTests(unittest.TestCase):
         self.assertTrue(tray.accept_snapshot("claude", same_time, "refresh"))       # a stale carry-forward of it
         failed = QuotaSnapshot("gemini", "Gemini", None, None, None, None, None, False, "读取 /usage 失败")
         tray.snapshots["gemini"] = QuotaSnapshot("gemini", "Gemini", 300, 10, 90, int(now + 3600), now, False, None)
-        self.assertTrue(tray.accept_snapshot("gemini", failed, "refresh"))          # an error always shows
+        self.assertFalse(tray.accept_snapshot("gemini", failed, "refresh"))         # a failed read keeps the figures...
+        after = tray.snapshots["gemini"]
+        self.assertEqual((after.remaining_percent, after.stale, after.error), (90, True, "读取 /usage 失败"))   # ...and its error shows
         self.assertTrue(tray.accept_snapshot("grok", older, "refresh"))             # nothing shown yet
         with patch("tray_app.collect", return_value={"claude": older}):
             tray.scheduler = Mock(running={"claude"}, completed=Mock())

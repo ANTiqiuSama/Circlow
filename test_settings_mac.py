@@ -2,11 +2,12 @@
 the login item and the actions a settings window sends to the menu bar."""
 import os
 import plistlib
+import sys
 import tempfile
 import threading
 import time
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -40,8 +41,10 @@ class CommandChannelTest(TempData):
         self.assertEqual(feed.read(5.0 + feed.MAX_AGE)[0], {})
 
     def test_commands_arrive_once_in_order_and_partial_files_are_ignored(self):
-        settings_mac.send_command(settings_mac.MENU, "refresh")
-        settings_mac.send_command(settings_mac.MENU, "refresh", providers=["mimo"])
+        # Set apart: two sent within one tick of Windows' clock have no order.
+        with patch.object(settings_mac.time, "time", side_effect=[1001.0, 1002.0]):
+            settings_mac.send_command(settings_mac.MENU, "refresh")
+            settings_mac.send_command(settings_mac.MENU, "refresh", providers=["mimo"])
         (settings_mac.commands_dir(settings_mac.MENU) / "9999-partial.tmp").write_text("{", encoding="utf-8")
         taken = settings_mac.take_commands(settings_mac.MENU)
         self.assertEqual(taken, [{"name": "refresh"}, {"name": "refresh", "providers": ["mimo"]}])
@@ -58,6 +61,7 @@ class CommandChannelTest(TempData):
         settings_mac.open_settings(None, popen=popen, running=lambda: False)
         self.assertEqual(popen.call_args.args[0][-1], "--settings")
 
+    @unittest.skipUnless(sys.platform == "darwin", "flock is not on Windows")
     def test_settings_running_follows_the_window_lock(self):
         import fcntl
         self.assertFalse(settings_mac.settings_running())
@@ -91,7 +95,7 @@ class LaunchTest(TempData):
             self.assertFalse(agent.exists())
 
     def test_relaunch_reopens_the_bundle_after_a_pause(self):
-        with patch.object(settings_mac, "app_bundle", return_value=Path("/Applications/Circlow Beta.app")):
+        with patch.object(settings_mac, "app_bundle", return_value=PurePosixPath("/Applications/Circlow Beta.app")):
             command = settings_mac.relaunch_command()
         self.assertEqual(command[:2], ["/bin/sh", "-c"])
         self.assertIn('sleep 1; /usr/bin/open -n "/Applications/Circlow Beta.app"', command[2])
@@ -100,7 +104,7 @@ class LaunchTest(TempData):
         with patch.object(settings_mac.subprocess, "Popen") as popen:
             settings_mac.shell_open("ms-settings:taskbar")
             popen.assert_not_called()
-            settings_mac.shell_open(Path("/tmp/x"))
+            settings_mac.shell_open(PurePosixPath("/tmp/x"))
         self.assertEqual(popen.call_args.args[0], ["/usr/bin/open", "/tmp/x"])
 
 

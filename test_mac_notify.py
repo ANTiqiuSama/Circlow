@@ -1,5 +1,6 @@
 """macOS notifications: 环流's own banners, the osascript fallback, and the
 tray's two notices (a quota reset, the Codex global-reset forecast)."""
+import sys
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -15,6 +16,7 @@ class NotifierTest(unittest.TestCase):
         self.assertEqual(notifier.post("标题", "正文"), "osascript")
         self.assertEqual(popen.call_args.args[0], ["osascript", "-e", 'display notification "正文" with title "标题"'])
 
+    @unittest.skipUnless(sys.platform == "darwin", "needs the macOS UserNotifications framework")
     def test_native_posts_go_to_macos_whatever_answer_was_remembered(self):
         # A launch-time request can be answered with an error while the prompt
         # is still up; macOS enforces the person's setting, never a fallback.
@@ -27,6 +29,7 @@ class NotifierTest(unittest.TestCase):
         notifier.center.addNotificationRequest_withCompletionHandler_.assert_called_once()
         popen.assert_not_called()
 
+    @unittest.skipUnless(sys.platform == "darwin", "needs the macOS UserNotifications framework")
     def test_native_request_carries_title_body_and_sound(self):
         notifier = mac_notify.Notifier(popen=Mock())
         notifier.center = Mock()
@@ -41,6 +44,7 @@ class NotifierTest(unittest.TestCase):
         handler(None)
         done.assert_called_once_with(None)
 
+    @unittest.skipUnless(sys.platform == "darwin", "needs the macOS UserNotifications framework")
     def test_delegate_class_does_not_clash_with_the_menu_bars_delegate(self):
         # Objective-C class names are global: mac_menu registers `Delegate`,
         # and a notification delegate of that name failed to register, which
