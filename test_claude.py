@@ -287,6 +287,49 @@ class ProbeTests(unittest.TestCase):
             self.run_probe(screens, "grok.exe", cli_usage.GROK_PROBE)
         self.assertLess(started[-1], 5)          # not the 20-second timeout
 
+    def test_partial_redraw_is_read_off_the_screen(self):
+        # Claude Code 2.1.347 steps over cells that already show the right
+        # character: the "t" of "Resets" and a digit are not in the stream.
+        before = ("  Settings  Status   Config   Usage   Stats\r\n  Session\r\n"
+                  "  Cost     8\r\n  Usage: 0 input")
+        redraw = ("\x1b[2A\r\x1b[2C\x1b[1mCurrent session\x1b[22m\x1b[K"
+                  "\r\x1b[1B\x1b[2C\x1b[38;2;1;2;3m███  \x1b[39m\x1b[11G1\x1b[1C% used\x1b[K"
+                  "\r\x1b[1B\x1b[2CResets 7:50pm (UTC)\x1b[K\r\n\r\n"
+                  "  Current week (all models)\r\n  ██ 20% used\r\n  Resets Dec 20, 8pm (UTC)\r\n")
+        screen = cli_usage.screen_text(before + redraw)
+        self.assertIn("18% used", screen)
+        self.assertNotIn("18% used", cli_usage.clean_terminal_text(before + redraw))
+        self.assertNotIn("Cost", screen)
+        self.assertTrue(claude_usage_complete(screen))
+        skipped = cli_usage.screen_text("xxxxt\r" + "Rese\x1b[1Cs 7:50pm")
+        self.assertEqual(skipped, "Resets 7:50pm")
+
+    def test_screen_text_follows_moves_erases_wide_cells_and_scrolling(self):
+        show = cli_usage.screen_text
+        self.assertEqual(show("abcdef\x1b[3D\x1b[K"), "abc")
+        self.assertEqual(show("one\r\ntwo\x1b[1A\x1b[1GONE"), "ONE\ntwo")
+        self.assertEqual(show("\x1b[2;3Hx\x1b[?25l\x1b]0;title\x07y"), "\n  xy")
+        self.assertEqual(show("额度\x1b[5G!"), "额度!")
+        self.assertEqual(show("a\r\nb\r\nc\r\nd\x1b[9A\rX", (10, 2)), "a\nb\nX\nd")     # the top two scrolled off
+        self.assertEqual(show("abcd", (3, 5)), "abc\nd")
+        self.assertEqual(show("old\r\nold\x1b[2J\x1b[Hnew").strip(), "new")
+
+    def test_usage_waits_for_the_reset_line_of_a_window_in_use(self):
+        week = "Current week (all models)\n20% used\nResets Dec 20, 8pm (UTC)\n"
+        self.assertFalse(claude_usage_complete("Current session\n18% used\n" + week))
+        self.assertTrue(claude_usage_complete("Current session\n0% used\n" + week))
+        self.assertTrue(claude_usage_complete("Current session\n18% used\nResets 7:50pm (UTC)\n" + week))
+
+    def test_rate_limited_usage_page_fails_at_once_and_says_until_when(self):
+        started = []
+
+        def screens(writes, now):
+            started.append(now)
+            return "\x1b[2C✘ The usage page is rate limited until 6:30pm.\r\n" if "/usage" in writes else "? for shortcuts"
+        with self.assertRaisesRegex(RuntimeError, "暂时限流，6:30pm 后恢复"):
+            self.run_probe(screens)
+        self.assertLess(started[-1], 5)          # not the 20-second timeout
+
     def test_cursor_placed_words_keep_their_spaces(self):
         self.assertEqual(cli_usage.clean_terminal_text("\x1b[2GCurrent\x1b[10Gsession\x1b[1C4%"), " Current session 4%")
 

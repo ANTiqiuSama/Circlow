@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -49,6 +50,104 @@ CURSOR_STEP_RE = re.compile(r"\x1b\[\d*[CG]")
 
 def clean_terminal_text(text: str) -> str:
     return ANSI_RE.sub("", CURSOR_STEP_RE.sub(" ", text)).replace("\r", "\n")
+
+
+TERMINAL_SIZE = (160, 40)       # columns, rows of the hidden terminals
+CSI_RE = re.compile(r"\x1b\[([0-?]*)[ -/]*([@-~])")
+ESC_RE = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\\\)?|[P^_X][^\x1b]*(?:\x1b\\\\)?|[ -/]*[0-~])")
+
+
+def screen_text(text: str, size: tuple[int, int] = TERMINAL_SIZE) -> str:
+    """What the terminal shows after `text`, lines scrolled off the top first.
+
+    Newer Claude Code redraws only the cells that changed and steps over the
+    rest, so a letter or a digit already on screen is missing from the stream
+    ("Rese s 7:50pm"); on the screen it is still in its place."""
+    columns, rows = size
+    lines: list[list[str]] = [[]]
+    top = row = col = 0                     # `row` counts from the first line kept
+
+    def line(index: int) -> list[str]:
+        while len(lines) <= index:
+            lines.append([])
+        return lines[index]
+
+    def down() -> None:
+        nonlocal row, top
+        row += 1
+        top = max(top, row - rows + 1)
+        line(row)
+
+    position, end = 0, len(text)
+    while position < end:
+        char = text[position]
+        if char == "\x1b":
+            match = CSI_RE.match(text, position)
+            if match is None:
+                other = ESC_RE.match(text, position)
+                position = other.end() if other else position + 1
+                continue
+            position = match.end()
+            params, final = match.groups()
+            if params[:1] in ("?", ">", "<", "="):
+                continue
+            values = [int(part) if part.isdigit() else 0 for part in params.split(";")]
+            step = max(1, values[0])
+            if final == "A":
+                row = max(top, row - step)
+            elif final in "Be":
+                row = min(top + rows - 1, row + step)
+            elif final in "Ca":
+                col = min(columns - 1, col + step)
+            elif final == "D":
+                col = max(0, min(col, columns - 1) - step)
+            elif final in "G`":
+                col = min(columns, step) - 1
+            elif final == "d":
+                row = top + min(rows, step) - 1
+            elif final in "Hf":
+                row = top + min(rows, step) - 1
+                col = min(columns, max(1, values[1] if len(values) > 1 else 1)) - 1
+            elif final == "K":
+                cells = line(row)
+                if values[0] == 0:
+                    del cells[col:]
+                elif values[0] == 1:
+                    cells[:col + 1] = [" "] * min(len(cells), col + 1)
+                else:
+                    cells.clear()
+            elif final == "J" and values[0] in (0, 2):
+                if values[0] == 0:
+                    del line(row)[col:]
+                for index in range(row + 1 if values[0] == 0 else top, len(lines)):
+                    lines[index].clear()
+            elif final == "X":
+                cells = line(row)
+                for index in range(col, min(len(cells), col + step)):
+                    cells[index] = " "
+            continue
+        position += 1
+        if char == "\r":
+            col = 0
+        elif char == "\n":
+            down()
+        elif char == "\b":
+            col = max(0, col - 1)
+        elif char == "\t":
+            col = min(columns - 1, (col // 8 + 1) * 8)
+        elif char >= " " and char != "\x7f" and not unicodedata.combining(char):
+            width = 2 if unicodedata.east_asian_width(char) in "WF" else 1
+            if col + width > columns:
+                col = 0
+                down()
+            cells = line(row)
+            if len(cells) < col + width:
+                cells.extend(" " * (col + width - len(cells)))
+            cells[col] = char
+            if width == 2:
+                cells[col + 1] = ""
+            col += width
+    return "\n".join("".join(cells).rstrip() for cells in lines)
 
 
 def parse_reset(text: str) -> int | None:
@@ -98,7 +197,7 @@ def _create_terminal():
             user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
             user32.ShowWindow(kernel32.GetConsoleWindow(), 0)
     try:
-        return PTY(160, 40, timeout=5000), own_console
+        return PTY(*TERMINAL_SIZE, timeout=5000), own_console
     except BaseException:
         if own_console:
             ctypes.windll.kernel32.FreeConsole()
@@ -151,6 +250,17 @@ class UsageProbe:
     cwd: Callable[[], str | None] = lambda: None
     failed: re.Pattern | None = None            # the CLI says it cannot load usage
     failure: str = ""                           # what that failure tells the user
+    detail: str = ""                            # appended when `failed` caught a group ({} is the group)
+    screen: bool = False                        # read the quota off the screen, not the output stream
+
+    def shown(self, raw: str, stream: str) -> str:
+        return screen_text(raw) if self.screen else stream
+
+    def check_failed(self, text: str) -> None:
+        match = self.failed.search(text) if self.failed else None
+        if match:
+            caught = next((group for group in match.groups() if group), None)
+            raise RuntimeError(self.failure + (self.detail.format(caught.strip()) if caught and self.detail else ""))
 
 
 GROK_PROBE = UsageProbe(
@@ -214,20 +324,23 @@ def run_temporary_usage(executable: str, args: list[str], timeout: float = 25.0,
             raise RuntimeError(f"无法启动 {probe.name} 额度读取会话")
         while time.monotonic() < deadline:
             captured.append(terminal.read(blocking=False))
-            current = clean_terminal_text("".join(captured))
+            raw = "".join(captured)
+            current = clean_terminal_text(raw)
+            shown = probe.shown(raw, current)
             now = time.monotonic()
             for index, (pattern, reply) in enumerate(probe.answers):
                 if index not in answered and pattern.search(current):
                     answered.add(index)
                     _type_reply(terminal.write, reply)
                     last_request_at = None  # the prompt may only appear after this
-            if probe.found.search(current):
+            probe_found = probe.found.search(shown)
+            if not probe_found:
+                probe.check_failed(shown)
+            if probe_found:
                 if first_quota_at is None:
                     first_quota_at = now
-                if probe.complete(current) or now - first_quota_at >= probe.settle:
-                    return current
-            elif probe.failed and probe.failed.search(current):
-                raise RuntimeError(probe.failure)
+                if probe.complete(shown) or now - first_quota_at >= probe.settle:
+                    return shown
             elif (probe.ready.search(current) or now - started_at >= probe.ready_after) and (
                 last_request_at is None or now - last_request_at >= probe.retry_every
             ):
@@ -266,7 +379,7 @@ def _run_posix_usage(executable: str, args: list[str], timeout: float, probe: Us
     import pexpect
 
     child = pexpect.spawn(executable, args, encoding="utf-8", codec_errors="replace",
-                          echo=False, timeout=0.1, dimensions=(40, 160), maxread=4096,
+                          echo=False, timeout=0.1, dimensions=TERMINAL_SIZE[::-1], maxread=4096,
                           cwd=probe.cwd())
     captured: list[str] = []
     started = time.monotonic()
@@ -283,20 +396,23 @@ def _run_posix_usage(executable: str, args: list[str], timeout: float, probe: Us
                 pass
             except pexpect.EOF:
                 raise RuntimeError(f"{probe.name} 额度读取会话提前退出，请检查 CLI 登录状态") from None
-            current = clean_terminal_text("".join(captured))
+            raw = "".join(captured)
+            current = clean_terminal_text(raw)
+            shown = probe.shown(raw, current)
             now = time.monotonic()
             for index, (pattern, reply) in enumerate(probe.answers):
                 if index not in answered and pattern.search(current):
                     answered.add(index)
                     _type_reply(child.send, reply)
                     last_request_at = None
-            if probe.found.search(current):
+            probe_found = probe.found.search(shown)
+            if not probe_found:
+                probe.check_failed(shown)
+            if probe_found:
                 if first_quota_at is None:
                     first_quota_at = now
-                if probe.complete(current) or now - first_quota_at >= probe.settle:
-                    return current
-            elif probe.failed and probe.failed.search(current):
-                raise RuntimeError(probe.failure)
+                if probe.complete(shown) or now - first_quota_at >= probe.settle:
+                    return shown
             elif (probe.ready.search(current) or now - started >= probe.ready_after) and (
                     last_request_at is None or now - last_request_at >= probe.retry_every):
                 child.send(probe.command + "\r")
@@ -682,6 +798,8 @@ CLAUDE_TRUST_RE = re.compile(r"do\s+you\s+trust\s+the\s+files", re.I)
 # The workspace dialog now opens on "No, exit": step down to "Yes" first.
 CLAUDE_TRUST_NO_RE = re.compile(r"❯\s*no,\s*exit", re.I)
 CLAUDE_TRUST_YES_RE = re.compile(r"❯\s*yes,\s*i\s+trust\s+this\s+folder", re.I)
+# "The usage page is rate limited until 6:30pm."
+CLAUDE_FAILED_RE = re.compile(r"usage\s+page\s+is\s+rate\s+limited(?:\s+until\s+([^.\n]+))?", re.I)
 CLAUDE_TIME_RE = re.compile(
     r"^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+)?"
     r"(?:(?P<month>[a-z]{3,9})\.?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?,?\s*(?:at\s+)?)?"
@@ -781,8 +899,15 @@ def _claude_window(body: str, now: datetime | None = None, minutes: int | None =
 
 
 def claude_usage_complete(text: str) -> bool:
+    """Both windows with their figures, and the reset of one in use: its line
+    is drawn after the figure. (An unused window may have no reset.)"""
     sections = _claude_sections(text)
-    return all(name in sections and _claude_window(sections[name])[0] is not None for name in ("session", "week"))
+    for name in ("session", "week"):
+        body = sections.get(name, "")
+        used, _reset = _claude_window(body)
+        if used is None or (used > 0 and not CLAUDE_RESET_RE.search(body)):
+            return False
+    return True
 
 
 def parse_claude_usage(text: str) -> dict[str, Any]:
@@ -831,6 +956,10 @@ CLAUDE_PROBE = UsageProbe(
     # and drops keys sent at once, so wait before ↓ and let it move before ⏎.
     answers=((CLAUDE_TRUST_RE, "\r"), (CLAUDE_TRUST_NO_RE, (1.5, "\x1b[B", 0.6, "\r")), (CLAUDE_TRUST_YES_RE, "\r")),
     cwd=_claude_probe_dir,
+    failed=CLAUDE_FAILED_RE,
+    failure="Claude 用量页暂时限流",
+    detail="，{} 后恢复",
+    screen=True,
 )
 # No MCP servers, no IDE hookup: the session only needs to render /usage.
 # With bypassPermissions as the user's default, Claude Code first asks whether

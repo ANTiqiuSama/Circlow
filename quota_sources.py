@@ -437,7 +437,15 @@ def _claude_probe_cached(gap: float = CLAUDE_PROBE_GAP_SECONDS) -> QuotaSnapshot
         if cached is None or time.time() - _CLAUDE_PROBE["at"] >= gap:
             cached = _claude_probe()
             _CLAUDE_PROBE.update(snapshot=cached, at=time.time())
+            if cached.error is None:
+                _CLAUDE_PROBE["good"] = cached
         return cached
+
+
+def _claude_last_good() -> QuotaSnapshot | None:
+    """The last `/usage` result that worked, also after a later failed one."""
+    last = _CLAUDE_PROBE.get("snapshot")
+    return last if last is not None and last.error is None else _CLAUDE_PROBE.get("good")
 
 
 # A limit reset early (a reset card) drops a window's figure and keeps its
@@ -509,8 +517,8 @@ def get_claude_quota() -> QuotaSnapshot:
             active and checked >= CLAUDE_ACTIVE_VERIFY_SECONDS):
         # Between checks, the last /usage result still counts: a status line
         # behind it (an idle session's older figure) does not pull it back.
-        last = _CLAUDE_PROBE.get("snapshot")
-        return claude_live(native if last is None or last.error else claude_newer(native, last))
+        last = _claude_last_good()
+        return claude_live(native if last is None else claude_newer(native, last))
     if verify or fresh_look:
         gap = 0
     elif watched:
@@ -523,8 +531,16 @@ def get_claude_quota() -> QuotaSnapshot:
     if probed.error is None:
         # An old status line never outvotes a live /usage check.
         return claude_live(probed if native is None or native.stale else claude_newer(probed, native))
-    # A failed read keeps the last native numbers (marked stale) on screen.
-    return claude_live(native or probed)
+    # A failed read keeps the newest numbers seen, marked stale and with the
+    # reason: an old status line alone may hold a window long over, which
+    # reads as a full quota.
+    last = _claude_last_good()
+    kept = last if native is None else native if last is None else claude_newer(native, last)
+    if kept is None:
+        return probed
+    if native is not None and not native.stale:
+        return claude_live(kept)
+    return replace(claude_live(kept), stale=True, error=probed.error)
 
 
 _MIMO_TRACKER = None
@@ -663,7 +679,8 @@ def keep_last_good(snapshot: QuotaSnapshot, old: QuotaSnapshot | None) -> QuotaS
             _CLAUDE_PROBE["verify"] = True
     if snapshot.provider == "gemini":
         return gemini_reading(snapshot, old)
-    if snapshot.error and old and old.used_percent is not None:
+    if snapshot.error and old and old.used_percent is not None and (
+            snapshot.held or snapshot.used_percent is None or (snapshot.updated_at or 0) <= (old.updated_at or 0)):
         snapshot.used_percent = old.used_percent
         snapshot.remaining_percent = old.remaining_percent
         snapshot.resets_at = old.resets_at

@@ -242,6 +242,27 @@ class ClaudeStatusTests(unittest.TestCase):
         self.assertTrue(value.stale)
         self.assertLess(value.updated_at, now - quota_sources.CLAUDE_NATIVE_FRESH_SECONDS)
 
+    def test_failed_usage_read_keeps_the_last_usage_result_over_an_ended_window(self):
+        # 2026-12-15: the status line had stopped in a window since ended
+        # (it reads as full); /usage said 82 % once, then was rate limited.
+        now = time.time()
+        report = self.stale_report(now)
+        for window in report['rate_limits'].values():
+            window['resets_at'] = now - 60
+        good = {'window_minutes': 300, 'used_percent': 18.0, 'remaining_percent': 82.0, 'resets_at': int(now + 3600),
+                'secondary_window_minutes': 10080, 'secondary_used_percent': 20.0, 'secondary_remaining_percent': 80.0,
+                'secondary_resets_at': int(now + 86400)}
+        with patch.object(claude_status, 'latest', return_value=report), \
+                patch.object(quota_sources.providers, 'find_claude', return_value=Path('claude.exe')), \
+                patch.object(quota_sources.cli_quota, 'read_usage', side_effect=[good, RuntimeError('限流')]):
+            first = quota_sources.get_claude_quota()
+            self.assertEqual((first.remaining_percent, first.stale), (82.0, False))
+            quota_sources._CLAUDE_PROBE['at'] = 0.0
+            kept = quota_sources.keep_last_good(quota_sources.get_claude_quota(), first)
+        self.assertEqual((kept.remaining_percent, kept.resets_at, kept.secondary_remaining_percent), (82.0, good['resets_at'], 80.0))
+        self.assertTrue(kept.stale)
+        self.assertIn('限流', kept.error)
+
     def test_reset_card_beats_idle_sessions_holding_the_old_week(self):
         # A reset card drops the weekly figure and keeps its reset time. Idle
         # sessions re-report the figure of their last request (96%, change
