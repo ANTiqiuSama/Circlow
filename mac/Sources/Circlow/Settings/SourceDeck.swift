@@ -20,7 +20,7 @@ struct SourceDeck: View {
     let width: CGFloat
     @Environment(SettingsNav.self) private var nav
     @LocalState private var focus: Double?
-    @LocalState private var grown = false
+    @LocalState private var grown = DevHooks.snapshotDir != nil      // a snapshot shows the bars filled
     @LocalState private var faces: [String: CGFloat] = [:]
 
     static let spacing: CGFloat = 14

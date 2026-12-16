@@ -90,9 +90,8 @@ empty string, empty list and null.
     // name: the window's own name, omitted when it equals label;
     // reset_at: when it resets, omitted when unknown. The app shows the soonest
     // reset of all windows inside the quota rings and formats it itself.
-    // window_seconds: the window's length, omitted when unknown. The base of the bar stands for the share
-    // of it still left, the fill for `fraction`; the app works both out and stretches them until the longer one
-    // takes the whole bar, so the base shows when the quota goes faster than the clock.
+    // window_seconds: the window's length, omitted when unknown. The app compares `fraction` with the share of
+    // the window still left: the bar's middle is an even pace, past it is to spare. No bar without both.
   ],
   "tps": {"label": "TPS", "value": "41.2", "unit": "tok/s", "note": "本机 5.1"},   // or null
   "extra": {"label": "今日", "value": "1.2", "unit": "B", "note": ""},             // MiMo today / Grok IQ, or null

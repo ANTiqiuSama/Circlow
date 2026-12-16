@@ -70,7 +70,7 @@ struct QuotaColumn: Equatable, ListModel {
     var name: String
     /// When the window resets (Unix seconds), nil when unknown.
     var resetAt: Double?
-    /// How long the window is, nil when unknown (the base of its bar).
+    /// How long the window is, nil when unknown (its bar compares the quota with the time left).
     var windowSeconds: Double?
     var value: String
     var unit: String

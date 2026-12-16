@@ -22,7 +22,7 @@ struct PanelView: View {
     var opened: Date = .distantPast
     @Environment(\.appActions) private var actions
     @Environment(AppStore.self) private var store
-    @LocalState private var grown = false
+    @LocalState private var grown = DevHooks.snapshotDir != nil      // a snapshot shows the bars filled
     @LocalState private var fading = false
     @LocalState private var pointing = false
 

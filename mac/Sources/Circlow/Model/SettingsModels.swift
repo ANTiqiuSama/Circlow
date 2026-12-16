@@ -105,7 +105,7 @@ struct QuotaRow: Equatable, ListModel {
     var warn: Bool
     /// When the window resets (Unix seconds), nil when unknown.
     var resetAt: Double?
-    /// How long the window is, nil when unknown (the base of its bar).
+    /// How long the window is, nil when unknown (its bar compares the quota with the time left).
     var windowSeconds: Double?
 
     init(_ j: JSON) {

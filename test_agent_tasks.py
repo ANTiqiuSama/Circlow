@@ -393,6 +393,8 @@ class SceneTests(unittest.TestCase):
     def test_the_local_tps_line_sits_under_the_shared_figure(self):
         from dataclasses import replace
         shared = panel()
+        count = len(shared.quota)
+        shared = replace(shared, quota_resets=(agent_panel.time.time() + 9000,) * count, quota_minutes=(300,) * count)     # bars need both
         mine = replace(shared, local_tps=35.0)
         frames = []
         for model in (shared, mine):
@@ -658,12 +660,12 @@ class SceneTests(unittest.TestCase):
 
 
 class BarBaseTests(unittest.TestCase):
-    """The grey base of a header bar is as long as the window's time left."""
+    """A header bar fills from the left, its middle an even pace."""
 
     NOW = 1_000_000.0
 
     def bar(self, remaining, reset, minutes=300):
-        """The bar's pixels, left to right, as "fill", "base", "notch" or "" (the card)."""
+        """The bar's pixels, left to right, as "fill", "spare", "tick", "base" or "" (the card)."""
         model = agent_panel.PanelModel("codex", "C", "Codex", "空闲", (("5 小时", remaining, ""),), 0.0, (), "idle",
                                        quota_resets=(reset,), quota_minutes=(minutes,))
         scene = agent_panel.Scene()
@@ -682,32 +684,35 @@ class BarBaseTests(unittest.TestCase):
             pixel = image.getpixel((left + offset, y))
             self.assertGreaterEqual(pixel[3], card[3])             # never a hole in the card
             kinds.append("fill" if pixel[:3] == fill else "" if pixel == card
-                         else "notch" if pixel == agent_panel.SURFACE[:3] + (255,) else "base")
+                         else "spare" if pixel == agent_panel.SPARE else "tick" if pixel == agent_panel.TEXT else "base")
         return kinds
 
     def share(self, kinds, *which):
         return sum(kind in which for kind in kinds) / len(kinds)
 
-    def test_faster_than_the_clock_is_all_base_with_the_fill_in_proportion(self):
+    def test_ahead_of_the_clock_the_quota_is_coloured_and_the_gap_grey(self):
         ahead = self.bar(30.0, self.NOW + 0.6 * 18000)
-        self.assertAlmostEqual(self.share(ahead, "fill"), 0.5, delta=0.02)
-        self.assertEqual(self.share(ahead, "fill", "base"), 1.0)
-
-    def test_time_to_spare_is_all_fill_with_a_notch_at_the_even_pace(self):
-        spare = self.bar(80.0, self.NOW + 0.5 * 18000)
-        self.assertEqual(self.share(spare, "fill", "notch"), 1.0)
-        marks = [index for index, kind in enumerate(spare) if kind == "notch"]
+        self.assertAlmostEqual(self.share(ahead, "fill"), 0.25, delta=0.02)
+        self.assertEqual(ahead[0], "fill")
+        self.assertNotIn("spare", ahead)
+        self.assertEqual(self.share(ahead, "fill", "tick", "base"), 1.0)
+        marks = [index for index, kind in enumerate(ahead) if kind == "tick"]
         self.assertEqual(len(marks), 2)
-        self.assertAlmostEqual(sum(marks) / 2 / len(spare), 0.625, delta=0.02)
-        self.assertNotIn("notch", self.bar(50.5, self.NOW + 0.5 * 18000))          # as good as even
-        self.assertNotIn("notch", self.bar(100.0, None))                           # no pace to mark
+        self.assertAlmostEqual(sum(marks) / 2 / len(ahead), 0.5, delta=0.02)
 
-    def test_used_up_is_all_base(self):
+    def test_time_to_spare_fills_the_left_half_and_goes_on_in_green(self):
+        spare = self.bar(65.0, self.NOW + 0.5 * 18000)
+        self.assertAlmostEqual(self.share(spare, "fill"), 0.5, delta=0.03)
+        self.assertAlmostEqual(self.share(spare, "spare"), 0.25, delta=0.03)
+        self.assertAlmostEqual(self.share(spare, "base"), 0.25, delta=0.03)
+        self.assertNotIn("base", self.bar(100.0, self.NOW + 0.5 * 18000))
+
+    def test_used_up_is_all_grey(self):
         self.assertEqual(self.share(self.bar(0.0, self.NOW + 0.4 * 18000), "base"), 1.0)
 
-    def test_the_base_is_whole_when_the_reset_is_unknown(self):
-        self.assertEqual(self.share(self.bar(30.0, None), "fill", "base"), 1.0)
-        self.assertEqual(self.share(self.bar(30.0, self.NOW + 60, None), "fill", "base"), 1.0)
+    def test_no_bar_when_the_reset_is_unknown(self):
+        self.assertEqual(self.share(self.bar(30.0, None), ""), 1.0)
+        self.assertEqual(self.share(self.bar(30.0, self.NOW + 60, None), ""), 1.0)
 
 
 class SteadyBubbleTests(unittest.TestCase):

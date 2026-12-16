@@ -9,14 +9,14 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import quota_sources
-from forecast import QuotaHistory, Sample, current_window, duration_text, forecast, history_curve, pace_bar, pace_notch, time_left_share
+from forecast import QuotaHistory, Sample, current_window, duration_text, forecast, history_curve, pace_bar, pace_text, time_left_share
 from refresh_scheduler import DURATION_GAP, HOVER, ACTIVE, IDLE, RETRY, SETTLE, RefreshScheduler
 
 HOUR = 3600
 
 
 class TimeLeftTests(unittest.TestCase):
-    """The base of a quota bar: the share of the window's time still left."""
+    """A quota bar: what is left of the quota against the window's time still left."""
 
     def test_the_share_of_the_window_still_ahead(self):
         now = 1_000_000.0
@@ -24,16 +24,21 @@ class TimeLeftTests(unittest.TestCase):
         self.assertAlmostEqual(time_left_share(now + 3600, 300, now), 0.2)
         self.assertEqual(time_left_share(now + 301 * 60, 300, now), 1.0)                 # reset times jitter a little
 
-    def test_the_longer_of_quota_and_time_takes_the_whole_bar(self):
-        base, fill = pace_bar(80.0, 0.5)                      # time to spare: all fill, the pace marked at 5/8
-        self.assertEqual((base, fill, pace_notch(base)), (0.625, 1.0, True))
-        base, fill = pace_bar(30.0, 0.6)                      # faster than the clock: all base, half of it filled
-        self.assertEqual((base, pace_notch(base)), (1.0, False))
-        self.assertAlmostEqual(fill, 0.5)
-        self.assertEqual(pace_bar(0.0, 0.4), (1.0, 0.0))
-        self.assertEqual(pace_bar(None, 0.4), (1.0, 0.0))
-        self.assertEqual(pace_bar(30.0, 1.0), (1.0, 0.3))     # reset unknown: the plain share, as ever
-        self.assertFalse(pace_notch(pace_bar(50.5, 0.5)[0]))  # as good as even
+    def test_the_middle_of_a_bar_is_an_even_pace(self):
+        self.assertEqual(pace_bar(50.0, 0.5), 0.5)
+        self.assertAlmostEqual(pace_bar(35.0, 0.7), 0.25)     # ahead of the clock: the quota keeps up half the way
+        self.assertAlmostEqual(pace_bar(65.0, 0.5), 0.75)     # 15 % to spare: half of the right side
+        self.assertEqual(pace_bar(100.0, 0.5), 1.0)           # 30 % and more to spare: full
+        self.assertEqual(pace_bar(0.0, 0.4), 0.0)
+        self.assertGreater(pace_bar(1.0, 1.0), 0.0)           # any quota left still shows
+        self.assertIsNone(pace_bar(None, 0.4))
+        self.assertIsNone(pace_bar(30.0, None))               # reset unknown: nothing to compare with
+
+    def test_the_pace_in_words(self):
+        self.assertEqual(pace_text(65.0, 0.582), "宽裕 7%")
+        self.assertEqual(pace_text(35.0, 0.582), "超前 23%")
+        for remaining, share in ((50.2, 0.5), (0.0, 0.4), (None, 0.4), (30.0, None)):
+            self.assertEqual(pace_text(remaining, share), "")
 
     def test_unknown_or_past_resets_say_nothing(self):
         now = 1_000_000.0

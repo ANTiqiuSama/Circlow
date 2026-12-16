@@ -20,9 +20,9 @@ from functools import lru_cache
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-from forecast import pace_bar, pace_notch, time_left_share
+from forecast import PACE_EVEN, pace_bar, pace_text, time_left_share
 from detail_card import MARGIN, MUTED_TEXT, SECONDARY_TEXT, SURFACE, TEXT, TRACK, _compose, _wrap, figure_font, ui_font
-from icon_art import AMBER, CLAY, PAID, POOL_SHADES, UNIFORM_LETTERS, WINDOW_SHADES, accent, ring_color, window_shade
+from icon_art import AHEAD, AMBER, CLAY, PAID, POOL_SHADES, SPARE, UNIFORM_LETTERS, WINDOW_SHADES, accent, ring_color, window_shade
 
 WIDTH = 420
 PAD = 18
@@ -138,14 +138,12 @@ class PanelModel:
     def tone_of(self, slot: int) -> str:
         return self.quota_tones[slot] if slot < len(self.quota_tones) else ""
 
-    def base_of(self, slot: int, now: float) -> float:
-        """What a bar's grey base stands for (0..1): the share of the window's
-        time still left, so grey shows past the fill only when the quota goes
-        faster than the clock. 1 when the reset is unknown."""
+    def time_left_of(self, slot: int, now: float) -> float | None:
+        """The share of a window's time still left (0..1), which its quota is
+        measured against. None when the reset is unknown: no bar then."""
         if slot >= len(self.quota_resets) or slot >= len(self.quota_minutes):
-            return 1.0
-        share = time_left_share(self.quota_resets[slot], self.quota_minutes[slot], now)
-        return 1.0 if share is None else share
+            return None
+        return time_left_share(self.quota_resets[slot], self.quota_minutes[slot], now)
 
     @property
     def header(self) -> tuple:
@@ -844,21 +842,31 @@ class Scene:
             else:
                 blit_at(frame, figure("—" if shown is None else f"{max(0.0, shown):.0f}", "" if shown is None else "%",
                                       shade, shade, scale), at(x), at(meter_top + FIGURE_Y))
-            share, filled = pace_bar(shown, model.base_of(slot, now))     # the longer of the two takes the whole bar
-            base = bar_base(max(round(BAR_H * scale), round((end - x) * share * scale)), round(BAR_H * scale), scale)
-            frame.alpha_composite(base, (round(at(x)), round(at(meter_top + BAR_Y))))
+            left = model.time_left_of(slot, now)
+            filled = 0.0 if paid else pace_bar(shown, left)
+            if filled is None:
+                continue
+            # The fill runs from the left; the middle is an even pace, what reaches past it is to spare.
+            left_px, top = round(at(x)), round(at(meter_top + BAR_Y))
+            width, height = round((end - x) * scale), round(BAR_H * scale)
+            middle, drawn = round(width * PACE_EVEN), bool(paid or shown and shown > 0.3)
             if paid:
-                draw.rounded_rectangle((round(at(x)), round(at(meter_top + BAR_Y)), round(at(end)), round(at(meter_top + BAR_Y + BAR_H))),
-                                       radius=max(1, round(2 * scale)), fill=PAID)
-            elif shown and shown > 0.3:
-                fill = quota_shade(model.letter, slot, value, pooled(model))
-                draw.rounded_rectangle((round(at(x)), round(at(meter_top + BAR_Y)),
-                                        round(at(x + max(4.0, (end - x) * filled))), round(at(meter_top + BAR_Y + BAR_H))),
-                                       radius=max(1, round(2 * scale)), fill=fill)
-                if pace_notch(share):               # time to spare: a notch where an even pace would be
-                    left, width = round(at(x + (end - x) * share)), max(2, round(1.5 * scale))
-                    draw.rectangle((left - width // 2, round(at(meter_top + BAR_Y)),
-                                    left - width // 2 + width - 1, round(at(meter_top + BAR_Y + BAR_H))), fill=SURFACE[:3] + (255,))
+                frame.alpha_composite(pace_sprite(width, height, width, width, PAID, scale), (left_px, top))
+                continue
+            reach = max(round(4 * scale), round(width * filled)) if drawn else 0
+            frame.alpha_composite(pace_sprite(width, height, middle, reach, quota_shade(model.letter, slot, value, pooled(model)), scale),
+                                  (left_px, top))
+            if drawn:
+                thick, rise = max(2, round(1.5 * scale)), round(2 * scale)
+                tick = left_px + middle - thick // 2
+                draw.rectangle((tick, top - rise, tick + thick - 1, top + height + rise), fill=TEXT)
+            note = "" if model.tone_of(slot) == "blocked" else pace_text(value, left)
+            if note:         # under the bar, after the pool's name when there is one
+                face = ui_font(max(1, round(SMALL_FONT * scale)))
+                name = item[2] if len(item) > 2 else ""
+                offset = draw.textlength(name + " ", font=ui_font(max(1, round(SMALL_FONT * scale)), "bold")) if name else 0
+                draw.text((at(x) + offset, at(meter_top + RESET_Y)), note, font=face,
+                          fill=SPARE if filled >= PACE_EVEN else AHEAD, anchor="lt")
         if model.provider == "mimo":
             number, unit = compact_usage(None if model.today_used is None else self.today_usage.value)
             blit_at(frame, figure(number, unit, accent(model.letter), SECONDARY_TEXT, scale),
@@ -1974,13 +1982,21 @@ def _banner(draw, px, s, banner: str, alert: str, intel: tuple, note: str, lette
         start += draw.textlength(value, font=bold) / s + gap
 
 
-@lru_cache(maxsize=32)
-def bar_base(width: int, height: int, scale: float) -> Image.Image:
-    """The grey base of a quota bar, `width` pixels long (a sprite: drawn
-    straight onto the frame its translucent fill would punch a hole). Keyed by
-    whole pixels, so a window's base is redrawn only when it gets shorter."""
-    image = Image.new("RGBA", (width + 1, height + 1), (0, 0, 0, 0))
-    ImageDraw.Draw(image).rounded_rectangle((0, 0, width, height), radius=max(1, round(2 * scale)), fill=TRACK)
+@lru_cache(maxsize=64)
+def pace_sprite(width: int, height: int, middle: int, reach: int, color: tuple, scale: float) -> Image.Image:
+    """A quota bar filled `reach` pixels from its left end: `color` up to the
+    `middle`, green past it, grey beyond. A sprite with its ends rounded as a
+    whole: drawn straight onto the frame its translucent grey would punch a
+    hole, and Pillow cannot round one side of a bar this flat."""
+    image = Image.new("RGBA", (width + 1, height + 1), TRACK)
+    draw = ImageDraw.Draw(image)
+    if reach > 0:
+        draw.rectangle((0, 0, min(reach, middle), height), fill=color)
+    if reach > middle:
+        draw.rectangle((middle + 1, 0, reach, height), fill=SPARE)
+    ends = Image.new("L", image.size, 0)
+    ImageDraw.Draw(ends).rounded_rectangle((0, 0, width, height), radius=max(1, round(2 * scale)), fill=255)
+    image.putalpha(ImageChops.multiply(image.getchannel("A"), ends))
     return image
 
 

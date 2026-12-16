@@ -65,6 +65,8 @@ WINDOW_SHADES = {"A": ((240, 196, 150, 255), ACCENTS["A"]),       # peach, Claud
 # Gemini's pools in panel order (Argon, Claude/GPT, Gemini). Claude/GPT runs
 # out first (its periwinkle), then Argon, then Gemini, each a little darker.
 POOL_SHADES = ((148, 162, 240, 255), ACCENTS["G"], (130, 146, 234, 255))
+SPARE = (111, 211, 160, 255)     # quota bars: more left than an even pace would leave
+AHEAD = (240, 122, 110, 255)     # used faster than the clock
 PAID = (247, 201, 72, 255)
 
 

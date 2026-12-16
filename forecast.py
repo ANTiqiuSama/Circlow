@@ -83,30 +83,40 @@ def reset_distance(timestamp: float | None, now: float) -> str | None:
 
 def time_left_share(resets_at: float | None, window_minutes: float | None, now: float) -> float | None:
     """How much of a quota window's time is left (0..1): what would be left of
-    the quota at an even pace, drawn as the base of its bar. None when the
+    the quota at an even pace, the middle of its bar. None when the
     reset or the window's length is unknown, or the reset has passed."""
     if not resets_at or not window_minutes or window_minutes <= 0 or resets_at <= now:
         return None
     return min(1.0, (resets_at - now) / (window_minutes * 60))
 
 
-PACE_NOTCH_MIN = 0.02          # a fill this much longer than its base marks where the base ends
+PACE_EVEN = 0.5                # the middle of a quota bar: an even pace
+PACE_SPARE_FULL = 0.30         # this much of the quota to spare fills the bar's right half
 
 
-def pace_bar(remaining: float | None, share: float) -> tuple[float, float]:
-    """(base, fill) of a quota bar as shares of its length. The quota left and
-    the window's time left (`share`) are stretched alike until the longer one
-    takes the whole bar: all fill with time to spare, else all base with the
-    fill as far as the quota keeps up with it."""
-    fill = min(100.0, max(0.0, remaining or 0.0)) / 100
-    longest = max(fill, share)
-    return (share / longest, fill / longest) if longest > 0 else (1.0, 0.0)
+def pace_bar(remaining: float | None, share: float | None) -> float | None:
+    """How far a quota bar is filled from its left end (0..1), its middle
+    being an even pace. Behind the clock the fill stops short of the middle,
+    as far as the quota left keeps up with the window's time left (`share`);
+    with time to spare it runs past the middle by what is to spare. None
+    (no bar) when the quota or the time left is unknown."""
+    if remaining is None or share is None:
+        return None
+    left = min(100.0, max(0.0, remaining)) / 100
+    if left < share:
+        return PACE_EVEN * left / share
+    if left <= 0:
+        return 0.0
+    return PACE_EVEN + PACE_EVEN * min(1.0, (left - share) / PACE_SPARE_FULL)
 
 
-def pace_notch(base: float) -> bool:
-    """Whether a bar marks the end of its base on the fill that covers it: what
-    reaches past the mark is to spare. Not for a hair's breadth."""
-    return base <= 1 - PACE_NOTCH_MIN
+def pace_text(remaining: float | None, share: float | None) -> str:
+    """The same in words, in % of the whole quota: "宽裕 7%" to spare, "超前 23%"
+    used ahead of the clock. Empty when even, used up or unknown."""
+    if not remaining or remaining <= 0 or share is None:
+        return ""
+    points = math.floor(min(100.0, remaining) - share * 100 + 0.5)
+    return f"宽裕 {points}%" if points > 0 else f"超前 {-points}%" if points < 0 else ""
 
 
 def same_window(a: int | None, b: int | None) -> bool:

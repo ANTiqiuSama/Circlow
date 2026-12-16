@@ -31,7 +31,8 @@ from urllib.parse import urlsplit
 
 import accounts
 import agent_tasks
-from forecast import pace_bar, pace_notch
+from forecast import PACE_EVEN, pace_bar
+from icon_art import SPARE
 from providers import tray_positions
 from quota_charts import detail_windows, provider_letter
 import settings_view as view
@@ -1764,28 +1765,29 @@ class SettingsWindow:
                 figure.pack(side="right")
                 track = tk.Frame(frame, bg=view.SURFACE, height=S(4))
                 track.pack(fill="x")
-                base = tk.Frame(track, bg=view.hex_color(view.TRACK_RGB))      # the time left of the window
+                base = tk.Frame(track, bg=view.hex_color(view.TRACK_RGB))
                 fill = tk.Frame(track)
-                tick = tk.Frame(track, bg=view.SURFACE)                        # an even pace, on the fill
+                spare = tk.Frame(track, bg=view.hex_color(SPARE[:3]))          # past an even pace
+                tick = tk.Frame(track, bg=view.INK)                            # an even pace, in the middle
                 date = self.label(frame, size=9, color=view.INK_2)
                 date.pack(anchor="w", pady=(S(3), S(2)))
-                rows.append((frame, label, date, figure, fill, base, tick))
-            _, label, date, figure, fill, base, tick = rows[index]
-            share, filled = pace_bar(remaining, share)           # the longer of the two takes the whole bar
-            base.place(relwidth=share, relheight=1)
+                rows.append((frame, label, date, figure, fill, base, spare, tick))
+            _, label, date, figure, fill, base, spare, tick = rows[index]
+            filled = pace_bar(remaining, share)                  # None: nothing to compare with, no bar
             self.set_text(label, str(title))
             self.set_text(date, reset)
             shade = view.INK_3 if remaining is None else view.WARN if remaining <= 25 else view.monitor_color(provider)
             self.set_text(figure, "—" if remaining is None else view.percent(remaining), fg=shade)
-            if remaining is not None and remaining > 0:
-                fill.configure(bg=shade)
-                fill.place(relwidth=filled, relheight=1)
-            else:
-                fill.place_forget()
-            if pace_notch(share):
-                tick.place(relx=share, width=max(2, S(1.5)), relheight=1, anchor="n")
-            else:
-                tick.place_forget()
+            fill.configure(bg=shade)
+            for part, shown, place in (
+                    (base, filled is not None, {"relwidth": 1}),
+                    (fill, bool(filled), {"relwidth": min(filled or 0.0, PACE_EVEN)}),
+                    (spare, (filled or 0.0) > PACE_EVEN, {"relx": PACE_EVEN, "relwidth": (filled or 0.0) - PACE_EVEN}),
+                    (tick, bool(filled), {"relx": PACE_EVEN, "width": max(2, S(1.5)), "anchor": "n"})):
+                if shown:
+                    part.place(relheight=1, **place)
+                else:
+                    part.place_forget()
 
     def _fill_detail_facts(self, parent, rows):
         tk, S = self.tk, self.S

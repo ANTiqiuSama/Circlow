@@ -366,7 +366,9 @@ class DetailBarTests(unittest.TestCase):
         snapshot = QuotaSnapshot("claude", "Claude Code", 300, 20.0, 80.0, int(now + 9000), now, False, None,
                                  10080, 60.0, 40.0, None)
         rows = view.detail_quota_rows(snapshot, now)
-        self.assertEqual([(row[1], row[3]) for row in rows], [(80.0, 0.5), (40.0, 1.0)])     # reset unknown: whole
+        self.assertEqual([(row[1], row[3]) for row in rows], [(80.0, 0.5), (40.0, None)])     # reset unknown: no bar
+        self.assertTrue(rows[0][2].endswith(" · 宽裕 30%"))
+        self.assertNotIn(" · ", rows[1][2])
 
 
 class SourceSwitchTests(unittest.TestCase):

@@ -232,6 +232,11 @@ struct ReadingColumn: View {
                         .font(.system(size: size >= 36 ? 15 : 13))
                         .foregroundStyle(Palette.text2)
                 }
+                if !auxiliary, !blocked, column.tone != "paid" {
+                    PaceNote(value: column.fraction, resetAt: column.resetAt, windowSeconds: column.windowSeconds,
+                             size: size >= 36 ? 12 : 11)
+                        .padding(.leading, 3)
+                }
             }
             .lineLimit(1)
             .minimumScaleFactor(0.6)
@@ -261,12 +266,38 @@ struct ReadingColumn: View {
     }
 }
 
-/// A quota bar: the fill is what is left of the quota, the faint base under
-/// it what is left of the window's time, both stretched alike until the
-/// longer one takes the whole bar. With time to spare it is all fill, and a
-/// notch marks where an even pace would be; when the quota goes faster than
-/// the clock it is all base, the fill as far as the quota keeps up. When the
-/// reset or the window's length is unknown the base is the whole window.
+/// How a window's quota compares with the clock (forecast.py's pace_bar and
+/// pace_text in the engine): what is left of it against what an even pace
+/// would have left, the share of the window's time still to go.
+enum Pace {
+    /// The middle of a bar: an even pace.
+    static let even = 0.5
+    /// This much of the quota to spare fills the bar's right half.
+    static let spareFull = 0.30
+
+    /// The share of the window's time still left, 0...1; nil when the reset or the length is unknown.
+    static func timeLeft(_ resetAt: Double?, _ windowSeconds: Double?, now: Double) -> Double? {
+        guard let resetAt, let windowSeconds, windowSeconds > 0, resetAt > now else { return nil }
+        return min(1, (resetAt - now) / windowSeconds)
+    }
+
+    /// How far a bar is filled from its left end, 0...1.
+    static func reach(_ value: Double, _ share: Double) -> Double {
+        let left = min(max(value, 0), 1)
+        if left < share { return even * left / share }
+        return left > 0 ? even + even * min(1, (left - share) / spareFull) : 0
+    }
+
+    /// Points of the whole quota to spare, below zero when it goes faster than the clock.
+    static func points(_ value: Double, _ share: Double) -> Int {
+        Int((min(max(value, 0), 1) * 100 - share * 100 + 0.5).rounded(.down))
+    }
+}
+
+/// A quota bar, its middle an even pace. The fill runs from the left: behind
+/// the clock it stops short of the middle, as far as the quota keeps up;
+/// with time to spare it goes on past the middle in green. Nothing is drawn
+/// while the reset or the window's length is unknown.
 struct BarTrack: View {
     var value: Double
     var color: Color
@@ -275,52 +306,68 @@ struct BarTrack: View {
     var windowSeconds: Double?
 
     var body: some View {
-        // Once a minute: the shortest window (5 hours) moves a third of a point in that time.
+        // Once a minute: the shortest window (5 hours) moves a third of a percent in that time.
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            let bar = Self.lengths(value, Self.timeLeft(resetAt, windowSeconds, now: context.date.timeIntervalSince1970))
-            ZStack(alignment: .leading) {
-                FillBarShape(fraction: bar.base).fill(color.opacity(0.18))
-                FillBarShape(fraction: bar.fill).fill(color)
-                BarNotch(fraction: bar.base)
-                    .fill(Color.black)
-                    .opacity(bar.base <= 1 - Self.notchMin ? 1 : 0)
-                    .blendMode(.destinationOut)
+            if let share = Pace.timeLeft(resetAt, windowSeconds, now: context.date.timeIntervalSince1970) {
+                let reach = Pace.reach(value, share)
+                ZStack {
+                    ZStack {
+                        Color.white.opacity(0.13)
+                        BarSpan(from: 0, reach: reach, to: Pace.even).fill(color)
+                        BarSpan(from: Pace.even, reach: reach, to: 1).fill(Palette.positive)
+                    }
+                    .clipShape(Capsule())
+                    Capsule().fill(Palette.text)
+                        .frame(width: 1.5, height: height + 4)
+                        .opacity(reach > 0 ? 1 : 0)
+                }
             }
-            .compositingGroup()
         }
         .frame(height: height)
     }
-
-    /// The least to spare that is marked (forecast.PACE_NOTCH_MIN in the engine).
-    static let notchMin = 0.02
-
-    /// The base and fill as shares of the bar's length (forecast.pace_bar in the engine).
-    static func lengths(_ value: Double, _ share: Double) -> (base: Double, fill: Double) {
-        let fill = min(max(value, 0), 1)
-        let longest = max(fill, share)
-        return longest > 0 ? (share / longest, fill / longest) : (1, 0)
-    }
-
-    /// The share of the window's time still left, 0...1 (forecast.time_left_share in the engine).
-    static func timeLeft(_ resetAt: Double?, _ windowSeconds: Double?, now: Double) -> Double {
-        guard let resetAt, let windowSeconds, windowSeconds > 0, resetAt > now else { return 1 }
-        return min(1, (resetAt - now) / windowSeconds)
-    }
 }
 
-/// A narrow upright slot at `fraction` of the width, cut out of a bar.
-private struct BarNotch: Shape {
-    var fraction: Double
+/// The part of a bar between `from` and `to` that `reach` has got to.
+private struct BarSpan: Shape {
+    var from: Double
+    var reach: Double
+    var to: Double
 
     var animatableData: Double {
-        get { fraction }
-        set { fraction = newValue }
+        get { reach }
+        set { reach = newValue }
     }
 
     func path(in rect: CGRect) -> Path {
-        let width: CGFloat = 1.5
-        return Path(CGRect(x: rect.minX + rect.width * CGFloat(fraction) - width / 2, y: rect.minY,
-                           width: width, height: rect.height))
+        let end = min(reach, to)
+        guard end > from else { return Path() }
+        // Never less than a dot at the left end.
+        let width = max(rect.width * CGFloat(end - from), from == 0 ? rect.height : 0)
+        return Path(CGRect(x: rect.minX + rect.width * CGFloat(from), y: rect.minY, width: width, height: rect.height))
+    }
+}
+
+/// "宽裕 7%" or "超前 23%": the bar in words. Empty when even, used up or unknown.
+struct PaceNote: View {
+    var value: Double?
+    var resetAt: Double?
+    var windowSeconds: Double?
+    var size: CGFloat = 12
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            if let value, value > 0,
+               let share = Pace.timeLeft(resetAt, windowSeconds, now: context.date.timeIntervalSince1970) {
+                let points = Pace.points(value, share)
+                if points != 0 {
+                    Text(points > 0 ? "宽裕 \(points)%" : "超前 \(-points)%")
+                        .font(.system(size: size, weight: .medium))
+                        .foregroundStyle(points > 0 ? Palette.positive : Palette.danger)
+                        .monospacedDigit()
+                        .help("和匀速使用相比")
+                }
+            }
+        }
     }
 }
 
