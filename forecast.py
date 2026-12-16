@@ -81,6 +81,15 @@ def reset_distance(timestamp: float | None, now: float) -> str | None:
     return f"{minutes}分钟"
 
 
+def time_left_share(resets_at: float | None, window_minutes: float | None, now: float) -> float | None:
+    """How much of a quota window's time is left (0..1): what would be left of
+    the quota at an even pace, drawn as the base of its bar. None when the
+    reset or the window's length is unknown, or the reset has passed."""
+    if not resets_at or not window_minutes or window_minutes <= 0 or resets_at <= now:
+        return None
+    return min(1.0, (resets_at - now) / (window_minutes * 60))
+
+
 def same_window(a: int | None, b: int | None) -> bool:
     if a is None or b is None:
         return a is None and b is None

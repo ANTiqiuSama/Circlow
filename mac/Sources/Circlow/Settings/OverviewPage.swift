@@ -236,7 +236,7 @@ struct RowReading: View {
             }
             if let fraction = row.fraction {
                 BarTrack(value: grown ? fraction : 0, color: row.warn ? Palette.warning : color,
-                         height: compact ? 3 : 4)
+                         height: compact ? 3 : 4, resetAt: row.resetAt, windowSeconds: row.windowSeconds)
                     .animation(.spring(duration: 0.9, bounce: 0.12), value: grown)
             }
         }

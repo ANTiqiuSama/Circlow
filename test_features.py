@@ -9,10 +9,25 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import quota_sources
-from forecast import QuotaHistory, Sample, current_window, duration_text, forecast, history_curve
+from forecast import QuotaHistory, Sample, current_window, duration_text, forecast, history_curve, time_left_share
 from refresh_scheduler import DURATION_GAP, HOVER, ACTIVE, IDLE, RETRY, SETTLE, RefreshScheduler
 
 HOUR = 3600
+
+
+class TimeLeftTests(unittest.TestCase):
+    """The base of a quota bar: the share of the window's time still left."""
+
+    def test_the_share_of_the_window_still_ahead(self):
+        now = 1_000_000.0
+        self.assertAlmostEqual(time_left_share(now + 4 * 86400, 10080, now), 4 / 7)      # three days into the week
+        self.assertAlmostEqual(time_left_share(now + 3600, 300, now), 0.2)
+        self.assertEqual(time_left_share(now + 301 * 60, 300, now), 1.0)                 # reset times jitter a little
+
+    def test_unknown_or_past_resets_say_nothing(self):
+        now = 1_000_000.0
+        for reset, minutes in ((None, 300), (now + 60, None), (now + 60, 0), (now, 300), (now - 60, 300)):
+            self.assertIsNone(time_left_share(reset, minutes, now))
 
 
 class ForecastTests(unittest.TestCase):

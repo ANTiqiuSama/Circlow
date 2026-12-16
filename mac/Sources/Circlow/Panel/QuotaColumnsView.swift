@@ -239,7 +239,7 @@ struct ReadingColumn: View {
             .padding(.top, 17)
             if let fraction = column.fraction, !auxiliary {
                 BarTrack(value: grown ? fraction : 0, color: blocked ? color.opacity(0.45) : color,
-                         height: Self.bar)
+                         height: Self.bar, resetAt: column.resetAt, windowSeconds: column.windowSeconds)
                     .animation(.spring(duration: 0.9, bounce: 0.12), value: grown)
                     .padding(.top, Self.barTop)
             }
@@ -261,18 +261,33 @@ struct ReadingColumn: View {
     }
 }
 
-/// A track with a coloured fill (4 pt unless told otherwise).
+/// A quota bar: the fill is what is left of the quota, the faint base under
+/// it what is left of the window's time. The base shows past the fill only
+/// when the quota goes faster than the clock; with time to spare the fill
+/// covers it. Whole when the reset or the window's length is unknown.
 struct BarTrack: View {
     var value: Double
     var color: Color
     var height: CGFloat = 4
+    var resetAt: Double?
+    var windowSeconds: Double?
 
     var body: some View {
         ZStack(alignment: .leading) {
-            Capsule().fill(color.opacity(0.18))
+            // Once a minute: the shortest window (5 hours) moves a third of a point in that time.
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                FillBarShape(fraction: Self.timeLeft(resetAt, windowSeconds, now: context.date.timeIntervalSince1970))
+                    .fill(color.opacity(0.18))
+            }
             FillBarShape(fraction: value).fill(color)
         }
         .frame(height: height)
+    }
+
+    /// The share of the window's time still left, 0...1 (forecast.time_left_share in the engine).
+    static func timeLeft(_ resetAt: Double?, _ windowSeconds: Double?, now: Double) -> Double {
+        guard let resetAt, let windowSeconds, windowSeconds > 0, resetAt > now else { return 1 }
+        return min(1, (resetAt - now) / windowSeconds)
     }
 }
 

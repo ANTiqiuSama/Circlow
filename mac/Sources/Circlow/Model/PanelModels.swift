@@ -70,6 +70,8 @@ struct QuotaColumn: Equatable, ListModel {
     var name: String
     /// When the window resets (Unix seconds), nil when unknown.
     var resetAt: Double?
+    /// How long the window is, nil when unknown (the base of its bar).
+    var windowSeconds: Double?
     var value: String
     var unit: String
     var fraction: Double?
@@ -81,6 +83,7 @@ struct QuotaColumn: Equatable, ListModel {
         label = j["label"].string
         name = j["name"].string
         resetAt = j["reset_at"].double
+        windowSeconds = j["window_seconds"].double
         value = j["value"].string
         unit = j["unit"].string
         fraction = j["fraction"].double.map { min(max($0, 0), 1) }

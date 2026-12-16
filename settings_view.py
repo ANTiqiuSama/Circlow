@@ -8,7 +8,7 @@ from typing import Any, Iterable
 from PIL import Image, ImageDraw
 
 from detail_card import MUTED_TEXT, SECONDARY_TEXT, TEXT, ui_font
-from forecast import Sample, current_window, duration_text, forecast
+from forecast import Sample, current_window, duration_text, forecast, time_left_share
 from pricing import money
 from quota_charts import detail_windows
 from icon_art import AMBER, CLAY, accent
@@ -70,9 +70,11 @@ def countdown(timestamp: float | None, now: float | None = None) -> str:
     return f"{max(1, rest // 60)} 分钟后重置"
 
 
-def detail_quota_rows(snapshot, now: float) -> list[tuple[str, float | None, str]]:
+def detail_quota_rows(snapshot, now: float) -> list[tuple[str, float | None, str, float]]:
+    """(title, remaining %, when it resets, length of the bar's base 0..1): the base is the share of the
+    window's time still left, whole when the reset is unknown."""
     rows = []
-    for label, remaining, reset, _, _ in detail_windows(snapshot):
+    for label, remaining, reset, minutes, _ in detail_windows(snapshot):
         if reset and reset > now:
             local = time.localtime(reset)
             day = time.strftime("%H:%M", local) if local[:3] == time.localtime(now)[:3] else time.strftime("%m/%d %H:%M", local)
@@ -83,7 +85,8 @@ def detail_quota_rows(snapshot, now: float) -> list[tuple[str, float | None, str
             reset_label = "重置尚未排定"
         else:
             reset_label = "重置时间未知"
-        rows.append((label, remaining, reset_label))
+        share = time_left_share(reset, minutes, now)
+        rows.append((label, remaining, reset_label, 1.0 if share is None else share))
     return rows
 
 

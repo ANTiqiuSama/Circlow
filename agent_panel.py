@@ -20,6 +20,7 @@ from functools import lru_cache
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
+from forecast import time_left_share
 from detail_card import MARGIN, MUTED_TEXT, SECONDARY_TEXT, SURFACE, TEXT, TRACK, _compose, _wrap, figure_font, ui_font
 from icon_art import AMBER, CLAY, PAID, POOL_SHADES, UNIFORM_LETTERS, WINDOW_SHADES, accent, ring_color, window_shade
 
@@ -129,12 +130,22 @@ class PanelModel:
     today_cost: float | None = None             # the same in US dollars at list prices (pricing), after the tokens
     quota_names: tuple = ()                      # per column: the window's own name ("5 小时", "每周", a model pool)
     quota_resets: tuple = ()                     # per column: Unix time of its next reset, None when unknown
+    quota_minutes: tuple = ()                    # per column: the window's length, None when unknown
 
     def figure_of(self, slot: int) -> tuple[str, str] | None:
         return self.quota_figures[slot] if slot < len(self.quota_figures) else None
 
     def tone_of(self, slot: int) -> str:
         return self.quota_tones[slot] if slot < len(self.quota_tones) else ""
+
+    def base_of(self, slot: int, now: float) -> float:
+        """The length of a bar's grey base (0..1): the share of the window's
+        time still left, so grey shows past the fill only when the quota goes
+        faster than the clock. Whole when the reset is unknown."""
+        if slot >= len(self.quota_resets) or slot >= len(self.quota_minutes):
+            return 1.0
+        share = time_left_share(self.quota_resets[slot], self.quota_minutes[slot], now)
+        return 1.0 if share is None else share
 
     @property
     def header(self) -> tuple:
@@ -821,6 +832,7 @@ class Scene:
         draw = ImageDraw.Draw(frame)
         meter_top = METER_TOP + header_offset(model)
         columns = meter_columns(len(self.meters) + (model.provider == "mimo"), model.provider != "gemini")
+        now = time.time()
         for slot, ((x, end), spring, item) in enumerate(zip(columns, self.meters, model.quota[:3])):
             value = item[1]
             paid = model.tone_of(slot) == "paid"     # used up but covered by purchased credits: a full gold bar
@@ -832,6 +844,8 @@ class Scene:
             else:
                 blit_at(frame, figure("—" if shown is None else f"{max(0.0, shown):.0f}", "" if shown is None else "%",
                                       shade, shade, scale), at(x), at(meter_top + FIGURE_Y))
+            base = bar_base(max(round(BAR_H * scale), round((end - x) * model.base_of(slot, now) * scale)), round(BAR_H * scale), scale)
+            frame.alpha_composite(base, (round(at(x)), round(at(meter_top + BAR_Y))))
             if paid:
                 draw.rounded_rectangle((round(at(x)), round(at(meter_top + BAR_Y)), round(at(end)), round(at(meter_top + BAR_Y + BAR_H))),
                                        radius=max(1, round(2 * scale)), fill=PAID)
@@ -1955,6 +1969,16 @@ def _banner(draw, px, s, banner: str, alert: str, intel: tuple, note: str, lette
         start += draw.textlength(value, font=bold) / s + gap
 
 
+@lru_cache(maxsize=32)
+def bar_base(width: int, height: int, scale: float) -> Image.Image:
+    """The grey base of a quota bar, `width` pixels long (a sprite: drawn
+    straight onto the frame its translucent fill would punch a hole). Keyed by
+    whole pixels, so a window's base is redrawn only when it gets shorter."""
+    image = Image.new("RGBA", (width + 1, height + 1), (0, 0, 0, 0))
+    ImageDraw.Draw(image).rounded_rectangle((0, 0, width, height), radius=max(1, round(2 * scale)), fill=TRACK)
+    return image
+
+
 @lru_cache(maxsize=12)
 def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     model = _header_model(header)
@@ -1989,7 +2013,6 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
                 draw.text((px(x), px(y + BAR_MID)), reset, font=small, fill=MUTED_TEXT, anchor="lm")
             continue
         if column_tone != "tps":
-            draw.rounded_rectangle((px(x), px(y + BAR_Y), px(end), px(y + BAR_Y + BAR_H)), radius=px(2), fill=TRACK)
             if reset:
                 ink = {"active": accent(letter), "paid": PAID, "blocked": CLAY}.get(column_tone, MUTED_TEXT)
                 face = ui_font(px(SMALL_FONT), "bold") if column_tone == "active" else small

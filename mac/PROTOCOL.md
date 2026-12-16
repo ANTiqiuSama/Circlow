@@ -83,13 +83,15 @@ empty string, empty list and null.
                                     // the two best coding scores among makers usable now, one per maker
   "intel_note": "",
   "columns": [                      // quota windows, at most 3, then TPS
-    {"label": "2 小时 10 分", "name": "5 小时", "reset_at": 1764667800.0,
+    {"label": "2 小时 10 分", "name": "5 小时", "reset_at": 1764667800.0, "window_seconds": 18000,
      "value": "62", "unit": "%", "fraction": 0.62,
      "note": "", "color": "#…", "tone": ""}   // tone: "" | active | paid | blocked
     // label: the countdown to the reset (or the window's name when none is known);
     // name: the window's own name, omitted when it equals label;
     // reset_at: when it resets, omitted when unknown. The app shows the soonest
     // reset of all windows inside the quota rings and formats it itself.
+    // window_seconds: the window's length, omitted when unknown. The base of the bar is the share of it
+    // still left (worked out in the app), so it shows past the fill when the quota goes faster than the clock.
   ],
   "tps": {"label": "TPS", "value": "41.2", "unit": "tok/s", "note": "本机 5.1"},   // or null
   "extra": {"label": "今日", "value": "1.2", "unit": "B", "note": ""},             // MiMo today / Grok IQ, or null
@@ -125,7 +127,7 @@ Sent only while the window is open. `page` echoes what the app asked for.
       {"key": "codex", "name": "Codex", "color": "#…", "working": true,
        "note": "使用中", "warn": false,
        "rows": [{"label": "5 小时", "value": "62%", "fraction": 0.62, "warn": false,
-                 "reset_at": 1764667800.0}]}               // reset_at omitted when unknown
+                 "reset_at": 1764667800.0, "window_seconds": 18000}]}   // both omitted when unknown
     ],
     "activity": {                                     // output tokens, stacked by source
       "range": 30, "ranges": [[30, "30 分钟"], [180, "3 小时"], [1440, "24 小时"]],

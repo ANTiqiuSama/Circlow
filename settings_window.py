@@ -1751,7 +1751,7 @@ class SettingsWindow:
         rows = self.detail_quota_rows
         while len(rows) > len(windows):
             rows.pop()[0].destroy()
-        for index, (title, remaining, reset) in enumerate(windows):
+        for index, (title, remaining, reset, share) in enumerate(windows):
             if index == len(rows):
                 frame = tk.Frame(self.detail_quota, bg=view.SURFACE)
                 frame.pack(fill="x", pady=(S(5), 0))
@@ -1761,13 +1761,15 @@ class SettingsWindow:
                 label.pack(side="left")
                 figure = self.label(header, size=21, weight="bold")
                 figure.pack(side="right")
-                track = tk.Frame(frame, bg=view.hex_color(view.TRACK_RGB), height=S(4))
+                track = tk.Frame(frame, bg=view.SURFACE, height=S(4))
                 track.pack(fill="x")
+                base = tk.Frame(track, bg=view.hex_color(view.TRACK_RGB))      # the time left of the window
                 fill = tk.Frame(track)
                 date = self.label(frame, size=9, color=view.INK_2)
                 date.pack(anchor="w", pady=(S(3), S(2)))
-                rows.append((frame, label, date, figure, fill))
-            _, label, date, figure, fill = rows[index]
+                rows.append((frame, label, date, figure, fill, base))
+            _, label, date, figure, fill, base = rows[index]
+            base.place(relwidth=share, relheight=1)
             self.set_text(label, str(title))
             self.set_text(date, reset)
             shade = view.INK_3 if remaining is None else view.WARN if remaining <= 25 else view.monitor_color(provider)

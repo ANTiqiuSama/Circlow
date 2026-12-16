@@ -236,8 +236,10 @@ class Fake:
         if key == "codex":
             model["columns"] = [
                 {"label": "2 小时 10 分", "value": f"{r['five']:.0f}", "unit": "%", "fraction": r["five"] / 100,
+                 "reset_at": time.time() + 2.2 * 3600, "window_seconds": 18000,
                  "color": "#74d9ec", "tone": "active"},
                 {"label": "6 天 22 小时", "value": f"{r['week']:.0f}", "unit": "%", "fraction": r["week"] / 100,
+                 "reset_at": time.time() + 4 * 86400, "window_seconds": 604800,
                  "color": "#64b28e"},
                 {"label": "购买额度", "value": "58.9", "unit": "K", "fraction": 0.4, "note": "按量付费",
                  "color": "#7ec9a6", "tone": "paid"},
@@ -304,8 +306,10 @@ class Fake:
         sources = []
         for key in KEYS:
             r = self.remaining(key)
-            rows = [{"label": "5 小时", "value": f"{r['five']:.0f}%", "fraction": r["five"] / 100, "warn": r["five"] < 10},
-                    {"label": "每周", "value": f"{r['week']:.0f}%", "fraction": r["week"] / 100, "warn": False}]
+            rows = [{"label": "5 小时", "value": f"{r['five']:.0f}%", "fraction": r["five"] / 100, "warn": r["five"] < 10,
+                     "reset_at": time.time() + 2.2 * 3600, "window_seconds": 18000},
+                    {"label": "每周", "value": f"{r['week']:.0f}%", "fraction": r["week"] / 100, "warn": False,
+                     "reset_at": time.time() + 4 * 86400, "window_seconds": 604800}]
             if key == "gemini":
                 rows = [{"label": "Claude/GPT · 5 小时", "value": "100%", "fraction": 1.0, "warn": False},
                         {"label": "Claude/GPT · 7 天", "value": "100%", "fraction": 1.0, "warn": False},

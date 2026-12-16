@@ -176,6 +176,18 @@ class PanelTest(unittest.TestCase):
         self.assertIsNone(mac_engine.chart_view(None, 0.0))
 
 
+class WindowLengthTest(unittest.TestCase):
+    """The app draws a bar's base from the reset and the window's length."""
+
+    def test_the_panel_carries_each_windows_length(self):
+        import agent_panel
+        model = agent_panel.PanelModel("codex", "C", "Codex", "空闲", (("5 小时", 70.0, ""), ("每周", 40.0, "")), 0.0, (), "idle",
+                                       quota_resets=(4600.0, None), quota_minutes=(300, None))
+        five, week = mac_engine.panel_view(model, 1000.0)["columns"]
+        self.assertEqual((five["reset_at"], five["window_seconds"]), (4600.0, 18000))
+        self.assertIsNone(week["window_seconds"])
+
+
 class CommandTest(unittest.TestCase):
     def setUp(self):
         self.stream = io.StringIO()

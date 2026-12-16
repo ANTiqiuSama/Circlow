@@ -657,6 +657,52 @@ class SceneTests(unittest.TestCase):
         self.assertIsNotNone(scene.render(1.0))
 
 
+class BarBaseTests(unittest.TestCase):
+    """The grey base of a header bar is as long as the window's time left."""
+
+    NOW = 1_000_000.0
+
+    def bar(self, remaining, reset, minutes=300):
+        """The bar's pixels, left to right, as "fill", "base" or "" (the card)."""
+        model = agent_panel.PanelModel("codex", "C", "Codex", "空闲", (("5 小时", remaining, ""),), 0.0, (), "idle",
+                                       quota_resets=(reset,), quota_minutes=(minutes,))
+        scene = agent_panel.Scene()
+        with patch.object(agent_panel.time, "time", return_value=self.NOW):
+            scene.set_model(model, 0.0)
+            for frame in range(1, 181):
+                scene.step(frame / 60, None, False, False)
+            image = scene.render(1.0)
+        x, end = agent_panel.meter_columns(1, True)[0]
+        left = agent_panel.MARGIN + round(x)
+        y = agent_panel.MARGIN + round(agent_panel.METER_TOP + agent_panel.header_offset(model) + agent_panel.BAR_MID)
+        card = image.getpixel((left + round(end - x) + 4, y))
+        fill = agent_panel.quota_shade("C", 0, remaining, False)[:3]
+        kinds = []
+        for offset in range(round(end - x)):
+            pixel = image.getpixel((left + offset, y))
+            self.assertGreaterEqual(pixel[3], card[3])             # never a hole in the card
+            kinds.append("fill" if pixel[:3] == fill else "" if pixel == card else "base")
+        return kinds
+
+    def share(self, kinds, *which):
+        return sum(kind in which for kind in kinds) / len(kinds)
+
+    def test_grey_shows_only_where_the_quota_is_behind_the_clock(self):
+        ahead = self.bar(30.0, self.NOW + 0.7 * 18000)
+        self.assertAlmostEqual(self.share(ahead, "fill"), 0.3, delta=0.02)
+        self.assertAlmostEqual(self.share(ahead, "fill", "base"), 0.7, delta=0.02)
+        self.assertEqual(self.share(self.bar(80.0, self.NOW + 0.5 * 18000), "base"), 0)          # time to spare: covered
+
+    def test_used_up_shows_the_time_to_the_reset(self):
+        empty = self.bar(0.0, self.NOW + 0.4 * 18000)
+        self.assertEqual(self.share(empty, "fill"), 0)
+        self.assertAlmostEqual(self.share(empty, "base"), 0.4, delta=0.02)
+
+    def test_the_base_is_whole_when_the_reset_is_unknown(self):
+        self.assertEqual(self.share(self.bar(30.0, None), "fill", "base"), 1.0)
+        self.assertEqual(self.share(self.bar(30.0, self.NOW + 60, None), "fill", "base"), 1.0)
+
+
 class SteadyBubbleTests(unittest.TestCase):
     def run_frames(self, scene, start, frames=60):
         moment = start

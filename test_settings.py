@@ -359,6 +359,16 @@ class SettingsViewTests(unittest.TestCase):
             self.assertTrue(herdr.enabled)
 
 
+class DetailBarTests(unittest.TestCase):
+    def test_each_quota_row_says_how_much_of_its_window_is_left(self):
+        from quota_sources import QuotaSnapshot
+        now = 1_000_000.0
+        snapshot = QuotaSnapshot("claude", "Claude Code", 300, 20.0, 80.0, int(now + 9000), now, False, None,
+                                 10080, 60.0, 40.0, None)
+        rows = view.detail_quota_rows(snapshot, now)
+        self.assertEqual([(row[1], row[3]) for row in rows], [(80.0, 0.5), (40.0, 1.0)])     # reset unknown: whole
+
+
 class SourceSwitchTests(unittest.TestCase):
     def test_states_explain_every_source_and_saved_switches_win(self):
         import providers

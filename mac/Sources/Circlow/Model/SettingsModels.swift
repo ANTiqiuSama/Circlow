@@ -105,6 +105,8 @@ struct QuotaRow: Equatable, ListModel {
     var warn: Bool
     /// When the window resets (Unix seconds), nil when unknown.
     var resetAt: Double?
+    /// How long the window is, nil when unknown (the base of its bar).
+    var windowSeconds: Double?
 
     init(_ j: JSON) {
         label = j["label"].string
@@ -112,6 +114,7 @@ struct QuotaRow: Equatable, ListModel {
         fraction = j["fraction"].double.map { min(max($0, 0), 1) }
         warn = j["warn"].bool
         resetAt = j["reset_at"].double
+        windowSeconds = j["window_seconds"].double
     }
 }
 

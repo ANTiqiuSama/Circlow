@@ -548,7 +548,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                                       local_tps=self.local_tps(provider, data),
                                       today_tokens=data.get("today_tokens"), today_cost=data.get("today_cost"),
                                       quota_names=tuple(window[0] for window in windows),
-                                      quota_resets=tuple(window[2] for window in windows))
+                                      quota_resets=tuple(window[2] for window in windows),
+                                      quota_minutes=tuple(window[3] for window in windows))
 
     def open_session(self, key: str) -> None:
         """A click on a bubble: open its session where the user can answer

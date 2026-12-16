@@ -144,6 +144,12 @@ def future_time(value, now: float) -> float | None:
     return round(moment, 1) if moment > now else None
 
 
+def window_seconds(minutes) -> int | None:
+    """A window's length for the app, which works out the time left itself: the state stays the same
+    between readings instead of changing with the clock."""
+    return round(minutes * 60) if minutes and minutes > 0 else None
+
+
 RESET_FLOOR = 50       # % in 24 h: a lower Codex reset chance is not shown on the panel
 RESET_PERCENT_RE = re.compile(r"(\d+)%")
 STALE_FORECAST_RE = re.compile(r"^显示 [\d:\- ]+ 的读数；")
@@ -231,6 +237,7 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
         name = model.quota_names[slot] if slot < len(model.quota_names) else ""
         reset_at = future_time(model.quota_resets[slot] if slot < len(model.quota_resets) else None, now)
         columns.append({"label": label, "name": name if name != label else "", "reset_at": reset_at,
+                        "window_seconds": window_seconds(model.quota_minutes[slot] if slot < len(model.quota_minutes) else None),
                         "value": value, "unit": unit, "fraction": fraction, "note": note,
                         "color": hex_rgb(window_shade(model.letter, slot, remaining, pooled)),
                         "tone": model.tone_of(slot)})
@@ -310,8 +317,8 @@ def overview_view(tray, now: float, minutes: int, events, daily) -> dict:
         rows = [{"label": label, "value": "—" if remaining is None else view.percent(remaining),
                  "fraction": None if remaining is None else max(0.0, min(1.0, remaining / 100)),
                  "warn": remaining is not None and remaining <= 25,
-                 "reset_at": future_time(reset_at, now)}
-                for label, remaining, reset_at, *_ in detail_windows(snapshot)]
+                 "reset_at": future_time(reset_at, now), "window_seconds": window_seconds(minutes)}
+                for label, remaining, reset_at, minutes, *_ in detail_windows(snapshot)]
         sources.append({"key": key, "name": names[key], "color": view.monitor_color(key), "working": working,
                         "note": note, "warn": warning, "rows": rows})
     chart_events = events
@@ -391,7 +398,7 @@ def detail_view(tray, provider: str, now: float) -> dict | None:
     windows = [{"title": str(title), "value": "—" if remaining is None else view.percent(remaining),
                 "fraction": None if remaining is None else max(0.0, min(1.0, remaining / 100)),
                 "reset": reset, "warn": remaining is not None and remaining <= 25}
-               for title, remaining, reset in view.detail_quota_rows(snapshot, now)]
+               for title, remaining, reset, _ in view.detail_quota_rows(snapshot, now)]
     as_rows = lambda rows: [{"label": label, "value": value, "warn": bool(warn)} for label, value, warn in rows]  # noqa: E731
     return {"key": provider, "name": view.PROVIDER_NAMES.get(provider, provider), "color": view.monitor_color(provider),
             "status": status, "status_color": hex_rgb(shade),
