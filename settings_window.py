@@ -1763,7 +1763,7 @@ class SettingsWindow:
                 label.pack(side="left")
                 figure = self.label(header, size=21, weight="bold")
                 figure.pack(side="right")
-                track = tk.Frame(frame, bg=view.SURFACE, height=S(4))
+                track = tk.Frame(frame, bg=view.SURFACE, height=S(7))        # a hairline with a taller mark
                 track.pack(fill="x")
                 base = tk.Frame(track, bg=view.hex_color(view.TRACK_RGB))
                 fill = tk.Frame(track)
@@ -1783,9 +1783,9 @@ class SettingsWindow:
                     (base, filled is not None, {"relwidth": 1}),
                     (fill, bool(filled), {"relwidth": min(filled or 0.0, PACE_EVEN)}),
                     (spare, (filled or 0.0) > PACE_EVEN, {"relx": PACE_EVEN, "relwidth": (filled or 0.0) - PACE_EVEN}),
-                    (tick, bool(filled), {"relx": PACE_EVEN, "width": max(2, S(1.5)), "anchor": "n"})):
+                    (tick, bool(filled), {"relx": PACE_EVEN, "width": max(2, S(1.5)), "relheight": 1, "anchor": "center"})):
                 if shown:
-                    part.place(relheight=1, **place)
+                    part.place(**{"rely": 0.5, "anchor": "w", **({} if part is tick else {"height": max(1, S(1))}), **place})
                 else:
                     part.place_forget()
 

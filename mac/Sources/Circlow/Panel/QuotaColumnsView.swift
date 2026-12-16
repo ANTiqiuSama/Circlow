@@ -199,10 +199,9 @@ struct ReadingColumn: View {
     let size: CGFloat
     let grown: Bool
 
-    static let bar: CGFloat = 4
-    /// Where the bar sits, as LumaCenter's: its lower edge level with the
-    /// ring's (the readings sit 1 pt lower).
-    static let barTop: CGFloat = PanelTop.ring - bar - 1
+    /// Where the bar's line sits: its mark ends level with the ring's lower
+    /// edge (the readings sit 1 pt lower).
+    static let barTop: CGFloat = PanelTop.ring - BarTrack.mark - 1
 
     var body: some View {
         let color = Color.hex(column.color, Palette.text2)
@@ -244,7 +243,7 @@ struct ReadingColumn: View {
             .padding(.top, 17)
             if let fraction = column.fraction, !auxiliary {
                 BarTrack(value: grown ? fraction : 0, color: blocked ? color.opacity(0.45) : color,
-                         height: Self.bar, resetAt: column.resetAt, windowSeconds: column.windowSeconds)
+                         resetAt: column.resetAt, windowSeconds: column.windowSeconds)
                     .animation(.spring(duration: 0.9, bounce: 0.12), value: grown)
                     .padding(.top, Self.barTop)
             }
@@ -296,14 +295,18 @@ enum Pace {
 
 /// A quota bar, its middle an even pace. The fill runs from the left: behind
 /// the clock it stops short of the middle, as far as the quota keeps up;
-/// with time to spare it goes on past the middle in green. Nothing is drawn
-/// while the reset or the window's length is unknown.
+/// with time to spare it goes on past the middle in green. All of it a
+/// hairline, as the bars of LumaCenter's open card; only the mark in the
+/// middle stands out. Nothing is drawn while the reset or the window's
+/// length is unknown.
 struct BarTrack: View {
     var value: Double
     var color: Color
-    var height: CGFloat = 4
     var resetAt: Double?
     var windowSeconds: Double?
+
+    static let line: CGFloat = 1
+    static let mark: CGFloat = 7
 
     var body: some View {
         // Once a minute: the shortest window (5 hours) moves a third of a percent in that time.
@@ -316,14 +319,14 @@ struct BarTrack: View {
                         BarSpan(from: 0, reach: reach, to: Pace.even).fill(color)
                         BarSpan(from: Pace.even, reach: reach, to: 1).fill(Palette.positive)
                     }
-                    .clipShape(Capsule())
+                    .frame(height: Self.line)
                     Capsule().fill(Palette.text)
-                        .frame(width: 1.5, height: height + 4)
+                        .frame(width: 1.5, height: Self.mark)
                         .opacity(reach > 0 ? 1 : 0)
                 }
             }
         }
-        .frame(height: height)
+        .frame(height: Self.mark)
     }
 }
 
@@ -342,7 +345,7 @@ private struct BarSpan: Shape {
         let end = min(reach, to)
         guard end > from else { return Path() }
         // Never less than a dot at the left end.
-        let width = max(rect.width * CGFloat(end - from), from == 0 ? rect.height : 0)
+        let width = max(rect.width * CGFloat(end - from), from == 0 ? 2 : 0)
         return Path(CGRect(x: rect.minX + rect.width * CGFloat(from), y: rect.minY, width: width, height: rect.height))
     }
 }

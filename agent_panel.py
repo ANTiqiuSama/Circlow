@@ -181,8 +181,8 @@ METER_TOP = PAD + 32        # Top of the quota / TPS row.
 # today's use, the IQ slot) put their second line ("本机 5") on the bar's
 # line, level with the bars beside them.
 FIGURE_Y = 41
-BAR_Y, BAR_H = 54, 4
-BAR_MID = BAR_Y + BAR_H / 2
+BAR_MID = 56                # the bar is a hairline, as LumaCenter's, with a taller mark in the middle
+BAR_H, BAR_MARK = 1, 7
 RESET_Y = 64
 LABEL_FONT, SMALL_FONT = 12, 12
 FIGURE_FONT, FIGURE_UNIT_FONT = 26, 13      # the big figure and its unit ("%", "tok/s")
@@ -847,19 +847,19 @@ class Scene:
             if filled is None:
                 continue
             # The fill runs from the left; the middle is an even pace, what reaches past it is to spare.
-            left_px, top = round(at(x)), round(at(meter_top + BAR_Y))
-            width, height = round((end - x) * scale), round(BAR_H * scale)
+            width, height = round((end - x) * scale), max(1, round(BAR_H * scale))
+            left_px, top = round(at(x)), int(at(meter_top + BAR_MID)) - height // 2
             middle, drawn = round(width * PACE_EVEN), bool(paid or shown and shown > 0.3)
             if paid:
-                frame.alpha_composite(pace_sprite(width, height, width, width, PAID, scale), (left_px, top))
+                frame.alpha_composite(pace_sprite(width, height, width, width, PAID), (left_px, top))
                 continue
-            reach = max(round(4 * scale), round(width * filled)) if drawn else 0
-            frame.alpha_composite(pace_sprite(width, height, middle, reach, quota_shade(model.letter, slot, value, pooled(model)), scale),
+            reach = max(round(2 * scale), round(width * filled)) if drawn else 0
+            frame.alpha_composite(pace_sprite(width, height, middle, reach, quota_shade(model.letter, slot, value, pooled(model))),
                                   (left_px, top))
             if drawn:
-                thick, rise = max(2, round(1.5 * scale)), round(2 * scale)
+                thick, rise = max(2, round(1.5 * scale)), round((BAR_MARK - BAR_H) / 2 * scale)
                 tick = left_px + middle - thick // 2
-                draw.rectangle((tick, top - rise, tick + thick - 1, top + height + rise), fill=TEXT)
+                draw.rectangle((tick, top - rise, tick + thick - 1, top + height - 1 + rise), fill=TEXT)
             note = "" if model.tone_of(slot) == "blocked" else pace_text(value, left)
             if note:         # under the bar, after the pool's name when there is one
                 face = ui_font(max(1, round(SMALL_FONT * scale)))
@@ -1983,20 +1983,15 @@ def _banner(draw, px, s, banner: str, alert: str, intel: tuple, note: str, lette
 
 
 @lru_cache(maxsize=64)
-def pace_sprite(width: int, height: int, middle: int, reach: int, color: tuple, scale: float) -> Image.Image:
+def pace_sprite(width: int, height: int, middle: int, reach: int, color: tuple) -> Image.Image:
     """A quota bar filled `reach` pixels from its left end: `color` up to the
-    `middle`, green past it, grey beyond. A sprite with its ends rounded as a
-    whole: drawn straight onto the frame its translucent grey would punch a
-    hole, and Pillow cannot round one side of a bar this flat."""
-    image = Image.new("RGBA", (width + 1, height + 1), TRACK)
-    draw = ImageDraw.Draw(image)
+    `middle`, green past it, grey beyond. A sprite: drawn straight onto the
+    frame its translucent grey would punch a hole."""
+    image = Image.new("RGBA", (width, height), TRACK)
     if reach > 0:
-        draw.rectangle((0, 0, min(reach, middle), height), fill=color)
+        image.paste(color, (0, 0, min(reach, middle), height))
     if reach > middle:
-        draw.rectangle((middle + 1, 0, reach, height), fill=SPARE)
-    ends = Image.new("L", image.size, 0)
-    ImageDraw.Draw(ends).rounded_rectangle((0, 0, width, height), radius=max(1, round(2 * scale)), fill=255)
-    image.putalpha(ImageChops.multiply(image.getchannel("A"), ends))
+        image.paste(SPARE, (middle, 0, min(reach, width), height))
     return image
 
 
