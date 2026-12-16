@@ -11,7 +11,7 @@ import forecast as forecast_module
 import providers as provider_registry
 import usage_store
 from quota_sources import mimo_tracker
-from tray_icons import quota_depleted, quota_exhausted
+from tray_icons import locked_slots, locked_windows, quota_depleted, quota_exhausted
 
 
 def provider_letter(provider: str) -> str:
@@ -36,13 +36,18 @@ def window_label(minutes: int | None) -> str:
 
 
 def detail_windows(snapshot) -> list[tuple]:
-    """Every independent limit and its history series (including cached legacy pools)."""
+    """Every independent limit and its history series (including cached legacy
+    pools), without those a used-up longer window keeps from being used."""
     provider = snapshot.provider
     if snapshot.pools:
         rows = []
         for pool in snapshot.pools:
             label = pool.get("label") or pool.get("key") or "额度"
-            for window in pool.get("windows") or (pool,):
+            windows = pool.get("windows") or (pool,)
+            locked = locked_windows([(w.get("remaining_percent"), w.get("resets_at"), w.get("window_minutes")) for w in windows])
+            for index, window in enumerate(windows):
+                if index in locked:
+                    continue
                 minutes = window.get("window_minutes")
                 period = "7 天" if minutes == 10080 else window_label(minutes)
                 key = pool.get("key")
@@ -58,11 +63,13 @@ def detail_windows(snapshot) -> list[tuple]:
     if snapshot.secondary_window_minutes or snapshot.secondary_remaining_percent is not None:
         rows.append((window_label(snapshot.secondary_window_minutes) or "第二窗口", snapshot.secondary_remaining_percent,
                      snapshot.secondary_resets_at, snapshot.secondary_window_minutes, (provider + ":secondary",)))
-    return rows
+    locked = locked_slots(snapshot)
+    return [row for slot, row in enumerate(rows) if slot not in locked]
 
 
 def panel_windows(snapshot) -> list[tuple]:
-    """Windows in hover-column order, including the history series for each."""
+    """Windows in hover-column order, including the history series for each;
+    without one that a used-up longer window keeps from being used."""
     if snapshot is None:
         return []
     provider = snapshot.provider
@@ -77,7 +84,8 @@ def panel_windows(snapshot) -> list[tuple]:
     if snapshot.secondary_window_minutes or snapshot.secondary_remaining_percent is not None:
         rows.append((window_label(snapshot.secondary_window_minutes) or "第二窗口", snapshot.secondary_remaining_percent,
                      snapshot.secondary_resets_at, snapshot.secondary_window_minutes, (provider + ":secondary",)))
-    return rows
+    locked = locked_slots(snapshot)
+    return [row for slot, row in enumerate(rows) if slot not in locked]
 
 
 SPARE_HINTS = 2                 # "use it before it resets" rows in the hint, at most
@@ -117,7 +125,8 @@ class ChartData:
         if snapshot is None or snapshot.stale or snapshot.error or provider == "mimo" or (snapshot.pools and len(snapshot.pools) > 1):
             return None, ()
         values = (snapshot.remaining_percent, snapshot.secondary_remaining_percent)
-        empty = tuple(slot for slot, value in enumerate(values) if quota_depleted(value))
+        locked = locked_slots(snapshot)          # both empty: only the longer one decides when work goes on
+        empty = tuple(slot for slot, value in enumerate(values) if quota_depleted(value) and slot not in locked)
         if not empty:
             near = tuple(slot for slot, value in enumerate(values) if quota_exhausted(value, provider))
             return (("near_working" if self.source_working(provider) else "near"), near) if near else (None, ())

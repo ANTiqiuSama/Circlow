@@ -46,7 +46,7 @@ from forecast import reset_distance
 from quota_sources import QuotaSnapshot, collect, load_cached_snapshots, mimo_snapshot, mimo_tracker, placeholder, save_cached_snapshots
 from refresh_scheduler import RefreshScheduler
 from tps_sources import TpsMonitor, save_performance
-from tray_icons import make_display_icon, quota_depleted, reset_clock, stale_note, used_up_until
+from tray_icons import locked_slots, make_display_icon, quota_depleted, reset_clock, stale_note, used_up_until
 
 
 HERDR_AGENTS = launchers.HERDR_AGENTS      # "打开来源" starts these in a new Herdr workspace
@@ -105,7 +105,8 @@ def quota_rows(snapshot: QuotaSnapshot, now: float | None = None) -> list[str]:
     if snapshot.secondary_window_minutes or snapshot.secondary_remaining_percent is not None:
         rows.append(row(window_name(snapshot.secondary_window_minutes),
                         snapshot.secondary_remaining_percent, snapshot.secondary_resets_at))
-    return rows
+    locked = locked_slots(snapshot, now)
+    return [text for slot, text in enumerate(rows) if slot not in locked]
 
 
 def menu_model(provider: str, snapshot: QuotaSnapshot, performance: dict, refresh: str,

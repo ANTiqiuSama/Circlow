@@ -93,6 +93,31 @@ def quota_depleted(value: float | None) -> bool:
     return value is not None and value <= 0
 
 
+def locked_windows(windows, now: float | None = None) -> set[int]:
+    """Which of one quota's windows, given as (remaining %, resets_at, minutes),
+    cannot be used at all: a longer one is used up and comes back no earlier
+    than they reset, so what they have left is never spent (Codex with its week
+    used up: the 5-hour window still reads 100 %). They are not shown."""
+    now = now or time.time()
+    locked = set()
+    for index, (_, reset, minutes) in enumerate(windows):
+        for left, back, longer in windows:
+            if not quota_depleted(left) or not minutes or not longer or longer <= minutes or (back and back <= now):
+                continue
+            if not reset or reset <= now or not back or back >= reset:
+                locked.add(index)
+    return locked
+
+
+def locked_slots(snapshot: QuotaSnapshot, now: float | None = None) -> set[int]:
+    """locked_windows of a source's own two windows (0 the short, 1 the long)."""
+    if snapshot.pools and len(snapshot.pools) > 1:
+        return set()
+    return locked_windows(((snapshot.remaining_percent, snapshot.resets_at, snapshot.window_minutes),
+                           (snapshot.secondary_remaining_percent, snapshot.secondary_resets_at,
+                            snapshot.secondary_window_minutes)), now)
+
+
 def exhaustion_text(provider: str) -> str:
     """How the panel names that line, e.g. "低于 15%" or "不超过 5%"."""
     below = provider in COUNTDOWN_KEYS

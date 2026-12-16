@@ -7,7 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import mac_menu
+import quota_charts
 import sync_hub
+import tray_app
 from forecast import QuotaHistory
 from quota_sources import QuotaSnapshot
 from tray_app import QuotaTray
@@ -66,13 +68,51 @@ class QuotaModeTests(unittest.TestCase):
         self.assertNotIn("每周额度已用完", model.forecast)
         self.assertNotIn("4天", model.forecast)  # only the empty 5-hour window must recover
 
-    def test_empty_weekly_window_does_not_replace_positive_five_hour_reading(self):
-        self.reading(6, 0)
-        self.assertEqual(self.tray.exhausted_state("codex"), ("paid", (1,)))
-        model = self.tray.panel("codex")
-        self.assertIsNone(model.figure_of(0))
-        self.assertIsNotNone(model.figure_of(1))
-        self.assertFalse(self.tray.codex_quota_mode())
+    def test_a_used_up_week_leaves_out_the_five_hours_it_locks(self):
+        """With the week at 0 % nothing of the 5-hour window can be used: no "100 %" that says otherwise."""
+        import settings_view
+        for credits, figure, tone in ((60_000, True, "paid"), (0, False, "blocked")):
+            for five in (100, 6, 0):
+                with self.subTest(credits=credits, five=five):
+                    snapshot = self.reading(five, 0, credits=credits)
+                    self.tray.performance["providers"]["codex"]["active_sessions"] = 0
+                    self.assertEqual(self.tray.exhausted_state("codex"), (tone, (1,)))
+                    model = self.tray.panel("codex")
+                    self.assertEqual([(name, item[1]) for name, item in zip(model.quota_names, model.quota)], [("每周", 0)])
+                    self.assertEqual(model.figure_of(0) is not None, figure)
+                    self.assertEqual(model.tone_of(0), tone)
+                    self.assertIn("每周额度已用完", model.forecast)
+                    self.assertNotIn("5 小时", model.forecast)
+                    self.assertFalse(self.tray.codex_quota_mode())
+                    self.assertEqual([row[0] for row in settings_view.detail_quota_rows(snapshot, self.now)], ["每周"])
+                    self.assertEqual(len(mac_menu.quota_rows(snapshot, self.now)), 1)
+                    self.assertNotIn("100%", tray_app.quota_line(snapshot))
+
+    def test_five_hours_stay_when_they_count_again_before_they_reset(self):
+        snapshot = self.reading(60, 0, credits=0)
+        back = dataclasses.replace(snapshot, secondary_resets_at=int(self.now + 600))       # the week is back first
+        past = dataclasses.replace(snapshot, secondary_resets_at=int(self.now - 5))         # already back, not read yet
+        left = dataclasses.replace(snapshot, secondary_remaining_percent=0.4)
+        short = dataclasses.replace(snapshot, remaining_percent=0, secondary_remaining_percent=60)
+        for reading in (back, past, left, short):
+            self.assertEqual(len(quota_charts.panel_windows(reading)), 2)
+        unknown = dataclasses.replace(snapshot, resets_at=None, secondary_resets_at=None)
+        self.assertEqual([row[0] for row in quota_charts.panel_windows(unknown)], ["每周"])
+
+    def test_each_model_pool_has_its_own_lock(self):
+        windows = lambda week: [{"window_minutes": 300, "remaining_percent": 80, "resets_at": self.now + 3600},   # noqa: E731
+                                {"window_minutes": 10080, "remaining_percent": week, "resets_at": self.now + 86400}]
+        snapshot = dataclasses.replace(self.reading(80, None, "gemini"), pools=[
+            {"key": "gemini", "label": "Gemini", "windows": windows(0)}, {"key": "claude_gpt", "label": "Claude/GPT", "windows": windows(40)}])
+        self.assertEqual([row[0] for row in quota_charts.detail_windows(snapshot)],
+                         ["Gemini · 7 天", "Claude/GPT · 5 小时", "Claude/GPT · 7 天"])
+
+    def test_no_reset_notice_for_five_hours_that_stay_locked(self):
+        old = self.reading(0, 0, credits=0)
+        new = dataclasses.replace(old, remaining_percent=100, resets_at=int(self.now + 5 * 3600))
+        self.assertEqual(tray_app.reset_changes(old, new, self.now), [])
+        free = [dataclasses.replace(item, secondary_remaining_percent=50) for item in (old, new)]
+        self.assertEqual(len(tray_app.reset_changes(*free, self.now)), 1)
 
     def test_only_zero_five_hour_plus_work_enables_weekly_mode(self):
         self.reading(0, 60, credits=0)

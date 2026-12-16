@@ -65,7 +65,7 @@ import reset_watch
 from refresh_scheduler import RefreshScheduler
 from tray_icons import (  # noqa: F401  (re-exported for callers and tests)
     EXHAUSTED_REMAINING, ERROR_PREFIX_RE, PACED_PROVIDERS, _rounded, countdown_value, exhaustion_text, exhaustion_threshold,
-    icon_windows, make_display_icon, make_provider_icon, make_tps_icon, pace_marker, quota_exhausted,
+    icon_windows, locked_slots, make_display_icon, make_provider_icon, make_tps_icon, pace_marker, quota_exhausted,
     stale_note, usable_again_at)
 from tps_sources import PERFORMANCE_PATH, TpsMonitor, performance_signature, save_performance
 import pricing
@@ -140,6 +140,8 @@ def quota_line(snapshot: QuotaSnapshot) -> str:
     second = window_label(snapshot.secondary_window_minutes) or "第二窗口"
     if snapshot.remaining_percent is None and snapshot.secondary_remaining_percent is None:
         status = "未知/获取失败"
+    elif 0 in locked_slots(snapshot):
+        status = f"{second}剩余 {snapshot.secondary_remaining_percent:.0f}%"
     elif snapshot.remaining_percent is None:
         # One window known is still worth showing (e.g. Claude weekly without its 5 h reading).
         first = window_label(snapshot.window_minutes) or "当前窗口"
@@ -187,11 +189,13 @@ def reset_changes(old: QuotaSnapshot | None, new: QuotaSnapshot | None, now: flo
     """Windows whose quota came back between two reads, as short lines."""
     if old is None or new is None or new.error or new.stale:
         return []
-    lines = []
-    for minutes, before, after, old_reset, new_reset in (
+    lines, locked = [], locked_slots(new, now)
+    for slot, (minutes, before, after, old_reset, new_reset) in enumerate((
             (new.window_minutes, old.remaining_percent, new.remaining_percent, old.resets_at, new.resets_at),
             (new.secondary_window_minutes, old.secondary_remaining_percent, new.secondary_remaining_percent,
-             old.secondary_resets_at, new.secondary_resets_at)):
+             old.secondary_resets_at, new.secondary_resets_at))):
+        if slot in locked:          # back, but of no use until the longer window is
+            continue
         if before is None or after is None or after - before < RESET_NOTIFY_MIN_GAIN:
             continue
         if new.provider == "claude" and after < 95:
@@ -323,7 +327,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                            self.history.forecast_for(snapshot, now, secondary=True),
                            snapshot.secondary_remaining_percent, snapshot.secondary_resets_at,
                            snapshot.secondary_window_minutes))
-        return result
+        locked = locked_slots(snapshot, now)
+        return [item for slot, item in enumerate(result) if slot not in locked]
 
     def headline_forecast(self, provider: str) -> tuple[str, str]:
         """The most urgent forecast, prefixed with its window when there are two."""
@@ -486,7 +491,9 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if state:
             balance = snapshot.credits_balance
             tones = [""] * len(quota)
+            locked = locked_slots(snapshot, now)
             for slot in empty:
+                slot -= sum(other < slot for other in locked)      # its column, once the locked ones are out
                 if slot < len(quota):
                     note = ("购买额度" if state == "paid" else "可能额外额度" if state == "inferred"
                             else "接近用尽" if state in ("near", "near_working") else "已用完")
@@ -645,12 +652,16 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
 
     def menu_reset(self, provider: str) -> str:
         snapshot = self.snapshots[provider]
+        if 0 in locked_slots(snapshot):
+            return f"重置时间：{reset_text(snapshot.secondary_resets_at)}"
         if window_idle(snapshot):
             return "重置时间：窗口未开始（下次使用时开始计时）"
         return f"重置时间：{reset_text(snapshot.resets_at)}"
 
     def menu_countdown(self, provider: str) -> str:
         snapshot = self.snapshots[provider]
+        if 0 in locked_slots(snapshot):
+            return f"距离重置：{reset_countdown(snapshot.secondary_resets_at)}"
         return f"距离重置：{'未开始' if window_idle(snapshot) else reset_countdown(snapshot.resets_at)}"
 
     def menu_updated(self, provider: str) -> str:
@@ -670,7 +681,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if provider != "gemini":
             sections.append(("速度", [*self.performance_line(provider).split("\n"), self.output_rate_line(provider)]))
         resets = [self.menu_reset(provider), self.menu_countdown(provider)]
-        if snapshot.secondary_resets_at:
+        if snapshot.secondary_resets_at and 0 not in locked_slots(snapshot):
             resets.append(f"{window_label(snapshot.secondary_window_minutes)}重置：{reset_text(snapshot.secondary_resets_at)}")
         sections.append(("重置", resets))
         usage = getattr(self, "usage", None)

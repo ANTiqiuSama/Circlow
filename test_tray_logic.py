@@ -528,8 +528,10 @@ class AgentPanelTests(PanelFixture, unittest.TestCase):
         self.assertEqual(self.tray.burn_chart('codex',now).series[0].label, 'Codex · 5 小时')
         self.tray.performance['providers']['codex']['active_sessions'] = 1
         self.assertTrue(self.tray.codex_quota_mode())
-        snapshot.secondary_remaining_percent = 0
-        self.assertTrue(self.tray.codex_quota_mode())
+        snapshot.secondary_remaining_percent = 0        # both empty: only the week matters, the 5 hours are not named
+        self.assertFalse(self.tray.codex_quota_mode())
+        self.assertEqual([s.label for s in self.tray.burn_chart('codex', now).series], ['Codex · 每周'])
+        self.assertTrue(self.tray.headline_forecast('codex')[0].startswith('每周额度已用完，仍在工作'))
         snapshot.secondary_remaining_percent = None
         self.assertFalse(self.tray.codex_quota_mode())
 
