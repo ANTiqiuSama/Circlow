@@ -181,8 +181,8 @@ METER_TOP = PAD + 32        # Top of the quota / TPS row.
 # today's use, the IQ slot) put their second line ("本机 5") on the bar's
 # line, level with the bars beside them.
 FIGURE_Y = 41
-BAR_MID = 56                # the bar is a hairline, as LumaCenter's, with a taller mark in the middle
-BAR_H, BAR_MARK = 1, 7
+BAR_MID = 56                # the bar is as thick as LumaCenter's, with a taller mark in the middle
+BAR_H, BAR_MARK = 4, 8
 RESET_Y = 64
 LABEL_FONT, SMALL_FONT = 12, 12
 FIGURE_FONT, FIGURE_UNIT_FONT = 26, 13      # the big figure and its unit ("%", "tok/s")
@@ -853,7 +853,7 @@ class Scene:
             if paid:
                 frame.alpha_composite(pace_sprite(width, height, width, width, PAID), (left_px, top))
                 continue
-            reach = max(round(2 * scale), round(width * filled)) if drawn else 0
+            reach = max(height, round(width * filled)) if drawn else 0
             frame.alpha_composite(pace_sprite(width, height, middle, reach, quota_shade(model.letter, slot, value, pooled(model))),
                                   (left_px, top))
             if drawn:
@@ -1986,12 +1986,16 @@ def _banner(draw, px, s, banner: str, alert: str, intel: tuple, note: str, lette
 def pace_sprite(width: int, height: int, middle: int, reach: int, color: tuple) -> Image.Image:
     """A quota bar filled `reach` pixels from its left end: `color` up to the
     `middle`, green past it, grey beyond. A sprite: drawn straight onto the
-    frame its translucent grey would punch a hole."""
+    frame its translucent grey would punch a hole. Its ends are rounded as a
+    whole: Pillow cannot round one side of a bar this flat."""
     image = Image.new("RGBA", (width, height), TRACK)
     if reach > 0:
         image.paste(color, (0, 0, min(reach, middle), height))
     if reach > middle:
         image.paste(SPARE, (middle, 0, min(reach, width), height))
+    ends = Image.new("L", image.size, 0)
+    ImageDraw.Draw(ends).rounded_rectangle((0, 0, width - 1, height - 1), radius=height // 2, fill=255)
+    image.putalpha(ImageChops.multiply(image.getchannel("A"), ends))
     return image
 
 
