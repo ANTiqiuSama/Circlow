@@ -212,7 +212,12 @@ final class PanelController {
         panel.appearance = NSAppearance(named: .darkAqua)
 
         let root = PanelRoot(onHeight: { [weak self] height, key, ready in
-            self?.contentHeightChanged(height, key: key, ready: ready)
+            // Reported from inside a layout pass, often the one that orders the
+            // window in. Resizing the window there adds the difference to the
+            // content twice and pushes its top out of the card: wait for its end.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.contentHeightChanged(height, key: key, ready: ready) }
+            }
         })
         .environment(store)
         .environment(\.appActions, actions)
@@ -226,7 +231,8 @@ final class PanelController {
     }
 
     private func contentHeightChanged(_ height: CGFloat, key: String?, ready: Bool) {
-        guard key != nil else { return }        // emptied: the next card reports its own height
+        // Emptied or switched since: the next card reports its own height.
+        guard key != nil, key == store.openPanelKey else { return }
         let rounded = height.rounded(.up)
         let changed = abs(rounded - contentHeight) >= 0.5
         if changed { contentHeight = rounded }
