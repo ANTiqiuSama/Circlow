@@ -52,8 +52,11 @@ final class AppStore {
     @ObservationIgnored private(set) var icons: [String: StatusIcon] = [:]
     @ObservationIgnored private var iconRevision = 0
 
-    /// The provider whose panel is open (set by the panel controller).
+    /// The provider whose panel is open, nil once it is hidden (set by the panel controller).
     var openPanelKey: String?
+    /// The provider whose panel was the last to be hidden: opened again, its
+    /// ring and bars are there at once instead of filling in anew.
+    @ObservationIgnored var lastPanelKey: String?
     /// When the panel last came up: the chart widens from then on.
     var panelOpened = Date.distantPast
     /// Whether the panel is on screen (set by the panel controller).

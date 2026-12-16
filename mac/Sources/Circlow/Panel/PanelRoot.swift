@@ -49,8 +49,8 @@ struct PanelRoot: View {
     @ViewBuilder
     private var content: some View {
         if let key = store.openPanelKey, let model = store.panels[key] {
-            PanelView(model: model, opened: store.panelOpened)
-        } else {
+            PanelView(model: model, opened: store.panelOpened, grown: store.lastPanelKey == key)
+        } else if store.openPanelKey != nil {
             LoadingView(minHeight: 110)
         }
     }

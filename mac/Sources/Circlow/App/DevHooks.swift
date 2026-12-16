@@ -5,6 +5,8 @@ import SwiftUI
 ///
 /// - `CIRCLOW_OPEN=panel:<key>` | `settings:<page>` | `detail:<key>` opens
 ///   that surface once the first state arrived (for screenshots).
+///   `CIRCLOW_CLOSE=<seconds>` closes it again that much later (to measure
+///   what the app costs with everything closed).
 /// - `CIRCLOW_DECK=<n>` | `cycle` | `sweep` opens, flips or leafs through the overview's source deck;
 ///   `CIRCLOW_DECK_COUNT=<n>` shows it with n sources.
 /// - `CIRCLOW_SNAPSHOT=<dir>` renders the panel of every item and every
@@ -14,6 +16,7 @@ import SwiftUI
 @MainActor
 enum DevHooks {
     static let openRequest = ProcessInfo.processInfo.environment["CIRCLOW_OPEN"]
+    static let closeAfter = ProcessInfo.processInfo.environment["CIRCLOW_CLOSE"].flatMap { Double($0) }
     /// `CIRCLOW_DECK=<n>` opens the overview deck's card n; `cycle` flips
     /// through the deck by itself, `sweep` glides a make-believe pointer
     /// across it and back (to record the motion).

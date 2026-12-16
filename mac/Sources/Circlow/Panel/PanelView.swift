@@ -22,9 +22,16 @@ struct PanelView: View {
     var opened: Date = .distantPast
     @Environment(\.appActions) private var actions
     @Environment(AppStore.self) private var store
-    @LocalState private var grown = DevHooks.snapshotDir != nil      // a snapshot shows the bars filled
+    @LocalState private var grown: Bool
     @LocalState private var fading = false
     @LocalState private var pointing = false
+
+    /// `grown`: the ring and bars start out filled (a snapshot shows them so too).
+    init(model: PanelModel, opened: Date = .distantPast, grown: Bool = false) {
+        self.model = model
+        self.opened = opened
+        _grown = LocalState(initialValue: grown || DevHooks.snapshotDir != nil)
+    }
 
     /// LumaCenter's chart: 144 pt.
     static let chartHeight: CGFloat = 144

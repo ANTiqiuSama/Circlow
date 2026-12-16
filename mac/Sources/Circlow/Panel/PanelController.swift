@@ -53,8 +53,9 @@ final class CirclowPanel: NSPanel {
 }
 
 /// The click-to-open card under a status item. A click on the item opens
-/// it; another click on the item or a click elsewhere closes it. The card
-/// keeps its content while hidden, so opening it again shows at once.
+/// it; another click on the item or a click elsewhere closes it. Hidden, the
+/// card is empty: its looping animations would go on drawing unseen. The
+/// store keeps the panel models, so opening it again still shows at once.
 @MainActor
 final class PanelController {
     /// The status item button of a key (nil when hidden or gone).
@@ -121,11 +122,12 @@ final class PanelController {
                 actions.send(Cmd.panel(key))
                 return
             }
-            panel.orderOut(nil)
+            hide(panel)
         }
         if !panel.isVisible { revealed = false }
         // Another source while the card is up cross-fades; otherwise no motion inside.
         let switching = revealed && store.openPanelKey != key
+        if switching { store.lastPanelKey = nil }
         openKey = key
         if switching {
             withAnimation(Motion.page) { store.openPanelKey = key }
@@ -151,7 +153,7 @@ final class PanelController {
         revealAnimation = nil
         target = nil
         guard let panel, panel.isVisible, revealed else {
-            panel?.orderOut(nil)
+            if let panel { hide(panel) }
             return
         }
         let animation = UUID()
@@ -164,9 +166,17 @@ final class PanelController {
             MainActor.assumeIsolated {
                 guard let self, self.closeAnimation == animation else { return }
                 self.closeAnimation = nil
-                panel.orderOut(nil)
+                self.hide(panel)
             }
         })
+    }
+
+    /// Takes the card off the screen and its views down with it.
+    private func hide(_ panel: NSPanel) {
+        panel.orderOut(nil)
+        if let key = store.openPanelKey { store.lastPanelKey = key }
+        store.openPanelKey = nil
+        measured = (nil, false)
     }
 
     /// Items changed: close when the open item is gone or hidden, else
@@ -216,6 +226,7 @@ final class PanelController {
     }
 
     private func contentHeightChanged(_ height: CGFloat, key: String?, ready: Bool) {
+        guard key != nil else { return }        // emptied: the next card reports its own height
         let rounded = height.rounded(.up)
         let changed = abs(rounded - contentHeight) >= 0.5
         if changed { contentHeight = rounded }

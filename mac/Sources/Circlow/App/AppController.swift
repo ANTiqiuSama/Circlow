@@ -122,6 +122,12 @@ final class AppController {
             DevHooks.runSnapshots(store: store, actions: actions, directory: dir)
         } else if let request = DevHooks.openRequest, !request.isEmpty {
             DevHooks.handleOpen(request, actions: actions) { [weak self] key in self?.panel.open(key) }
+            if let seconds = DevHooks.closeAfter {
+                DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+                    self?.panel.close()
+                    NSApp.windows.filter { $0.styleMask.contains(.closable) }.forEach { $0.close() }
+                }
+            }
         }
     }
 
