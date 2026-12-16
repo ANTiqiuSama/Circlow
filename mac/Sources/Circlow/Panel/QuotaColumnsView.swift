@@ -262,9 +262,11 @@ struct ReadingColumn: View {
 }
 
 /// A quota bar: the fill is what is left of the quota, the faint base under
-/// it what is left of the window's time. The base shows past the fill only
-/// when the quota goes faster than the clock; with time to spare the fill
-/// covers it. Whole when the reset or the window's length is unknown.
+/// it what is left of the window's time, both stretched alike until the
+/// longer one takes the whole bar. With time to spare it is all fill, and a
+/// notch marks where an even pace would be; when the quota goes faster than
+/// the clock it is all base, the fill as far as the quota keeps up. When the
+/// reset or the window's length is unknown the base is the whole window.
 struct BarTrack: View {
     var value: Double
     var color: Color
@@ -273,21 +275,52 @@ struct BarTrack: View {
     var windowSeconds: Double?
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            // Once a minute: the shortest window (5 hours) moves a third of a point in that time.
-            TimelineView(.periodic(from: .now, by: 60)) { context in
-                FillBarShape(fraction: Self.timeLeft(resetAt, windowSeconds, now: context.date.timeIntervalSince1970))
-                    .fill(color.opacity(0.18))
+        // Once a minute: the shortest window (5 hours) moves a third of a point in that time.
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let bar = Self.lengths(value, Self.timeLeft(resetAt, windowSeconds, now: context.date.timeIntervalSince1970))
+            ZStack(alignment: .leading) {
+                FillBarShape(fraction: bar.base).fill(color.opacity(0.18))
+                FillBarShape(fraction: bar.fill).fill(color)
+                BarNotch(fraction: bar.base)
+                    .fill(Color.black)
+                    .opacity(bar.base <= 1 - Self.notchMin ? 1 : 0)
+                    .blendMode(.destinationOut)
             }
-            FillBarShape(fraction: value).fill(color)
+            .compositingGroup()
         }
         .frame(height: height)
+    }
+
+    /// The least to spare that is marked (forecast.PACE_NOTCH_MIN in the engine).
+    static let notchMin = 0.02
+
+    /// The base and fill as shares of the bar's length (forecast.pace_bar in the engine).
+    static func lengths(_ value: Double, _ share: Double) -> (base: Double, fill: Double) {
+        let fill = min(max(value, 0), 1)
+        let longest = max(fill, share)
+        return longest > 0 ? (share / longest, fill / longest) : (1, 0)
     }
 
     /// The share of the window's time still left, 0...1 (forecast.time_left_share in the engine).
     static func timeLeft(_ resetAt: Double?, _ windowSeconds: Double?, now: Double) -> Double {
         guard let resetAt, let windowSeconds, windowSeconds > 0, resetAt > now else { return 1 }
         return min(1, (resetAt - now) / windowSeconds)
+    }
+}
+
+/// A narrow upright slot at `fraction` of the width, cut out of a bar.
+private struct BarNotch: Shape {
+    var fraction: Double
+
+    var animatableData: Double {
+        get { fraction }
+        set { fraction = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let width: CGFloat = 1.5
+        return Path(CGRect(x: rect.minX + rect.width * CGFloat(fraction) - width / 2, y: rect.minY,
+                           width: width, height: rect.height))
     }
 }
 

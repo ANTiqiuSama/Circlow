@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import quota_sources
-from forecast import QuotaHistory, Sample, current_window, duration_text, forecast, history_curve, time_left_share
+from forecast import QuotaHistory, Sample, current_window, duration_text, forecast, history_curve, pace_bar, pace_notch, time_left_share
 from refresh_scheduler import DURATION_GAP, HOVER, ACTIVE, IDLE, RETRY, SETTLE, RefreshScheduler
 
 HOUR = 3600
@@ -23,6 +23,17 @@ class TimeLeftTests(unittest.TestCase):
         self.assertAlmostEqual(time_left_share(now + 4 * 86400, 10080, now), 4 / 7)      # three days into the week
         self.assertAlmostEqual(time_left_share(now + 3600, 300, now), 0.2)
         self.assertEqual(time_left_share(now + 301 * 60, 300, now), 1.0)                 # reset times jitter a little
+
+    def test_the_longer_of_quota_and_time_takes_the_whole_bar(self):
+        base, fill = pace_bar(80.0, 0.5)                      # time to spare: all fill, the pace marked at 5/8
+        self.assertEqual((base, fill, pace_notch(base)), (0.625, 1.0, True))
+        base, fill = pace_bar(30.0, 0.6)                      # faster than the clock: all base, half of it filled
+        self.assertEqual((base, pace_notch(base)), (1.0, False))
+        self.assertAlmostEqual(fill, 0.5)
+        self.assertEqual(pace_bar(0.0, 0.4), (1.0, 0.0))
+        self.assertEqual(pace_bar(None, 0.4), (1.0, 0.0))
+        self.assertEqual(pace_bar(30.0, 1.0), (1.0, 0.3))     # reset unknown: the plain share, as ever
+        self.assertFalse(pace_notch(pace_bar(50.5, 0.5)[0]))  # as good as even
 
     def test_unknown_or_past_resets_say_nothing(self):
         now = 1_000_000.0

@@ -663,7 +663,7 @@ class BarBaseTests(unittest.TestCase):
     NOW = 1_000_000.0
 
     def bar(self, remaining, reset, minutes=300):
-        """The bar's pixels, left to right, as "fill", "base" or "" (the card)."""
+        """The bar's pixels, left to right, as "fill", "base", "notch" or "" (the card)."""
         model = agent_panel.PanelModel("codex", "C", "Codex", "空闲", (("5 小时", remaining, ""),), 0.0, (), "idle",
                                        quota_resets=(reset,), quota_minutes=(minutes,))
         scene = agent_panel.Scene()
@@ -681,22 +681,29 @@ class BarBaseTests(unittest.TestCase):
         for offset in range(round(end - x)):
             pixel = image.getpixel((left + offset, y))
             self.assertGreaterEqual(pixel[3], card[3])             # never a hole in the card
-            kinds.append("fill" if pixel[:3] == fill else "" if pixel == card else "base")
+            kinds.append("fill" if pixel[:3] == fill else "" if pixel == card
+                         else "notch" if pixel == agent_panel.SURFACE[:3] + (255,) else "base")
         return kinds
 
     def share(self, kinds, *which):
         return sum(kind in which for kind in kinds) / len(kinds)
 
-    def test_grey_shows_only_where_the_quota_is_behind_the_clock(self):
-        ahead = self.bar(30.0, self.NOW + 0.7 * 18000)
-        self.assertAlmostEqual(self.share(ahead, "fill"), 0.3, delta=0.02)
-        self.assertAlmostEqual(self.share(ahead, "fill", "base"), 0.7, delta=0.02)
-        self.assertEqual(self.share(self.bar(80.0, self.NOW + 0.5 * 18000), "base"), 0)          # time to spare: covered
+    def test_faster_than_the_clock_is_all_base_with_the_fill_in_proportion(self):
+        ahead = self.bar(30.0, self.NOW + 0.6 * 18000)
+        self.assertAlmostEqual(self.share(ahead, "fill"), 0.5, delta=0.02)
+        self.assertEqual(self.share(ahead, "fill", "base"), 1.0)
 
-    def test_used_up_shows_the_time_to_the_reset(self):
-        empty = self.bar(0.0, self.NOW + 0.4 * 18000)
-        self.assertEqual(self.share(empty, "fill"), 0)
-        self.assertAlmostEqual(self.share(empty, "base"), 0.4, delta=0.02)
+    def test_time_to_spare_is_all_fill_with_a_notch_at_the_even_pace(self):
+        spare = self.bar(80.0, self.NOW + 0.5 * 18000)
+        self.assertEqual(self.share(spare, "fill", "notch"), 1.0)
+        marks = [index for index, kind in enumerate(spare) if kind == "notch"]
+        self.assertEqual(len(marks), 2)
+        self.assertAlmostEqual(sum(marks) / 2 / len(spare), 0.625, delta=0.02)
+        self.assertNotIn("notch", self.bar(50.5, self.NOW + 0.5 * 18000))          # as good as even
+        self.assertNotIn("notch", self.bar(100.0, None))                           # no pace to mark
+
+    def test_used_up_is_all_base(self):
+        self.assertEqual(self.share(self.bar(0.0, self.NOW + 0.4 * 18000), "base"), 1.0)
 
     def test_the_base_is_whole_when_the_reset_is_unknown(self):
         self.assertEqual(self.share(self.bar(30.0, None), "fill", "base"), 1.0)

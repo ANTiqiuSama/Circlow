@@ -90,6 +90,25 @@ def time_left_share(resets_at: float | None, window_minutes: float | None, now: 
     return min(1.0, (resets_at - now) / (window_minutes * 60))
 
 
+PACE_NOTCH_MIN = 0.02          # a fill this much longer than its base marks where the base ends
+
+
+def pace_bar(remaining: float | None, share: float) -> tuple[float, float]:
+    """(base, fill) of a quota bar as shares of its length. The quota left and
+    the window's time left (`share`) are stretched alike until the longer one
+    takes the whole bar: all fill with time to spare, else all base with the
+    fill as far as the quota keeps up with it."""
+    fill = min(100.0, max(0.0, remaining or 0.0)) / 100
+    longest = max(fill, share)
+    return (share / longest, fill / longest) if longest > 0 else (1.0, 0.0)
+
+
+def pace_notch(base: float) -> bool:
+    """Whether a bar marks the end of its base on the fill that covers it: what
+    reaches past the mark is to spare. Not for a hair's breadth."""
+    return base <= 1 - PACE_NOTCH_MIN
+
+
 def same_window(a: int | None, b: int | None) -> bool:
     if a is None or b is None:
         return a is None and b is None

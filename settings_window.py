@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 
 import accounts
 import agent_tasks
+from forecast import pace_bar, pace_notch
 from providers import tray_positions
 from quota_charts import detail_windows, provider_letter
 import settings_view as view
@@ -1765,10 +1766,12 @@ class SettingsWindow:
                 track.pack(fill="x")
                 base = tk.Frame(track, bg=view.hex_color(view.TRACK_RGB))      # the time left of the window
                 fill = tk.Frame(track)
+                tick = tk.Frame(track, bg=view.SURFACE)                        # an even pace, on the fill
                 date = self.label(frame, size=9, color=view.INK_2)
                 date.pack(anchor="w", pady=(S(3), S(2)))
-                rows.append((frame, label, date, figure, fill, base))
-            _, label, date, figure, fill, base = rows[index]
+                rows.append((frame, label, date, figure, fill, base, tick))
+            _, label, date, figure, fill, base, tick = rows[index]
+            share, filled = pace_bar(remaining, share)           # the longer of the two takes the whole bar
             base.place(relwidth=share, relheight=1)
             self.set_text(label, str(title))
             self.set_text(date, reset)
@@ -1776,9 +1779,13 @@ class SettingsWindow:
             self.set_text(figure, "—" if remaining is None else view.percent(remaining), fg=shade)
             if remaining is not None and remaining > 0:
                 fill.configure(bg=shade)
-                fill.place(relwidth=min(100.0, remaining) / 100.0, relheight=1)
+                fill.place(relwidth=filled, relheight=1)
             else:
                 fill.place_forget()
+            if pace_notch(share):
+                tick.place(relx=share, width=max(2, S(1.5)), relheight=1, anchor="n")
+            else:
+                tick.place_forget()
 
     def _fill_detail_facts(self, parent, rows):
         tk, S = self.tk, self.S

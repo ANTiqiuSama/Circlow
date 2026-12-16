@@ -71,8 +71,8 @@ def countdown(timestamp: float | None, now: float | None = None) -> str:
 
 
 def detail_quota_rows(snapshot, now: float) -> list[tuple[str, float | None, str, float]]:
-    """(title, remaining %, when it resets, length of the bar's base 0..1): the base is the share of the
-    window's time still left, whole when the reset is unknown."""
+    """(title, remaining %, when it resets, share of the window's time still left 0..1, the base of its
+    bar; 1 when the reset is unknown)."""
     rows = []
     for label, remaining, reset, minutes, _ in detail_windows(snapshot):
         if reset and reset > now:

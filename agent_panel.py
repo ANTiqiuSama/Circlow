@@ -20,7 +20,7 @@ from functools import lru_cache
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-from forecast import time_left_share
+from forecast import pace_bar, pace_notch, time_left_share
 from detail_card import MARGIN, MUTED_TEXT, SECONDARY_TEXT, SURFACE, TEXT, TRACK, _compose, _wrap, figure_font, ui_font
 from icon_art import AMBER, CLAY, PAID, POOL_SHADES, UNIFORM_LETTERS, WINDOW_SHADES, accent, ring_color, window_shade
 
@@ -139,9 +139,9 @@ class PanelModel:
         return self.quota_tones[slot] if slot < len(self.quota_tones) else ""
 
     def base_of(self, slot: int, now: float) -> float:
-        """The length of a bar's grey base (0..1): the share of the window's
+        """What a bar's grey base stands for (0..1): the share of the window's
         time still left, so grey shows past the fill only when the quota goes
-        faster than the clock. Whole when the reset is unknown."""
+        faster than the clock. 1 when the reset is unknown."""
         if slot >= len(self.quota_resets) or slot >= len(self.quota_minutes):
             return 1.0
         share = time_left_share(self.quota_resets[slot], self.quota_minutes[slot], now)
@@ -844,7 +844,8 @@ class Scene:
             else:
                 blit_at(frame, figure("—" if shown is None else f"{max(0.0, shown):.0f}", "" if shown is None else "%",
                                       shade, shade, scale), at(x), at(meter_top + FIGURE_Y))
-            base = bar_base(max(round(BAR_H * scale), round((end - x) * model.base_of(slot, now) * scale)), round(BAR_H * scale), scale)
+            share, filled = pace_bar(shown, model.base_of(slot, now))     # the longer of the two takes the whole bar
+            base = bar_base(max(round(BAR_H * scale), round((end - x) * share * scale)), round(BAR_H * scale), scale)
             frame.alpha_composite(base, (round(at(x)), round(at(meter_top + BAR_Y))))
             if paid:
                 draw.rounded_rectangle((round(at(x)), round(at(meter_top + BAR_Y)), round(at(end)), round(at(meter_top + BAR_Y + BAR_H))),
@@ -852,8 +853,12 @@ class Scene:
             elif shown and shown > 0.3:
                 fill = quota_shade(model.letter, slot, value, pooled(model))
                 draw.rounded_rectangle((round(at(x)), round(at(meter_top + BAR_Y)),
-                                        round(at(x + max(4.0, (end - x) * min(100.0, shown) / 100))), round(at(meter_top + BAR_Y + BAR_H))),
+                                        round(at(x + max(4.0, (end - x) * filled))), round(at(meter_top + BAR_Y + BAR_H))),
                                        radius=max(1, round(2 * scale)), fill=fill)
+                if pace_notch(share):               # time to spare: a notch where an even pace would be
+                    left, width = round(at(x + (end - x) * share)), max(2, round(1.5 * scale))
+                    draw.rectangle((left - width // 2, round(at(meter_top + BAR_Y)),
+                                    left - width // 2 + width - 1, round(at(meter_top + BAR_Y + BAR_H))), fill=SURFACE[:3] + (255,))
         if model.provider == "mimo":
             number, unit = compact_usage(None if model.today_used is None else self.today_usage.value)
             blit_at(frame, figure(number, unit, accent(model.letter), SECONDARY_TEXT, scale),
