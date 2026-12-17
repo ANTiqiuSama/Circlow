@@ -540,11 +540,16 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         # Quota about to reset unused comes before MiMo's idea, after a stuck session.
         rows = [row for row in rows if row[0] == "stuck"] + list(self.spare_hints(now)) + [row for row in rows if row[0] != "stuck"]
         hints = tuple((kind, provider_letter(source) if source else "M", text) for kind, source, text in rows)
-        today_used = None
+        today_used = plan_tokens = None
         if provider == "mimo":
             today = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
             today_used = (snapshot.today_used if snapshot and snapshot.today_date == today
                           else mimo_tracker().view(now).today_used)
+            # A reading synced from another device may have none (an older
+            # build) or fewer (it was started later in the day).
+            plan_tokens = max((count for count in (mimo_tracker().tokens_today(now),
+                                                   snapshot.today_count if snapshot and snapshot.today_date == today else None)
+                               if count is not None), default=None)
         column_iq = grok_iq.column(getattr(self, "grok_iq", None)) if provider == "grok" else ()
         return agent_panel.PanelModel(provider, PROVIDERS.get(provider, provider_letter(provider)), data.get("label", provider),
                                       status, tuple(quota), None if provider == "gemini" else data.get("display_tps") or 0.0, tuple(bubbles[:agent_panel.MAX_BUBBLES]),
@@ -556,7 +561,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                                       today_tokens=data.get("today_tokens"), today_cost=data.get("today_cost"),
                                       quota_names=tuple(window[0] for window in windows),
                                       quota_resets=tuple(window[2] for window in windows),
-                                      quota_minutes=tuple(window[3] for window in windows))
+                                      quota_minutes=tuple(window[3] for window in windows),
+                                      plan_tokens=plan_tokens)
 
     def open_session(self, key: str) -> None:
         """A click on a bubble: open its session where the user can answer

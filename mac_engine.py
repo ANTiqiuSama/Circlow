@@ -246,9 +246,9 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
         tps = {"label": model.tps_label, "value": f"{float(model.tps or 0.0):.1f}", "unit": "tok/s",
                "note": f"本机 {model.local_tps:.1f}" if model.local_tps is not None else ""}
     extra = None
-    if model.provider == "mimo" and model.today_used is not None:
-        number, unit = agent_panel.compact_usage(model.today_used)
-        extra = {"label": "今日", "value": number, "unit": unit, "note": ""}
+    if model.provider == "mimo" and model.today_figure is not None:
+        number, unit = agent_panel.compact_usage(model.today_figure)
+        extra = {"label": model.today_label, "value": number, "unit": unit, "note": model.today_note}
     elif model.column_iq:
         label, figure, caption, unit = (tuple(model.column_iq) + ("", "", "", ""))[:4]
         extra = {"label": label, "value": figure, "unit": unit, "note": caption}

@@ -54,8 +54,9 @@ class MacMenuTests(unittest.TestCase):
                              today_date=datetime.now().astimezone().date().isoformat(), stale=True)
         model = mac_menu.menu_model("mimo", snap, {}, "空闲", now=time.time())
         self.assertIn("年度套餐额度", model["quota"][0])
-        self.assertEqual(model["quota"][1], "今日用量 12.5 万")
-        self.assertNotIn("Credits", " ".join(model["quota"]))
+        self.assertEqual(model["quota"][1], "今日用量 12.5 万 Credits")
+        snap.today_count = 12.4e6
+        self.assertEqual(mac_menu.menu_model("mimo", snap, {}, "空闲", now=time.time())["quota"][1], "今日用量 12.4M token")
         self.assertIn("旧数据", model["summary"])
         snap.today_date = "2020-01-01"
         self.assertEqual(len(mac_menu.menu_model("mimo", snap, {}, "空闲", now=time.time())["quota"]), 1)
@@ -72,7 +73,7 @@ class MacMenuTests(unittest.TestCase):
         # console like Windows; without a session refresh() uses the manual plan.
         tracker = Mock()
         tracker.view.return_value = Mock(period_start=None, period_end=None, used_percent=None,
-                                         anchor_at=None, error="暂无数据", today_used=None, day=None)
+                                         anchor_at=None, error="暂无数据", today_used=None, day=None, today_tokens=None)
         with patch.object(quota_sources.sys, "platform", "darwin"), \
                 patch.object(quota_sources, "mimo_tracker", return_value=tracker):
             quota_sources.get_mimo_quota()

@@ -441,6 +441,28 @@ class SceneTests(unittest.TestCase):
         from dataclasses import replace
         self.assertEqual(model.header, replace(model, today_used=2e9).header)
 
+    def test_mimo_shows_tokens_first_and_its_credits_below(self):
+        from dataclasses import replace
+        credits = agent_panel.PanelModel("mimo", "X", "Xiaomi MiMo", "空闲", (("套餐额度", 97, ""),), 42, (), "idle", today_used=3.43e9)
+        self.assertEqual((credits.today_label, credits.today_note, credits.today_figure), ("今日 Credits", "", 3.43e9))
+        tokens = replace(credits, plan_tokens=12.4e6)
+        self.assertEqual((tokens.today_label, tokens.today_note, tokens.today_figure), ("今日 token", "3.43B Credits", 12.4e6))
+        self.assertNotEqual(credits.header, tokens.header)                            # the title is on the cached card
+        self.assertEqual(tokens.header, replace(tokens, plan_tokens=13e6, today_used=4e9).header)
+        self.assertEqual(agent_panel._header_model(tokens.header).provider, "mimo")
+        self.assertEqual(replace(tokens, provider="codex").today_label, "")
+        scene = agent_panel.Scene()
+        scene.set_model(tokens, 0)
+        self.settle(scene, frames=300)
+        self.assertAlmostEqual(scene.today_usage.value, 12.4e6, delta=100)
+        left, end = agent_panel.meter_columns(2)[1]
+        for scale in (1, 1.25, 1.5):
+            self.assertIsNotNone(scene.render(scale))
+            from PIL import Image, ImageDraw
+            pen = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+            note = agent_panel.ui_font(round(agent_panel.SMALL_FONT * scale))
+            self.assertLess(pen.textlength("888.88M Credits", font=note), (end - left + 16) * scale)
+
     def test_today_tokens_sit_left_of_the_status_pill(self):
         from dataclasses import replace
         model = agent_panel.PanelModel("codex", "C", "GPT / Codex", "2 个在工作", (("5 小时", 70.0, ""),), 80.0, ())

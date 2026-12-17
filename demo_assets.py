@@ -24,7 +24,7 @@ def demo_models() -> tuple[ap.PanelModel, ...]:
     idle = ap.PanelModel("grok", "X", "Grok", "空闲", (("2 小时", 100.0, "已到重置时间"),), None, (), "idle",
                          hint_now="当前未检测到生成中的 agent", hint_next="可准备下一项任务，或查看刚完成的结果")
     mimo = ap.PanelModel("mimo", "M", "Xiaomi MiMo", "空闲", (("套餐额度", 96.9, ""),), 0, (), "idle",
-                         forecast="按近期速度可用到到期，预计剩余 82%", forecast_tone="ok", today_used=1.53e9,
+                         forecast="按近期速度可用到到期，预计剩余 82%", forecast_tone="ok", today_used=1.53e9, plan_tokens=12.4e6,
                          hint_now="正在核对本机任务状态", hint_next="可整理下一步的验收项")
     return busy, idle, mimo
 

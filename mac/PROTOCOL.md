@@ -94,7 +94,9 @@ empty string, empty list and null.
     // the window still left: the bar's middle is an even pace, past it is to spare. No bar without both.
   ],
   "tps": {"label": "TPS", "value": "41.2", "unit": "tok/s", "note": "本机 5.1"},   // or null
-  "extra": {"label": "今日", "value": "1.2", "unit": "B", "note": ""},             // MiMo today / Grok IQ, or null
+  "extra": {"label": "今日 token", "value": "12.4", "unit": "M", "note": "3.43B Credits"},   // or null
+                                    // MiMo: the account's tokens today with their Credits as the note
+                                    // ("今日 Credits" and no note while the tokens are unknown); Grok: its IQ
   "forecast": "按当前速度可用到重置", "forecast_tone": "ok", "forecast_color": "#…",
                                     // old figures are not announced; a signed-out source says so here
   "hints": [{"kind": "wait", "text": "…", "color": "#…"}],

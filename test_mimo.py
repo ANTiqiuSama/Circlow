@@ -382,6 +382,122 @@ class TrackerTests(unittest.TestCase):
         self.assertGreater(view.used, 0)
 
 
+def token_rows(*rows):
+    return ok([{"date": day, "model": model, "totalToken": tokens, "inputHitToken": 0, "inputMissToken": 0,
+                "outputToken": tokens, "requestCount": 1} for day, model, tokens in rows])
+
+
+class TokenListTests(unittest.TestCase):
+    """The account's tokens per day, from the console's usage page."""
+    SESSION = {"cookies": {"mimo-mi-st_ph": '"a+b=="', "userId": "1"}, "headers": {}, "api_base": ""}
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.tracker = MimoTracker(LocalLedger(self.dir / "ledger.json"), self.dir / "days.json")
+        due = patch.object(mimo_usage, "_tokens_due", 0.0)
+        due.start()
+        self.addCleanup(due.stop)
+
+    def read(self, at, days, used=40e9):
+        plan = PlanStatus(100e9, used, "Max", fetched_at=at, day_tokens=days)
+        self.tracker.refresh(lambda: plan)
+
+    def test_it_is_queried_like_the_usage_page_and_adds_up_the_models(self):
+        seen = []
+
+        class Reply:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read(self):
+                return json.dumps(token_rows(("2026-06-15", "pro", 5), ("2026-06-15", "flash", 7), ("2026-06-14", "pro", 1))).encode()
+
+        def answer(request, timeout):
+            seen.append((request.get_method(), request.full_url, json.loads(request.data), request.get_header("Content-type")))
+            return Reply()
+        with patch.object(mimo_usage.urllib.request, "urlopen", answer):
+            days = mimo_usage.fetch_day_tokens(self.SESSION, NOON)
+        self.assertEqual(days, {"2026-06-15": 12, "2026-06-14": 1})
+        self.assertEqual(seen, [("POST", mimo_usage.PLATFORM + mimo_usage.TOKENS_PATH + "?mimo-mi-st_ph=a%2Bb%3D%3D",
+                                 {"year": 2026, "month": 6}, "application/json")])
+
+    def test_the_month_before_is_read_too_right_after_a_month_began(self):
+        asked = []
+        with patch.object(mimo_usage, "_request", lambda path, session, timeout, body: asked.append(body) or token_rows()):
+            mimo_usage.fetch_day_tokens(self.SESSION, datetime(2027, 1, 1, 12, 0, tzinfo=BEIJING).timestamp())
+        self.assertEqual(asked, [{"year": 2026, "month": 12}, {"year": 2027, "month": 1}])
+
+    def test_it_is_read_once_a_minute_and_a_failure_costs_only_the_tokens(self):
+        calls = []
+        with patch.object(mimo_usage, "fetch_day_tokens", lambda session, now: calls.append(now) or {"2026-06-15": 1.0}):
+            self.assertEqual(mimo_usage._day_tokens_when_due(self.SESSION, NOON), {"2026-06-15": 1.0})
+            self.assertIsNone(mimo_usage._day_tokens_when_due(self.SESSION, NOON + mimo_usage.TOKENS_GAP - 1))
+            self.assertIsNotNone(mimo_usage._day_tokens_when_due(self.SESSION, NOON + mimo_usage.TOKENS_GAP))
+        self.assertEqual(len(calls), 2)
+
+        def replies(path, session, timeout=15.0, body=None):
+            if body is not None:
+                raise LoginRequired("HTTP 401")
+            return USAGE if path == mimo_usage.USAGE_PATH else DETAIL
+        with patch.object(mimo_usage, "_tokens_due", 0.0), patch.object(mimo_usage, "_request", replies), \
+                self.assertLogs("Circlow", "INFO") as logs:
+            plan = mimo_usage.fetch_plan({"mimo-mi-st_ph": "secret"})
+            self.assertGreater(mimo_usage._tokens_due, time.time() + mimo_usage.TOKENS_GAP)
+        self.assertEqual((plan.used, plan.day_tokens), (2.0e9, None))
+        self.assertNotIn("secret", "".join(logs.output))
+
+    def test_an_unexpected_reply_is_not_taken_for_a_count(self):
+        for reply in (ok(None), ok([{"date": "soon", "totalToken": 5}]), ok([{"date": "2026-06-15", "totalToken": None}])):
+            with self.subTest(reply=reply), patch.object(mimo_usage, "_request", lambda *a, **k: reply), \
+                    self.assertRaises(ValueError):
+                mimo_usage.fetch_day_tokens(self.SESSION, NOON)
+
+    def test_today_counts_from_the_first_reading_and_survives_a_restart(self):
+        now = mimo_usage._local_midnight(time.time()) + 600
+        day = mimo_usage._console_day(now)
+        starts_at_zero = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=mimo_usage.timezone.utc).timestamp() >= now - 600
+        self.assertIsNone(self.tracker.tokens_today(now))
+        self.read(now, {"2000-01-01": 99.0, day: 1000.0})
+        before = 1000 if starts_at_zero else 0
+        self.assertEqual(self.tracker.tokens_today(now), before)
+        self.read(now + 60, {"2000-01-01": 99.0, day: 1500.0})
+        self.assertEqual(self.tracker.view(now + 60).today_tokens, before + 500)
+        again = MimoTracker(LocalLedger(self.dir / "ledger.json"), self.dir / "days.json")
+        again.refresh(lambda: PlanStatus(100e9, 40e9, fetched_at=now + 120, day_tokens={day: 1700.0}))
+        self.assertEqual(again.tokens_today(now + 120), before + 700)
+        self.assertEqual(again.tokens_today(now + 120 + DAY), 0)              # the next day, not read yet
+
+    @unittest.skipUnless(datetime.fromtimestamp(NOON).astimezone().utcoffset().total_seconds() == 8 * 3600, "Beijing time")
+    def test_the_consoles_day_changes_at_eight_in_beijing(self):
+        at = lambda day, hour: datetime(2026, 6, day, hour, 0, tzinfo=BEIJING).timestamp()   # noqa: E731
+        self.read(at(15, 1), {"2026-06-14": 700.0})                              # filed under the 14th until 08:00
+        self.assertEqual(self.tracker.tokens_today(at(15, 1)), 0)
+        self.read(at(15, 7), {"2026-06-14": 900.0})
+        self.assertEqual(self.tracker.tokens_today(at(15, 7)), 200)
+        self.read(at(15, 9), {"2026-06-14": 950.0, "2026-06-15": 30.0})
+        self.assertEqual(self.tracker.tokens_today(at(15, 9)), 280)
+        # First read after 08:00: everything the console filed under the 16th is today's.
+        self.read(at(16, 10), {"2026-06-15": 400.0, "2026-06-16": 60.0})
+        self.assertEqual(self.tracker.tokens_today(at(16, 10)), 60)
+
+    def test_a_count_much_older_than_the_credits_is_dropped_and_snapshots_keep_it(self):
+        now = mimo_usage._local_midnight(time.time()) + 12 * 3600
+        day = mimo_usage._console_day(now)
+        self.read(now, {day: 10.0})
+        self.read(now + 60, {day: 25.0})
+        self.read(now + 600, None)                                             # the list failed, the plan did not
+        view = self.tracker.view(now + 600)
+        self.assertGreaterEqual(view.today_tokens, 15)
+        snapshot = quota_sources.mimo_snapshot(view)
+        restored = quota_sources.decode_snapshots({"providers": [snapshot.to_dict()]})["mimo"]
+        self.assertEqual(restored.today_count, view.today_tokens)
+        self.read(now + 60 + mimo_usage.TOKENS_BEHIND + 1, None)
+        self.assertIsNone(self.tracker.tokens_today(now + 60 + mimo_usage.TOKENS_BEHIND + 1))
+
+
 class WebSocketTests(unittest.TestCase):
     def test_masked_frames_roundtrip(self):
         left, right = socket.socketpair()

@@ -50,6 +50,7 @@ class QuotaSnapshot:
     pools: list[dict[str, Any]] | None = None
     today_used: float | None = None          # MiMo Credits, not a daily quota
     today_date: str | None = None            # local date; do not reuse yesterday's total
+    today_count: float | None = None         # MiMo: the account's tokens on today_date; None when not known
     credits_balance: float | None = None     # Codex purchased credits left; None when not reported
     reset_credits: int | None = None         # Codex free full resets (5 h + weekly) available
     held: bool = False                       # a doubtful reading set aside (not a failed read)
@@ -574,6 +575,7 @@ def mimo_snapshot(view, label: str = "Xiaomi MiMo") -> QuotaSnapshot:
         None if has_numbers else (view.error or "暂无 MiMo 套餐数据"),
         today_used=view.today_used,
         today_date=view.day,
+        today_count=view.today_tokens,
     )
 
 
@@ -753,6 +755,7 @@ def decode_snapshots(payload: dict, *, live=False) -> dict[str, QuotaSnapshot]:
             pools=item.get("pools") if isinstance(item.get("pools"), list) else None,
             today_used=item.get("today_used"),
             today_date=item.get("today_date"),
+            today_count=item.get("today_count"),
             credits_balance=float("inf") if item.get("credits_unlimited") is True else item.get("credits_balance"),
             reset_credits=item.get("reset_credits"),
             account=item.get("account") if isinstance(item.get("account"), str) else None,

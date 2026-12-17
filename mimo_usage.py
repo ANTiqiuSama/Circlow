@@ -33,6 +33,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -49,6 +50,12 @@ CONSOLE_URL = PLATFORM + "/console/plan-manage"
 RETIRED_HOSTS = ("platform.xiaomimimo.com",)
 USAGE_PATH = "/api/v1/tokenPlan/usage"
 DETAIL_PATH = "/api/v1/tokenPlan/detail"
+# The console's usage page: tokens per day and model, of the whole account.
+TOKENS_PATH = "/api/v1/usage/token-plan/list"
+PH_COOKIE = "mimo-mi-st_ph"          # the console repeats this session cookie as a parameter of its POST requests
+TOKENS_GAP = 60                      # seconds between two reads of the token list
+TOKENS_RETRY = 600                   # after a failed one
+TOKENS_BEHIND = 3600                 # a token count this much older than the Credits is no longer shown
 DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "Circlow"
 COOKIE_PATH = DATA_DIR / "mimo-session.bin"
 LEDGER_PATH = DATA_DIR / "mimo-ledger.json"
@@ -313,6 +320,7 @@ class PlanStatus:
     items: list[dict[str, Any]] = field(default_factory=list)
     fetched_at: float = 0.0
     source: str = "console"              # console | manual
+    day_tokens: dict[str, float] | None = None   # console day (UTC) -> tokens; None when not read this time
 
 
 def _unwrap(payload: Any) -> Any:
@@ -429,7 +437,8 @@ def parse_plan(usage_payload: Any, detail_payload: Any, now: float | None = None
     )
 
 
-def _request(path: str, session: dict[str, Any], timeout: float = 15.0) -> Any:
+def _request(path: str, session: dict[str, Any], timeout: float = 15.0, body: dict | None = None) -> Any:
+    """GET, or with `body` one of the console's queries that are sent as POST."""
     headers = {
         "Accept": "application/json",
         "Accept-Language": "zh-CN",
@@ -442,7 +451,13 @@ def _request(path: str, session: dict[str, Any], timeout: float = 15.0) -> Any:
     if cookies:
         headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
     url = (session.get("api_base") or PLATFORM) + path
-    request = urllib.request.Request(url, headers=headers)
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+        if cookies.get(PH_COOKIE):
+            url += "?" + urllib.parse.urlencode({PH_COOKIE: cookies[PH_COOKIE].strip('"')})
+    request = urllib.request.Request(url, data=data, headers=headers, method="GET" if data is None else "POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read().decode("utf-8", "replace")
@@ -467,7 +482,51 @@ def fetch_plan(cookies: dict[str, str] | None = None, raw: dict | None = None) -
     detail = _request(DETAIL_PATH, session)
     if raw is not None:
         raw.update({"via": "direct", "usage": usage, "detail": detail})
-    return parse_plan(usage, detail)
+    plan = parse_plan(usage, detail)
+    plan.day_tokens = _day_tokens_when_due(session, time.time())
+    return plan
+
+
+def _console_day(moment: float) -> str:
+    """The date the console's token list files `moment` under: its days are
+    UTC ones (08:00 to 08:00 in Beijing), whatever time zone is asked for."""
+    return datetime.fromtimestamp(moment, timezone.utc).strftime("%Y-%m-%d")
+
+
+def fetch_day_tokens(session: dict[str, Any], now: float) -> dict[str, float]:
+    """Tokens per console day, every model, device and key of the plan. The
+    list is read by month; right after a month began, the one before too."""
+    totals: dict[str, float] = {}
+    for month in sorted({_console_day(now - 86400)[:7], _console_day(now)[:7]}):
+        rows = _unwrap(_request(TOKENS_PATH, session, timeout=8.0, body={"year": int(month[:4]), "month": int(month[5:])}))
+        if not isinstance(rows, list):
+            raise ValueError("unexpected token list")
+        for row in rows:
+            day, tokens = str(row["date"])[:10], _number(row["totalToken"])
+            if tokens is None or not re.fullmatch(r"\d{4}-\d\d-\d\d", day):
+                raise ValueError("unexpected token list row")
+            totals[day] = totals.get(day, 0.0) + tokens
+    return totals
+
+
+_tokens_due = 0.0
+
+
+def _day_tokens_when_due(session: dict[str, Any], now: float) -> dict[str, float] | None:
+    """The token list at most once a TOKENS_GAP (the plan is read every few
+    seconds while its panel is open). It is an extra: without it the plan
+    still reads, and today's figure is in Credits."""
+    global _tokens_due
+    if now < _tokens_due:
+        return None
+    try:
+        days = fetch_day_tokens(session, now)
+    except Exception as error:          # signed out of it, network, format change
+        _tokens_due = now + TOKENS_RETRY
+        log.info("MiMo token list unavailable: %s", type(error).__name__)
+        return None
+    _tokens_due = now + TOKENS_GAP
+    return days
 
 
 def manual_plan(path: Path | None = None) -> PlanStatus | None:
@@ -644,6 +703,7 @@ class MimoView:
     error: str | None
     estimated: bool
     day: str = ""                          # local calendar day of today_used
+    today_tokens: float | None = None      # tokens of the account today; None when the console did not say
 
 
 class MimoTracker:
@@ -658,6 +718,46 @@ class MimoTracker:
             self.day_open = {str(k): float(v) for k, v in json.loads(self.history_path.read_text(encoding="utf-8")).items()}
         except (OSError, ValueError, AttributeError):
             pass
+        self.day_tokens: dict[str, float] | None = None      # console day -> tokens, as last read
+        self.tokens_at = 0.0
+        # Local date -> [console day, tokens it already had]: where that day's count starts.
+        self.token_open: dict[str, list] = {}
+        self.tokens_path = self.history_path.with_name("mimo-token-days.json")
+        try:
+            stored = json.loads(self.tokens_path.read_text(encoding="utf-8"))
+            self.token_open = {str(k): [str(day), float(count)] for k, (day, count) in stored.items()}
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+
+    def _note_tokens(self, days: dict[str, float], at: float) -> None:
+        """Keep a token reading; the first one of a local day sets where its
+        count starts. A console day that began after local midnight belongs to
+        today in full, so then nothing is taken off."""
+        self.day_tokens, self.tokens_at = days, at
+        key = datetime.fromtimestamp(at).strftime("%Y-%m-%d")
+        if key in self.token_open:
+            return
+        day = _console_day(at)
+        began = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+        self.token_open[key] = [day, 0.0 if began >= _local_midnight(at) else days.get(day, 0.0)]
+        self.token_open = dict(sorted(self.token_open.items())[-LEDGER_DAYS:])
+        try:
+            self.tokens_path.parent.mkdir(parents=True, exist_ok=True)
+            self.tokens_path.write_text(json.dumps(self.token_open), encoding="utf-8")
+        except OSError:
+            pass
+
+    def tokens_today(self, now: float | None = None) -> float | None:
+        """The account's tokens since local midnight (or since the first
+        reading after it); None when the console's list was not read."""
+        with self.lock:
+            days, at, plan = self.day_tokens, self.tokens_at, self.plan
+            start = self.token_open.get(datetime.fromtimestamp(now or time.time()).strftime("%Y-%m-%d"))
+        if days is None or plan is not None and plan.fetched_at - at > TOKENS_BEHIND:
+            return None
+        if start is None:
+            return 0.0                  # a new day, not read yet
+        return max(0.0, sum(tokens for day, tokens in days.items() if day >= start[0]) - start[1])
 
     def refresh(self, fetcher=fetch_plan) -> PlanStatus | None:
         """Read the console (or manual config). Never raises."""
@@ -672,6 +772,8 @@ class MimoTracker:
         with self.lock:
             if plan is not None:
                 self.plan = plan
+                if plan.day_tokens is not None:
+                    self._note_tokens(plan.day_tokens, plan.fetched_at)
                 if plan.source == "console" and plan.used is not None:
                     key = datetime.fromtimestamp(plan.fetched_at).strftime("%Y-%m-%d")
                     if key not in self.day_open:
@@ -734,7 +836,7 @@ class MimoTracker:
         return MimoView(total, used, remaining, used_percent, start, end, time_percent, today_used, today_budget,
                         left_percent, day_marker, pace, exhausts, local_today, self.ledger.by_source(midnight),
                         plan.plan_name if plan else "", plan.source if plan else "", anchor, error,
-                        self.ledger.estimated(midnight), today_key)
+                        self.ledger.estimated(midnight), today_key, self.tokens_today(now))
 
 
 # ----- Edge login (Chrome DevTools Protocol over a tiny WebSocket client) -------

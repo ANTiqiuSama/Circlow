@@ -131,6 +131,7 @@ class PanelModel:
     quota_names: tuple = ()                      # per column: the window's own name ("5 小时", "每周", a model pool)
     quota_resets: tuple = ()                     # per column: Unix time of its next reset, None when unknown
     quota_minutes: tuple = ()                    # per column: the window's length, None when unknown
+    plan_tokens: float | None = None             # MiMo: the account's tokens today, shown before its Credits; None when unknown
 
     def figure_of(self, slot: int) -> tuple[str, str] | None:
         return self.quota_figures[slot] if slot < len(self.quota_figures) else None
@@ -146,13 +147,33 @@ class PanelModel:
         return time_left_share(self.quota_resets[slot], self.quota_minutes[slot], now)
 
     @property
+    def today_label(self) -> str:
+        """The title of MiMo's column of today's use, which names its unit: a
+        token costs up to 600 Credits, so the two are far apart. Empty for
+        the other sources."""
+        if self.provider != "mimo":
+            return ""
+        return "今日 Credits" if self.plan_tokens is None else "今日 token"
+
+    @property
+    def today_figure(self) -> float | None:
+        return self.today_used if self.plan_tokens is None else self.plan_tokens
+
+    @property
+    def today_note(self) -> str:
+        """Today's Credits under the tokens (the plan is charged in them)."""
+        if self.plan_tokens is None or self.today_used is None:
+            return ""
+        return "".join(compact_usage(self.today_used)) + " Credits"
+
+    @property
     def header(self) -> tuple:
         """Static part of the panel (cached background). Quota figures, bars,
         TPS and the burn chart are drawn per frame; the reset line is cached here."""
         return (self.letter, self.title, self.status, self.status_tone, self.tokens_text,
                 tuple((item[0], item[2] if len(item) > 2 else "", self.tone_of(slot)) for slot, item in enumerate(self.quota[:3])),
                 (self.banner, self.banner_alert, self.intel, self.intel_note),
-                (self.forecast, self.forecast_tone), self.provider == "mimo", chart_extra_for(self),
+                (self.forecast, self.forecast_tone), self.today_label, chart_extra_for(self),
                 self.column_iq, self.tps_label, hint_height(self))
 
     @property
@@ -533,7 +554,7 @@ class Scene:
         for spring, value in zip(self.meters, values):
             spring.target = 0.0 if value is None else float(value)
         self.rate.target = float(model.tps or 0.0)
-        self.today_usage.target = float(model.today_used or 0.0)
+        self.today_usage.target = float(model.today_figure or 0.0)
         if switched or first:
             # Opening counts up at an easy pace; hopping to another source's
             # figures rolls about 2.5x faster so the numbers keep up with the pointer.
@@ -868,9 +889,12 @@ class Scene:
                 draw.text((at(x) + offset, at(meter_top + RESET_Y)), note, font=face,
                           fill=SPARE if filled >= PACE_EVEN else AHEAD, anchor="lt")
         if model.provider == "mimo":
-            number, unit = compact_usage(None if model.today_used is None else self.today_usage.value)
+            number, unit = compact_usage(None if model.today_figure is None else self.today_usage.value)
             blit_at(frame, figure(number, unit, accent(model.letter), SECONDARY_TEXT, scale),
                     at(columns[-2][0]), at(meter_top + FIGURE_Y))
+            if model.today_note:
+                draw.text((at(columns[-2][0]), at(meter_top + BAR_MID)), model.today_note,
+                          font=ui_font(max(1, round(SMALL_FONT * scale))), fill=MUTED_TEXT, anchor="lm")
         if model.provider != "gemini":
             x = columns[-1][0]
             color = accent(model.letter)
@@ -2024,21 +2048,17 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
 
     y = METER_TOP + header_offset(model)
     label_font, small = ui_font(px(LABEL_FONT)), ui_font(px(SMALL_FONT))
-    columns = meter_columns(len(meters) + daily, show_tps)
-    labels = tuple(meters) + ((("今日用量", "", ""),) if daily else ()) + (((show_tps, "", "tps"),) if show_tps else ())
+    columns = meter_columns(len(meters) + bool(daily), show_tps)
+    labels = tuple(meters) + (((daily, "", ""),) if daily else ()) + (((show_tps, "", "tps"),) if show_tps else ())
     for (x, end), (label, reset, column_tone) in zip(columns, labels):
         draw.text((px(x), px(y)), label, font=label_font, fill=MUTED_TEXT, anchor="lt")
-        if daily and label == "今日用量":
-            if reset:
-                draw.text((px(x), px(y + BAR_MID)), reset, font=small, fill=MUTED_TEXT, anchor="lm")
-            continue
         if column_tone != "tps":
             if reset:
                 ink = {"active": accent(letter), "paid": PAID, "blocked": CLAY}.get(column_tone, MUTED_TEXT)
                 face = ui_font(px(SMALL_FONT), "bold") if column_tone == "active" else small
                 draw.text((px(x), px(y + RESET_Y)), reset, font=face, fill=ink, anchor="lt")
     if column_iq:
-        slot = spare_slot(len(meters) + daily, show_tps)
+        slot = spare_slot(len(meters) + bool(daily), show_tps)
         if slot:
             # Same label and figure as the other columns, and no bar: the slot
             # was the gap left so a single quota would not stretch.

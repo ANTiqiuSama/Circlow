@@ -697,11 +697,19 @@ class AgentPanelTests(PanelFixture, unittest.TestCase):
         self.tray.snapshots["mimo"] = snapshot
         self.tray.headline_forecast = Mock(return_value=("", "unknown"))
         with patch("tray_app.mimo_tracker") as tracker:
+            tracker.return_value.tokens_today.return_value = None
             self.assertEqual(self.tray.panel("mimo").today_used, 1.53e9)
-            tracker.assert_not_called()
+            self.assertIsNone(self.tray.panel("mimo").plan_tokens)
+            tracker.return_value.view.assert_not_called()
+            snapshot.today_count = 5e6                                        # synced from another device
+            self.assertEqual(self.tray.panel("mimo").plan_tokens, 5e6)
+            tracker.return_value.tokens_today.return_value = 7e6              # this one saw more of the day
+            self.assertEqual(self.tray.panel("mimo").plan_tokens, 7e6)
             snapshot.today_date = "2000-01-01"
             tracker.return_value.view.return_value.today_used = 1234
             self.assertEqual(self.tray.panel("mimo").today_used, 1234)
+            tracker.return_value.tokens_today.return_value = 0.0
+            self.assertEqual(self.tray.panel("mimo").plan_tokens, 0.0)        # not yesterday's 5M
 
     def test_panel_carries_todays_tokens_from_the_monitor(self):
         self.tray.headline_forecast = Mock(return_value=("", "unknown"))

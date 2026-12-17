@@ -105,6 +105,13 @@ class PanelTest(unittest.TestCase):
                          [("GPT-5.5", "71", True), ("Opus", "69", False)])
         self.assertNotEqual(view["intel"][0]["color"], view["intel"][1]["color"])
 
+    def test_mimo_sends_todays_tokens_with_their_credits_as_the_note(self):
+        mimo = dict(provider="mimo", letter="M", quota=(("套餐额度", 87.4, ""),), today_used=3.43e9)
+        self.assertEqual(mac_engine.panel_view(self.model(**mimo, plan_tokens=12.4e6), 1000.0)["extra"],
+                         {"label": "今日 token", "value": "12.4", "unit": "M", "note": "3.43B Credits"})
+        self.assertEqual(mac_engine.panel_view(self.model(**mimo), 1000.0)["extra"],
+                         {"label": "今日 Credits", "value": "3.43", "unit": "B", "note": ""})
+
     def test_gemini_has_no_tps_column(self):
         self.assertIsNone(mac_engine.panel_view(self.model(provider="gemini", letter="G"), 1000.0)["tps"])
 
