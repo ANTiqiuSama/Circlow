@@ -81,9 +81,6 @@ class BurnSeries:
     period: str = ""
     stale: bool = False
     window_minutes: int | None = None
-    companion: bool = False              # another period of the selected model
-    background: bool = False             # other models in the comparison
-    comparison_color: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -93,7 +90,7 @@ class BurnChart:
     now: float
     series: tuple[BurnSeries, ...]
     axis: "BurnScale | None" = None          # interpolated during zoom
-    options: tuple[BurnSeries, ...] = ()      # every selectable window, including idle ones
+    options: tuple[BurnSeries, ...] = ()      # additional periods for the native Mac picker
 
 
 # Reset notices: a quiet steel blue that sits with the panel's muted palette
@@ -226,9 +223,9 @@ LABEL_FONT, SMALL_FONT = 12, 12
 FIGURE_FONT, FIGURE_UNIT_FONT = 26, 13      # the big figure and its unit ("%", "tok/s")
 FOOTER = 40                 # Two forecast lines plus a separate settings button.
 CHART_AXIS = 11             # Clock row under the plot.
-CHART = 106 + CHART_AXIS     # Burn chart under the task field.
+CHART = 80 + CHART_AXIS     # Burn chart under the task field.
 CHART_TOP = 16              # Field bottom to chart sprite; the two plates keep an 8 px gap.
-CHART_H = 90 + CHART_AXIS   # Chart sprite: label row, plot and clock row.
+CHART_H = 64 + CHART_AXIS   # Chart sprite: label row, plot and clock row.
 CHART_LABEL = 15            # Label row inside the sprite.
 HINT_FONT, HINT_LINE = 13, 24   # px: LumaCenter's tray-panel notes beside it (size, row)
 HINT_TEXT_X = 22                # text after the 12 px mark, as LumaCenter lays its rows out
@@ -265,70 +262,8 @@ def chart_top(model, field_h: float) -> float:
     return field_top(model) + field_h + CHART_TOP
 
 
-CHART_TABS = 34
-PLOT_LEFT, PLOT_RIGHT = 34, WIDTH - 2 * PAD + 2
-
-
 def chart_extra_for(model: PanelModel) -> float:
-    tabs = CHART_TABS if model.burn and model.burn.options else 0
-    return max(model.chart_padding, tabs + chart_extra(model.burn))
-
-
-@lru_cache(maxsize=16)
-def chart_tabs(chart: BurnChart, key: str) -> tuple:
-    """Local hit boxes and labels used for drawing *and* hit testing.
-    One row for models, then the selected model's periods."""
-    options = chart.options
-    chosen = next((s for s in options if s.key == key), None)
-    groups = {s.group: s for s in reversed(options)}
-    groups.update({s.group: s for s in chart.series})
-    if chosen:
-        groups[chosen.group] = chosen
-    labels = [("全部", "", chosen is None)] + [
-        (name, s.key, key == s.key) for name, s in reversed(list(groups.items()))]
-    periods = [(s.period, s.key, s.key == key) for s in options if chosen and s.group == chosen.group]
-    tabs = []
-    for row, entries in enumerate((labels, periods)):
-        if not entries:
-            continue
-        widths = [max(36, ui_font(11).getlength(text) + (64 if row else 14)) for text, _, _ in entries]
-        ratio = min(1, (WIDTH - 2 * PAD - (96 if row else 0)) / sum(widths))
-        x, y = PAD, row * 24
-        for (text, target, on), width in zip(entries, widths):
-            end = x + width * ratio
-            tabs.append((x, y, end - 2, y + 20, text, target, on))
-            x = end
-    return tuple(tabs)
-
-
-def preferred_chart_key(chart: BurnChart | None, provider: str) -> str:
-    if not chart or not chart.options:
-        return ""
-    matches = [s for s in chart.series if s.key.partition(":")[0] == provider]
-    return min(matches, key=lambda s: (s.idle, f":pool:{provider}:" not in s.key)).key if matches else ""
-
-
-def comparison_color(minutes: int | None) -> tuple:
-    # A model pool has only one column colour. Give its periods the same
-    # stable colours on both platforms, independent of the binding period.
-    return (104, 210, 232, 255) if minutes == 10080 else (250, 189, 113, 255)
-
-
-@lru_cache(maxsize=16)
-def inspected_chart(chart: BurnChart, key: str) -> BurnChart | None:
-    line = next((s for s in chart.options if s.key == key), None)
-    if line is None:
-        return None
-    peers = [s for s in chart.options if s.group == line.group and s.key != key]
-    primary = replace(line, idle=False, rate=None if line.idle else line.rate,
-                      comparison_color=comparison_color(line.window_minutes) if peers else ())
-    # Draw same-model periods together. Only the selected one drives
-    # inspection and projections. Other models keep their overview line.
-    companions = [replace(s, idle=True, rate=None, companion=True,
-                          comparison_color=comparison_color(s.window_minutes)) for s in peers]
-    others = [replace(s, idle=True, rate=None, background=True) for s in chart.series if s.group != line.group]
-    lines = (primary, *companions, *others)
-    return burn_view(replace(chart, series=lines, options=(), axis=None), 300)
+    return max(model.chart_padding, chart_extra(model.burn))
 
 
 def hint_items(model) -> tuple:
@@ -588,10 +523,6 @@ class Scene:
         self.order: list[str] = []              # first-seen order: bubbles keep their slots
         self.live_since: dict[str, tuple[bool, float]] = {}
         self.gear_press = False
-        self.chart_key = ""
-        self.chart_press = None
-        self.chart_hover = None
-        self.chart_x = None
         self.banner_press = False
         self.dirty = True                       # something changed that the next frame must show
         self._source: tuple[str, str] | None = None   # (provider, letter) of the figures shown
@@ -621,6 +552,10 @@ class Scene:
 
     # ----- model -----------------------------------------------------------
     def set_model(self, model: PanelModel, now: float):
+        # Windows draws the global overview. Mac picker alternatives do
+        # not affect these pixels or the chart sprite cache.
+        if model.burn and model.burn.options:
+            model = replace(model, burn=replace(model.burn, options=()))
         previous_model = self.model
         first = previous_model is None
         if model != self.model:
@@ -632,16 +567,7 @@ class Scene:
         self._source = (model.provider, model.letter)
         switched = not first and previous != self._source
         values = [item[1] for item in model.quota[:3]]
-        if first or switched:
-            self.chart_key = preferred_chart_key(model.burn, model.provider)
-        elif self.chart_key and (not model.burn or not any(s.key == self.chart_key for s in model.burn.options)):
-            previous_options = previous_model.burn.options if previous_model.burn else ()
-            group = next((s.group for s in previous_options if s.key == self.chart_key), None)
-            choices = model.burn.series if model.burn else ()
-            self.chart_key = next((s.key for s in choices if s.group == group), "")
-            self.chart_x = self.chart_press = self.chart_hover = None
         if switched:
-            self.chart_x = self.chart_press = self.chart_hover = None
             self.rate = Spring(float(model.tps or 0.0), *SWITCH_SPRING)
         if switched or (previous_model and (previous_model.plan_tokens is None) != (model.plan_tokens is None)):
             self.today_usage = Spring(float(model.today_figure or 0.0), *SWITCH_SPRING)
@@ -763,7 +689,6 @@ class Scene:
         self.last, self.time = now, self.time + dt
         events: list[tuple] = []
         under = self.body_at(*pointer) if pointer else None
-        self._chart_input(pointer if not under and not self.dragging else None, left)
         gear = not under and self.over_gear(pointer)
         banner = not under and over_banner(self.model, pointer)
         if left and not self.left and gear:
@@ -1056,81 +981,18 @@ class Scene:
             return False
         return dwell_easing((chart.now - chart.start) / 60, self.time_since(self.opened))
 
-    def _chart_input(self, pointer, left):
-        chart = self.model.burn if self.model else None
-        hit = sample = None
-        if chart and chart.options and pointer:
-            x, y = pointer[0], pointer[1] - chart_top(self.model, self.field.value)
-            hit = next((key for x0, y0, x1, y1, _, key, _ in chart_tabs(chart, self.chart_key)
-                        if x0 <= x <= x1 and y0 <= y <= y1), None)
-            if self.chart_key and CHART_TABS + CHART_LABEL < y <= CHART_TABS + CHART_H:
-                sample = min(1.0, max(0.0, (x - PAD + 6 - PLOT_LEFT) / (PLOT_RIGHT - PLOT_LEFT)))
-        if left and not self.left:
-            self.chart_press = hit
-        elif not left and self.left:
-            if hit is not None and hit == self.chart_press:
-                self.chart_key, self.dirty = hit, True
-            self.chart_press = None
-        if hit != self.chart_hover or self.chart_x != sample:
-            self.chart_hover, self.chart_x, self.dirty = hit, sample, True
-
-    def _draw_tabs(self, frame, chart, focused, top, scale, at):
-        draw = ImageDraw.Draw(frame)
-        if focused:
-            line = focused.series[0]
-            stamp = line.points[-1][0] if self.chart_x is None else min(
-                focused.now, focused.start + self.chart_x * (focused.end - focused.start))
-        for x0, y0, x1, y1, label, key, on in chart_tabs(chart, self.chart_key):
-            box = (at(x0), top+y0*scale, at(x1), top+y1*scale)
-            bg = (51, 85, 106) if on else (49, 59, 71) if key == self.chart_hover else (36, 44, 55)
-            draw.rounded_rectangle(box, radius=round(10*scale), fill=bg)
-            font = ui_font(round(10*scale))
-            tint = TEXT if on else SECONDARY_TEXT
-            if y0 and focused:
-                source = next(s for s in focused.series if s.key == key)
-                tint = source.comparison_color or quota_shade(source.letter, source.slot, 50, source.pooled)
-                # Read the companion as of the cursor, never from a later sample.
-                at_time = next((v for t, v in reversed(source.points) if t <= stamp), None)
-                label += "  " + ("—" if at_time is None else percent_number(at_time, 1) + "%")
-            text = forecast_text(label, box[2]-box[0]-3, font, draw)
-            draw.text((at((x0+x1)/2), top+(y0+y1)*scale/2), text, font=font, anchor="mm", fill=tint)
-        if focused is None:
-            return
-        text = ("旧数据 · " if line.stale else "") + _clock(stamp, chart.now)
-        draw.text((at(WIDTH-PAD), top+(CHART_TABS+6)*scale), text, font=ui_font(round(11*scale)), anchor="rm", fill=TEXT)
-        if self.chart_x is not None:
-            level = cursor_level(focused, stamp)
-            if level is None:
-                return
-            x = at(PAD-6+PLOT_LEFT+(PLOT_RIGHT-PLOT_LEFT)*(stamp-focused.start)/(focused.end-focused.start))
-            ceiling = top + (CHART_TABS+CHART_LABEL+4)*scale
-            floor = top + (CHART_TABS+CHART_H-6-CHART_AXIS)*scale
-            y = ceiling + (floor-ceiling)*level
-            draw.line((x, ceiling, x, floor), fill=MUTED_TEXT)
-            r = 3 * scale
-            draw.ellipse((x-r, y-r, x+r, y+r), fill=line.comparison_color or quota_shade(line.letter, line.slot, 50, line.pooled), outline=TEXT)
-
     def _chart(self, frame, model, field_h, scale, at):
         """Burn chart below the task field; the plot draws itself left to right
         on opening. The next wider beat starts in the same moment, whatever
         span opened (30 minutes, then 2 hours, then 5 hours). Each later beat
         waits out its short rest first."""
-        focused = inspected_chart(model.burn, self.chart_key) if self.chart_key and model.burn else None
-        chart = focused or burn_dwell(model.burn, self.time_since(self.opened))
-        colors = tuple(s.comparison_color or quota_shade(s.letter or model.letter, s.slot, s.points[-1][1] if s.points else None,
+        chart = burn_dwell(model.burn, self.time_since(self.opened))
+        colors = tuple(quota_shade(s.letter or model.letter, s.slot, s.points[-1][1] if s.points else None,
                                   s.pooled if s.letter else pooled(model))
                        for s in chart.series) if chart else ()
         sprite = burn_sprite(chart, colors, scale)
         left, top = round(at(PAD - 6)), round(at(chart_top(model, field_h)))
         label = round((CHART_LABEL + chart_extra(chart)) * scale)
-        if model.burn and model.burn.options:
-            top += round(CHART_TABS * scale)
-            if focused:
-                # The period buttons and time/value readout replace the legend.
-                frame.alpha_composite(sprite.crop((0, label, sprite.width, sprite.height)), (left, top + label))
-            self._draw_tabs(frame, model.burn, focused, top - round(CHART_TABS*scale), scale, at)
-            if focused:
-                return
         progress = self.chart_progress
         if progress >= 1:
             frame.alpha_composite(sprite, (left, top))
@@ -1530,8 +1392,6 @@ LONE_TAG_ROOM = 112       # legend space kept for the tag of the one source in u
 def _axis_values(pairs) -> list[list[float]]:
     """Values the %-axis is fitted to, from (series, history) pairs: the
     sources in use, or every source when none is."""
-    if any(series.companion or series.background for series, _ in pairs):
-        return [[value for _, value in history] for _, history in pairs]
     live = [history for series, history in pairs if not series.idle]
     return [[value for _, value in history] for history in (live or [history for _, history in pairs])]
 
@@ -1644,22 +1504,6 @@ def burn_span(curves, now: float, previous: int | None = None) -> int:
             and shows(previous, BURN_CHANGE * BURN_HOLD)):
         return previous
     return best
-
-
-def cursor_level(chart: BurnChart, stamp: float) -> float | None:
-    """Intersect the cursor with the drawn path, even across a long flat
-    interval. At a vertical reset use the last point at that instant."""
-    history = burn_points(chart.series[0], chart)[0]
-    if not history or not history[0][0] <= stamp <= history[-1][0]:
-        return None
-    axis = burn_axis(chart)
-    index = next(i for i in reversed(range(len(history))) if history[i][0] <= stamp)
-    at, value = history[index]
-    if at == stamp:
-        return axis.position(value)
-    end, after = history[index + 1]
-    fraction = (stamp-at)/(end-at)
-    return axis.position(value) * (1-fraction) + axis.position(after) * fraction
 
 
 def burn_points(series: BurnSeries, chart: BurnChart) -> tuple[list[tuple[float, float]], list[tuple[float, float]], float | None]:
@@ -1814,8 +1658,6 @@ def short_label(label: str) -> str:
 
 
 def chart_extra(chart: BurnChart | None) -> float:
-    if chart and any(s.companion or s.background for s in chart.series):
-        return 0  # comparison replaces the legend with tabs and a readout
     legend = burn_legend(chart)
     return legend[-1][2] * CHART_LABEL if legend else 0
 
@@ -1837,8 +1679,7 @@ def burn_sprite(chart: BurnChart | None, colors: tuple, scale: float) -> Image.I
     # Label row: a legend (one entry per line) and the next reset in view.
     single = len(chart.series) == 1
     last_x = 0
-    comparing = any(s.companion or s.background for s in chart.series)
-    for index, start_x, legend_row, text in (() if comparing else burn_legend(chart)):
+    for index, start_x, legend_row, text in burn_legend(chart):
         idle = chart.series[index].idle
         color = _with_alpha(colors[index], IDLE_ALPHA) if idle else colors[index]
         x, center_y = px(start_x), px(CHART_LABEL / 2 + 1 + legend_row * CHART_LABEL)
@@ -1871,7 +1712,7 @@ def burn_sprite(chart: BurnChart | None, colors: tuple, scale: float) -> Image.I
             draw.text((tag_right, row), tag, font=small, fill=MUTED_TEXT, anchor="rm")
 
     k = SUPERSAMPLE
-    left, top, right, bottom = PLOT_LEFT, CHART_LABEL + extra + 4, PLOT_RIGHT, CHART_H + extra - 6 - CHART_AXIS
+    left, top, right, bottom = 34, CHART_LABEL + extra + 4, CHART_WIDTH - 10, CHART_H + extra - 6 - CHART_AXIS
     big = Image.new("RGBA", (width * k, height * k), (0, 0, 0, 0))
     pen = ImageDraw.Draw(big)
     X = lambda t: (left + (right - left) * (t - chart.start) / span) * scale * k  # noqa: E731
@@ -1895,15 +1736,15 @@ def burn_sprite(chart: BurnChart | None, colors: tuple, scale: float) -> Image.I
             fill = Image.new("RGBA", big.size, tuple(color[:3]) + (0,))
             fill.putalpha(area)
             big.alpha_composite(fill)
-    for series, color, history, projection, _ in sorted(drawn, key=lambda item: (not item[0].idle, item[0].companion)):
-        opacity = 85 if series.background else 215 if series.companion else IDLE_ALPHA if series.idle else 255
-        weight = 1.4 if series.companion else 1 if series.idle else 1.8
-        stroke = _with_alpha(color, opacity)
+    for series, color, history, projection, _ in sorted(drawn, key=lambda item: not item[0].idle):
+        stroke = _with_alpha(color, IDLE_ALPHA) if series.idle else color
         if len(history) >= 2:
+            weight = 1 if series.idle else 1.6
             pen.line([(X(t), Y(r)) for t, r in history], fill=stroke,
                      width=max(1, round(weight * scale * k)), joint="curve")
-        if history and (not series.idle or series.companion or len(history) == 1):
-            x, y = X(history[-1][0]), Y(history[-1][1])
+        elif history:
+            # A single reading still has a visible location before a line can form.
+            x, y = X(history[0][0]), Y(history[0][1])
             r = (1.8 if series.idle else 2.3) * scale * k
             pen.ellipse((x-r, y-r, x+r, y+r), fill=stroke)
         if projection and not series.idle:

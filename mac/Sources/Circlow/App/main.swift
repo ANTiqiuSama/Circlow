@@ -50,10 +50,27 @@ private func chartSmoke() -> Bool {
     guard comparison.map(\.key) == ["week", "short"], comparison.last?.companion == true,
           comparison.first?.color != comparison.last?.color else { return false }
     let view = Burn.View(start: 21000, end: 25000, now: 24000)
-    let comparisonView = Burn.comparisonView(view, options: chart.options)
-    guard comparisonView.comparing, comparisonView.axis?.top == 100 else { return false }
-    let time = Burn.cursorTime(selected, now: 20000, fraction: 17500 / (18000 + Burn.future(18000)))
-    return time == 19500 && selected.points.last(where: { $0.time <= 19500 })?.value == 100
+    let close = Burn.View(start: 19400, end: 20060, now: 20000)
+    for (elapsed, minutes) in [(0.0, 10.0), (1.3, 30), (3, 30), (5, 120), (9, 300)] {
+        let compared = Burn.comparisonView(close, options: chart.options, rested: elapsed)
+        let overview = Burn.dwell(close, rested: elapsed, lines: chart.series)
+        guard compared.comparing, compared.start == overview.start, compared.end == overview.end,
+              compared.now - compared.start == minutes * 60, compared.axis?.top == 100 else { return false }
+    }
+    let middle = Burn.comparisonView(close, options: chart.options, rested: 0.6)
+    guard middle.start < close.start, middle.start > 18200, middle.axis != nil else { return false }
+    let opened = Date(timeIntervalSince1970: 20000)
+    let shown = Burn.comparisonView(close, options: chart.options, rested: 2)
+    var zoom = Burn.Zoom()
+    zoom.inspect(1300 / 1980, in: shown, at: opened.addingTimeInterval(2))
+    guard zoom.paused, zoom.frozen == shown, zoom.sampleTime == 19500,
+          zoom.elapsed(since: opened, at: opened.addingTimeInterval(12)) == 2 else { return false }
+    zoom.inspect(800 / 1980, in: middle, at: opened.addingTimeInterval(12))
+    guard zoom.sampleTime == 19000 else { return false }
+    zoom.resume(at: opened.addingTimeInterval(12))
+    return !zoom.paused && zoom.sampleTime == nil && zoom.frozen == nil
+        && zoom.elapsed(since: opened, at: opened.addingTimeInterval(13)) == 3
+        && selected.points.last(where: { $0.time <= 19000 })?.value == 100
         && Burn.points(selected, in: view).history.isEmpty
 }
 

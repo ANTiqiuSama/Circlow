@@ -1,4 +1,4 @@
-"""End-to-end regressions for the shared chart, desktop pickers and quota readers."""
+"""End-to-end regressions for the shared chart, Mac picker and quota readers."""
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -175,9 +175,9 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
                 reading = replace(codex(85, left), provider="claude", label="Claude")
                 chart = self.chart(reading)
                 self.assertEqual([s.key for s in chart.options if s.key.startswith("claude")], ["claude:secondary"])
-                focus = panel.inspected_chart(chart, "claude:secondary")
-                self.assertEqual(focus.series[0].points[-1][1], left)
-                self.assertEqual([s.key for s in focus.series if s.background], ["codex"])
+                overview = {s.key: s for s in chart.series}
+                self.assertEqual(overview["claude:secondary"].points[-1][1], left)
+                self.assertEqual(set(overview), {"codex", "claude:secondary"})
                 model = self.tray.panel("claude")
                 self.assertEqual(model.status, "低额度")
                 self.assertEqual(model.quota_names, ("每周",))
@@ -194,7 +194,7 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.assertTrue(before)
         self.assertEqual(before, self.history.samples("claude"))
         self.assertEqual([s.key for s in chart.options if s.key.startswith("claude")], ["claude", "claude:secondary"])
-        self.assertEqual(panel.preferred_chart_key(chart, "claude"), "claude")
+        self.assertIn("claude", [s.key for s in chart.series])
 
     def test_low_week_does_not_suppress_an_independent_pool_or_real_depletion(self):
         item = gemini(pool("one", 65, 1), pool("two", 47, 53))
@@ -237,50 +237,48 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.assertEqual([s["period"] for s in payload["alternatives"]], ["每周"])
         self.assertEqual(payload["alternatives"][0]["points"][-1][1], 15)
 
-    def test_windows_select_switch_return_and_drop_missing_key(self):
-        chart = self.chart(codex())
-        model = panel.PanelModel("codex", "X", "Codex", "", (), None, (), burn=chart)
+    def test_windows_overview_ignores_mac_picker_and_keeps_zooming_across_refreshes(self):
+        self.chart(codex())
+        chart = self.chart(replace(codex(), provider="claude", label="Claude"))
+        chart = replace(chart, start=NOW-600, end=NOW+60)
+        model = panel.PanelModel("codex", "C", "Codex", "", (), None, (), burn=chart)
         scene = panel.Scene()
-        scene.set_model(model, 0)
-        for i in range(80):
-            scene.step(i/60, None, False, False)
-        for i, key in enumerate(("codex", "codex:secondary", "", "codex", "codex:secondary")):
-            box = next(b for b in panel.chart_tabs(chart, scene.chart_key) if b[5] == key)
-            xy = (box[0]+5, panel.chart_top(model, scene.field.value)+box[1]+5)
-            for down in (True, False):
-                scene.step(2+i, xy, down, False)
-            self.assertEqual(scene.chart_key, key)
-            for scale in (1, 1.25, 1.5):
-                self.assertIsNotNone(scene.render(scale))
-        scene.set_model(replace(model, burn=replace(chart, options=chart.options[:1])), 9)
-        self.assertEqual(scene.chart_key, "codex")
+        scene.set_model(model, 1)
+        self.assertEqual(len(chart.options), 4)
+        self.assertEqual(scene.model.burn.options, ())
+        self.assertEqual(panel.chart_extra_for(model), panel.chart_extra(chart))
+        self.assertEqual(panel.CHART_H, 64 + panel.CHART_AXIS)
+        xy = (70, panel.chart_top(model, scene.field.value)+8)
+        with patch.object(panel, "burn_sprite", wraps=panel.burn_sprite) as render:
+            for i, (elapsed, minutes) in enumerate(((0, 10), (1.3, 30), (3, 30), (5, 120), (9, 300))):
+                if i == 2:
+                    scene.set_model(replace(model, provider="claude", letter="A"), 1+elapsed)
+                for down in (True, False):
+                    self.assertEqual(scene.step(1+elapsed, xy, down, False), [])
+                for scale in (1, 1.25, 1.5, 2):
+                    scene.render(scale)
+                    drawn = render.call_args.args[0]
+                    self.assertEqual(drawn.now - drawn.start, minutes*60)
+                    self.assertEqual({line.key for line in drawn.series}, {"codex", "claude"})
 
-    def test_idle_inspection_has_no_prediction_and_keeps_five_hours(self):
+    def test_idle_mac_alternative_and_windows_series_have_no_projection(self):
         self.tray.agents = []
         chart = self.chart(replace(codex(), stale=True))
-        inspection = panel.inspected_chart(chart, "codex:secondary")
-        self.assertEqual(inspection.now - inspection.start, 18000)
-        line = inspection.series[0]
-        self.assertTrue(line.stale)
-        self.assertFalse(line.idle)
-        self.assertIsNone(line.rate)
-        self.assertEqual(panel.burn_points(line, inspection)[1], [])
+        wire = mac_engine.chart_view(chart, NOW)
+        for line in wire["series"] + wire["alternatives"]:
+            self.assertTrue(line["stale"])
+            self.assertIsNone(line["rate"])
+            self.assertEqual(line["forecast"], [])
+        self.assertEqual(panel.burn_points(chart.series[0], chart)[1], [])
 
-    def test_selected_model_keeps_both_periods_and_others_as_background(self):
+    def test_model_pool_overview_and_mac_periods_are_independent(self):
         self.chart(codex(18, 8))
         chart = self.chart(gemini(pool("one", 87, 76), pool("two", 97, 98)))
-        self.assertEqual(panel.preferred_chart_key(chart, "codex"), "codex")
-        for key in ("codex", "codex:secondary"):
-            focused = panel.inspected_chart(chart, key)
-            primary, peer, *others = focused.series
-            self.assertEqual(primary.key, key)
-            self.assertEqual(primary.group, peer.group)
-            self.assertTrue(peer.companion)
-            self.assertNotEqual(peer.comparison_color, primary.comparison_color)
-            self.assertEqual({s.group for s in others}, {"one", "two"})
-            self.assertTrue(all(s.background and s.idle and s.rate is None for s in others))
-            self.assertGreaterEqual(panel.burn_axis(focused).top, 97)
-            self.assertEqual(panel.chart_extra(focused), 0)
+        self.assertEqual({s.key for s in chart.series}, {"codex", "gemini:pool:one:10080", "gemini:pool:two:300"})
+        wire = mac_engine.chart_view(chart, NOW)
+        for group in ("Codex", "one", "two"):
+            self.assertEqual({s["window_minutes"] for s in wire["series"] + wire["alternatives"]
+                              if s["group"] == group}, {300, 10080})
 
     def test_blocked_short_window_does_not_reappear_when_week_reaches_zero(self):
         for item in (codex(80, 0), gemini(pool("one", 80, 0))):
@@ -301,16 +299,6 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.assertEqual(tray_icons.icon_windows(last, "A")[0], (36,))
         self.assertNotEqual(refresh_scheduler.figures(last),
                             refresh_scheduler.figures(gemini(pool("one", 58, 36))))
-
-    def test_cursor_follows_plateau_and_uses_post_reset_height(self):
-        line = panel.BurnSeries("A", 0, ((1, 10), (9000, 10), (9000, 100), (9500, 90)))
-        chart = panel.BurnChart(0, 11000, 10000, (line,))
-        axis = panel.burn_axis(chart)
-        self.assertIsNone(panel.cursor_level(chart, 0))
-        self.assertAlmostEqual(panel.cursor_level(chart, 4500), axis.position(10))
-        self.assertEqual(panel.cursor_level(chart, 9000), axis.position(100))
-        self.assertAlmostEqual(panel.cursor_level(chart, 9250), axis.position(90) / 2)
-        self.assertIsNone(panel.cursor_level(chart, 9600))
 
     def test_resorting_and_removing_one_pool_keeps_the_other(self):
         a, b = pool("a", 72, 80), pool("b", 73, 79)

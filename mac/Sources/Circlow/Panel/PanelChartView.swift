@@ -50,7 +50,7 @@ struct PanelChartView: View {
     @LocalState private var selectedGroup = ""
     @LocalState private var switched = false
     private var animate: Bool { !reduceMotion && DevHooks.snapshotDir == nil }
-    @LocalState private var sampleX: CGFloat?
+    @LocalState private var zoom = Burn.Zoom()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The well's inner width (the panel's content minus the well's padding).
@@ -76,17 +76,19 @@ struct PanelChartView: View {
                 header(lines)
             }
             if let chart, !lines.isEmpty {
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: settled || reduceMotion || selected != nil)) { context in
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: settled || reduceMotion || zoom.paused)) { context in
                     let base = Burn.View(start: chart.start, end: chart.end, now: chart.now)
-                    let view = selected != nil ? Burn.comparisonView(base, options: chart.options)
-                        : reduceMotion ? base : Burn.dwell(base, rested: context.date.timeIntervalSince(opened), lines: lines)
+                    let elapsed = zoom.elapsed(since: opened, at: context.date)
+                    let view = zoom.frozen ?? (selected != nil
+                        ? Burn.comparisonView(base, options: chart.options, rested: reduceMotion ? .infinity : elapsed)
+                        : reduceMotion ? base : Burn.dwell(base, rested: elapsed, lines: lines))
                     // Cross-fade whole plots. Each plot keeps its own axes
                     // and local endpoint positions throughout the transition.
                     ZStack {
                         Group {
                             if glow {
                                 GlowBurnPlot(lines: lines, view: view, filled: filled, panelFill: panelFill,
-                                             inspecting: selected != nil, immediate: switched, sampleX: $sampleX)
+                                             inspecting: selected != nil, immediate: switched, zoom: $zoom)
                             } else {
                                 BurnPlot(lines: lines, view: view)
                             }
@@ -99,9 +101,10 @@ struct PanelChartView: View {
                 }
                 .frame(minHeight: wellHeight == nil ? plotHeight : 40, idealHeight: plotHeight,
                        maxHeight: wellHeight == nil ? plotHeight : .infinity)
-                .task(id: TaskKey(opened: opened, start: chart.start, now: chart.now)) {
+                .task(id: TaskKey(opened: opened, start: chart.start, now: chart.now, paused: zoom.paused)) {
+                    guard !zoom.paused else { return }
                     let base = (chart.now - chart.start) / 60
-                    let left = opened.timeIntervalSinceNow + Burn.duration(base: base) + 0.1
+                    let left = Burn.duration(base: base) - zoom.elapsed(since: opened, at: .now) + 0.1
                     settled = left <= 0
                     guard left > 0 else { return }
                     try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000))
@@ -118,6 +121,7 @@ struct PanelChartView: View {
                 selectedGroup = selected?.group ?? ""
             }
         }
+        .onChange(of: opened) { _, _ in zoom = Burn.Zoom() }
         .onChange(of: chart?.options.map(\.key)) { _, keys in
             if let selection, !selection.isEmpty, keys?.contains(selection) != true { choose(fallback) }
         }
@@ -128,7 +132,7 @@ struct PanelChartView: View {
         switched = true
         selectedGroup = chart?.inspected(key)?.group ?? ""
         selection = key
-        sampleX = nil
+        zoom.resume()
     }
 
     private func tab(_ label: String, key: String, on: Bool, tint: Color, period: Bool = false) -> some View {
@@ -173,7 +177,7 @@ struct PanelChartView: View {
     private func periods(_ chart: PanelChart, selected: ChartSeries) -> some View {
         let periods = chart.options.filter { $0.group == selected.group }
         let now = chart.now
-        let time = Burn.cursorTime(selected, now: now, fraction: sampleX)
+        let time = zoom.sampleTime ?? selected.points.last?.time
         return HStack(spacing: 4) {
             // Keep the same label view for a matching period across
             // model switches so old and new digits never overlap.
@@ -203,6 +207,7 @@ struct PanelChartView: View {
         var opened: Date
         var start: Double
         var now: Double
+        var paused: Bool
     }
 
     // MARK: Top line
@@ -447,7 +452,7 @@ private struct GlowBurnPlot: View {
     var panelFill = false
     var inspecting: Bool
     var immediate: Bool
-    @Binding var sampleX: CGFloat?
+    @Binding var zoom: Burn.Zoom
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @LocalState private var revealed = false
     private var drawn: Bool { inspecting || immediate || revealed || reduceMotion || DevHooks.snapshotDir != nil }
@@ -499,10 +504,10 @@ private struct GlowBurnPlot: View {
                         switch phase {
                         case .active(let point):
                             pointer = point
-                            if inspecting { sampleX = point.x / max(1, right) }
+                            if inspecting { zoom.inspect(point.x / max(1, right), in: view) }
                         case .ended:
                             pointer = nil
-                            sampleX = nil
+                            if inspecting { zoom.resume() }
                         }
                     }
             }
@@ -675,12 +680,35 @@ private struct GlowArea: Shape {
 // MARK: The maths (agent_panel.py, burn_*)
 
 enum Burn {
-    /// Stay under the pointer even on a plateau with two distant readings.
-    /// Labels use the latest observation at or before that time.
-    static func cursorTime(_ line: ChartSeries, now: Double, fraction: CGFloat?) -> Double? {
-        guard let fraction else { return line.points.last?.time }
-        let back = 300.0 * 60
-        return min(now, now - back + Double(fraction) * (back + future(back)))
+    /// Hold the exact displayed axes while inspecting a sample. Time spent
+    /// reading the plot does not consume the rest before the next zoom.
+    struct Zoom {
+        private var pausedAt: Date?
+        private var delay: TimeInterval = 0
+        private(set) var frozen: View?
+        private(set) var sampleTime: Double?
+        var paused: Bool { pausedAt != nil }
+
+        func elapsed(since opened: Date, at date: Date) -> TimeInterval {
+            max(0, (pausedAt ?? date).timeIntervalSince(opened) - delay)
+        }
+
+        mutating func inspect(_ fraction: CGFloat, in view: View, at date: Date = .now) {
+            if !paused {
+                pausedAt = date
+                frozen = view
+            }
+            let shown = frozen ?? view
+            sampleTime = min(shown.now, shown.start + max(0, Double(fraction)) * (shown.end - shown.start))
+        }
+
+        mutating func resume(at date: Date = .now) {
+            guard let pausedAt else { return }
+            delay += max(0, date.timeIntervalSince(pausedAt))
+            self.pausedAt = nil
+            frozen = nil
+            sampleTime = nil
+        }
     }
 
     struct Point: Equatable {
@@ -700,10 +728,11 @@ enum Burn {
 
     /// Keep background positions and tick labels stable as the selection
     /// changes. Only the highlighted curves need to fade.
-    static func comparisonView(_ base: View, options: [ChartSeries]) -> View {
-        var result = view(base, minutes: 300)
-        result.axis = scale(options.map { points($0, in: result).history.map(\.value) })
-        result.comparing = true
+    static func comparisonView(_ base: View, options: [ChartSeries], rested: Double) -> View {
+        var start = base
+        start.comparing = true
+        var result = dwell(start, rested: rested, lines: options)
+        if result.axis == nil { result.axis = axis(result, lines: options) }
         return result
     }
 
@@ -742,7 +771,7 @@ enum Burn {
 
     static func view(_ view: View, minutes: Double) -> View {
         let back = minutes * 60
-        return View(start: view.now - back, end: view.now + future(back), now: view.now)
+        return View(start: view.now - back, end: view.now + future(back), now: view.now, comparing: view.comparing)
     }
 
     // Zoom
@@ -785,7 +814,8 @@ enum Burn {
     }
 
     static func axis(_ view: View, lines: [ChartSeries]) -> Scale {
-        scale(axisValues(lines.map { ($0, points($0, in: view).history) }))
+        let pairs = lines.map { ($0, points($0, in: view).history) }
+        return scale(view.comparing ? pairs.map { $0.1.map(\.value) } : axisValues(pairs))
     }
 
     // Lines
