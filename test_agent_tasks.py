@@ -488,7 +488,10 @@ class SceneTests(unittest.TestCase):
         margin = (plain.width - agent_panel.WIDTH) / 2         # the card's shadow margin
         pill = agent_panel.ui_font(11)
         probe = agent_panel.ImageDraw.Draw(agent_panel.Image.new("RGBA", (1, 1)))
-        pill_left = margin + agent_panel.WIDTH - agent_panel.PAD - probe.textlength(model.status, font=pill) - 18
+        # The status pill ends just before the title gear's hit area.
+        gear_x, _ = agent_panel.gear_center(model, 160)
+        pill_right = margin + gear_x - agent_panel.GEAR_HIT - 3
+        pill_left = pill_right - probe.textlength(model.status, font=pill) - 18
         left, top, right, bottom = ImageChops.difference(plain, shown).getbbox()
         self.assertLess(right, pill_left)                     # only the figure, beside the pill
         self.assertGreater(left, pill_left - 70)
