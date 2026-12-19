@@ -1016,7 +1016,7 @@ class Scene:
         colors = tuple(quota_shade(s.letter or model.letter, s.slot, s.points[-1][1] if s.points else None,
                                   s.pooled if s.letter else pooled(model))
                        for s in chart.series) if chart else ()
-        sprite = burn_sprite(chart, colors, scale)
+        sprite = burn_sprite(chart, colors, scale, model.provider if model.quota_plan else "")
         left, top = round(at(PAD - 6)), round(at(chart_top(model, field_h)))
         label = round((CHART_LABEL + chart_extra(chart)) * scale)
         progress = self.chart_progress
@@ -1689,7 +1689,7 @@ def chart_extra(chart: BurnChart | None) -> float:
 
 
 @lru_cache(maxsize=8)
-def burn_sprite(chart: BurnChart | None, colors: tuple, scale: float) -> Image.Image:
+def burn_sprite(chart: BurnChart | None, colors: tuple, scale: float, planned: str = "") -> Image.Image:
     """Burn-down chart: remaining % of every model, each in the colour of its
     header bar. The forecast is dashed, resets are faint markers."""
     px = lambda value: round(value * scale)  # noqa: E731
@@ -1725,7 +1725,10 @@ def burn_sprite(chart: BurnChart | None, colors: tuple, scale: float) -> Image.I
     first = min(exhausting, key=lambda item: item[0]) if exhausting else None
     row = px(CHART_LABEL / 2 + 1)
     tag_right = width - px(10)
-    lone = sum(not s.idle for s in chart.series) == 1     # idle lines are context, not rivals for the tag
+    # Only suppress the text already covered by the panel's quota plan.
+    # An unrelated source's forecast and all projection marks stay visible.
+    live = [s for s in chart.series if not s.idle]
+    lone = len(live) == 1 and not (planned and live[0].key.partition(":")[0] == planned)
     if first is not None:
         # The earliest exhaustion is named in the label row, where no line runs;
         # the reset stays visible as its blue marker.

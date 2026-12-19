@@ -17,6 +17,9 @@ if CommandLine.arguments.contains("--smoke") {
 
 @MainActor
 private func quotaPlanSmoke() -> Bool {
+    let active = ChartSeries(JSON(any: ["key": "codex:weekly", "reset_at": 1500]))
+    guard Burn.tag([active], now: 1000, planned: "codex") == nil,
+          Burn.tag([active], now: 1000, planned: "claude") != nil else { return false }
     let short: [String: Any] = ["name": "5 小时", "value": "23", "fraction": 0.23, "reset_at": 1500,
                                 "plan_label": "5h 限额 · 23:50 重置", "estimate": "预计 23:41 用完", "estimate_tone": "danger"]
     let week: [String: Any] = ["name": "每周", "value": "60", "fraction": 0.6, "reset_at": 2000,

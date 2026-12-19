@@ -44,6 +44,7 @@ struct PanelChartView: View {
     var well: Color = .white.opacity(0.05)
 
     var provider = ""
+    var hasQuotaPlan = false
     @LocalState private var settled = false
     @Namespace private var highlight
     @LocalState private var selection: String?
@@ -217,7 +218,8 @@ struct PanelChartView: View {
     private func header(_ lines: [ChartSeries]) -> some View {
         let statsText = stats.joined(separator: " · ")
         let statsWidth = statsText.isEmpty ? 0 : Burn.measure(statsText, size: 11, digits: true) + 10
-        let tag = Burn.tag(lines, now: chart?.now ?? Date().timeIntervalSince1970)
+        let tag = Burn.tag(lines, now: chart?.now ?? Date().timeIntervalSince1970,
+                           planned: hasQuotaPlan ? provider : "")
         let tagWidth = tag.map { Burn.measure($0.text, size: 10) + 12 } ?? 0
         let legend = Burn.legend(lines, firstRow: width - statsWidth, rows: width, idleReserve: tagWidth)
         let firstRowEnd = legend.filter { $0.row == 0 }.map(\.end).max() ?? 0
@@ -985,9 +987,10 @@ enum Burn {
     }
 
     /// With one source in use: when it runs out, in its colour, else its next reset.
-    static func tag(_ lines: [ChartSeries], now: Double) -> (text: String, color: String?)? {
+    static func tag(_ lines: [ChartSeries], now: Double, planned: String = "") -> (text: String, color: String?)? {
         let live = lines.filter { !$0.idle }
         guard live.count == 1, let line = live.first else { return nil }
+        if !planned.isEmpty && (line.key == planned || line.key.hasPrefix(planned + ":")) { return nil }
         let wide = View(start: now - 300 * 60, end: .greatestFiniteMagnitude, now: now)
         if let exhausts = points(line, in: wide).exhausts {
             return ("约 \(clock(exhausts, now: now)) 用完", line.color)

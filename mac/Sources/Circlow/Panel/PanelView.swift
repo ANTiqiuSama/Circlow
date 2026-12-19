@@ -63,7 +63,8 @@ struct PanelView: View {
 
             if model.chart?.hasData == true || !stats.isEmpty {
                 PanelChartView(chart: model.chart, stats: stats, opened: opened, wellHeight: Self.chartHeight,
-                               glow: true, panelFill: true, well: Self.well, provider: model.provider)
+                               glow: true, panelFill: true, well: Self.well, provider: model.provider,
+                               hasQuotaPlan: !model.quotaReset.isEmpty)
                     .padding(.top, 12)
             }
 
