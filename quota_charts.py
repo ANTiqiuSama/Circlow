@@ -12,7 +12,7 @@ import providers as provider_registry
 import usage_store
 from reset_watch import planning_deadline
 from quota_sources import mimo_tracker
-from quota_windows import LOW_BALANCE, binding_window, pool_series, window_series, window_tones, planned_reset
+from quota_windows import LOW_BALANCE, binding_window, pool_series, window_series, window_tones, planned_reset, percent_number
 from tray_icons import locked_slots, locked_windows, quota_depleted, quota_exhausted
 
 
@@ -93,6 +93,30 @@ def panel_windows(snapshot, now=None, history=None) -> list[tuple]:
     if rows and rows[0][0] == "额度":
         rows[0] = ("当前", *rows[0][1:])
     return rows
+
+
+def menu_summary(snapshot, now: float, history=None) -> str:
+    """One line for both tray menus. Keep diagnostics and extra metrics in details."""
+    rows = panel_windows(snapshot, now, history)
+    parts = [snapshot.label]
+    known = [(name, left) for name, left, *_ in rows if left is not None]
+    if not known:
+        parts.append("读取中" if snapshot.error == "正在读取…" else "额度未知")
+    elif snapshot.pools:
+        name, left = min(known, key=lambda row: row[1])
+        label = "最低" if len(known) > 1 else name if name != snapshot.label else "剩余"
+        parts.append(f"{label} {percent_number(left)}%")
+    else:
+        for name, left in known:
+            label = "剩余" if name in ("当前", "套餐额度") else name
+            parts.append(f"{label} {percent_number(left)}%")
+    if snapshot.held:
+        parts.append("待核对")
+    elif snapshot.stale or (known and snapshot.error):
+        parts.append("旧数据")
+    elif snapshot.provider == "codex" and any(left <= 0 for _, left in known) and (snapshot.credits_balance or 0) > 0:
+        parts.append("有购买额度")
+    return " · ".join(parts)
 
 
 SPARE_HINTS = 2                 # "use it before it resets" rows in the hint, at most

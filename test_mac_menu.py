@@ -33,6 +33,24 @@ class MacMenuTests(unittest.TestCase):
         self.assertEqual(model["speed"], "生成 TPS 82.2")
         self.assertEqual(mac_menu.status_image(snap, "C", {}).size, (64, 64))
 
+    def test_compact_heading_uses_the_same_visible_periods_as_the_card(self):
+        from dataclasses import replace
+
+        def heading(snap):
+            return mac_menu.menu_model(snap.provider, snap, {}, "下次刷新", now=1000)["compact"]
+
+        sample = self.snapshot(secondary_window_minutes=10080, secondary_remaining_percent=11, secondary_resets_at=3000)
+        self.assertEqual(heading(sample), "Codex · 5 小时 75% · 每周 11%")
+        self.assertEqual(heading(replace(sample, secondary_remaining_percent=1)), "Codex · 每周 1%")
+        self.assertEqual(heading(replace(sample, secondary_remaining_percent=0)), "Codex · 每周 0%")
+        old = heading(replace(sample, stale=True, error="an unusually long diagnostic" * 12))
+        self.assertIn("旧数据", old)
+        self.assertNotIn("diagnostic", old)
+        self.assertIn("待核对", heading(replace(sample, held=True)))
+        self.assertEqual(heading(self.snapshot("gemini", pools=[
+            {"key": "one", "remaining_percent": 50}, {"key": "two", "remaining_percent": 30}])),
+                         "Gemini · 最低 30%")
+
     def test_gemini_account_pool_change_uses_only_current_pools(self):
         snap = self.snapshot(provider="gemini", pools=[
             {"key": "gemini", "label": "Gemini", "remaining_percent": 83.0, "resets_at": 2000},

@@ -1,28 +1,14 @@
 import Foundation
 
-/// The top lines of an item's right-click menu.
+/// A single heading. Older engines supplied a summary and extra diagnostic rows.
 struct MenuInfo: Equatable, JSONModel {
-    var summary = ""
-    var lines: [String] = []
-    var speed = ""
-    var updated = ""
-    var error = ""
-    var sync = ""
+    var compact = ""
 
     init() {}
 
     init(_ j: JSON) {
-        summary = j["summary"].string
-        lines = j["lines"].strings
-        speed = j["speed"].string
-        updated = j["updated"].string
-        error = j["error"].string
-        sync = j["sync"].string
-    }
-
-    /// Every non-empty line, in menu order.
-    var infoLines: [String] {
-        ([summary] + lines + [speed, updated, error, sync]).filter { !$0.isEmpty }
+        compact = j["compact"].string
+        if compact.isEmpty { compact = j["summary"].string }
     }
 }
 

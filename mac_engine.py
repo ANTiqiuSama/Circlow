@@ -127,7 +127,7 @@ def item_view(tray, key: str, shown: bool, now: float, sync: str = "") -> dict:
     spec = providers.BY_KEY.get(key)
     return {"key": key, "name": view.PROVIDER_NAMES.get(key, spec.label if spec else key),
             "color": view.monitor_color(key), "visible": shown, "panel": panel, "tip": tip,
-            "menu": {"summary": model["summary"], "lines": list(model["quota"][:8]), "speed": model["speed"],
+            "menu": {"compact": model["compact"], "summary": model["summary"], "lines": list(model["quota"][:8]), "speed": model["speed"],
                      "updated": model["updated"], "error": model["error"], "sync": sync}}
 
 

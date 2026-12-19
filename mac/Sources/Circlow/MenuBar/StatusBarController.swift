@@ -32,7 +32,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private weak var openMenu: NSMenu?
 
     private static let infoTag = 1
-    private static let infoSeparatorTag = 2
     private static let recentClickLimit = 32
     private static let unnumberedClickPairInterval: TimeInterval = 0.001
 
@@ -180,42 +179,33 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         entry.item.menu = nil
     }
 
-    private func buildMenu(key: String, model: StatusItemModel?) -> NSMenu {
+    func buildMenu(key: String, model: StatusItemModel?) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        insertInfoLines(model?.menu.infoLines ?? [], into: menu)
+        let heading = NSMenuItem(title: menuHeading(model, key), action: nil, keyEquivalent: "")
+        heading.tag = Self.infoTag
+        heading.isEnabled = false
+        menu.addItem(heading)
+        menu.addItem(.separator())
         menu.addItem(actionItem("额度详情…", #selector(openDetail(_:)), key))
         menu.addItem(actionItem("立即刷新", #selector(refreshNow(_:)), key))
         menu.addItem(actionItem("打开来源", #selector(openSource(_:)), key))
-        menu.addItem(actionItem("设置…", #selector(openSettings(_:)), key))
         menu.addItem(.separator())
-        menu.addItem(actionItem("退出 环流 (Circlow)", #selector(quit(_:)), key))
+        menu.addItem(actionItem("设置…", #selector(openSettings(_:)), key))
+        menu.addItem(actionItem("退出环流", #selector(quit(_:)), key))
         return menu
     }
 
-    private func insertInfoLines(_ lines: [String], into menu: NSMenu) {
-        guard !lines.isEmpty else { return }
-        for (index, line) in lines.enumerated() {
-            let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
-            item.isEnabled = false
-            item.tag = Self.infoTag
-            menu.insertItem(item, at: index)
-        }
-        let separator = NSMenuItem.separator()
-        separator.tag = Self.infoSeparatorTag
-        menu.insertItem(separator, at: lines.count)
+    private func menuHeading(_ model: StatusItemModel?, _ key: String) -> String {
+        guard let model else { return key }
+        return model.menu.compact.isEmpty ? model.name : model.menu.compact
     }
 
-    /// Keeps the info lines of an open menu current.
+    /// Leave the action rows in place while new readings arrive.
     private func refreshOpenMenu() {
-        guard let menu = openMenu, let key = menuKey else { return }
-        let lines = entries[key]?.model?.menu.infoLines ?? []
-        let shown = menu.items.filter { $0.tag == Self.infoTag }.map(\.title)
-        guard shown != lines else { return }
-        for item in menu.items where item.tag == Self.infoTag || item.tag == Self.infoSeparatorTag {
-            menu.removeItem(item)
-        }
-        insertInfoLines(lines, into: menu)
+        guard let key = menuKey, let heading = openMenu?.item(withTag: Self.infoTag) else { return }
+        let title = menuHeading(entries[key]?.model, key)
+        if heading.title != title { heading.title = title }
     }
 
     private func actionItem(_ title: String, _ action: Selector, _ key: String) -> NSMenuItem {

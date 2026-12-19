@@ -37,6 +37,10 @@ class TrayMenuTests(unittest.TestCase):
         self.tray.open_provider = Mock()
         self.tray.open_details = Mock()
         self.tray.request_refresh = Mock()
+        self.tray.request_source_refresh = Mock()
+        self.tray.open_settings_page = Mock()
+        self.tray.exit_app = Mock()
+        self.tray.snapshots = {key: tray_app.placeholder(key) for key in PROVIDERS}
 
     def test_all_provider_menus_construct_and_default_clicks_stay_bound(self):
         menus = {provider: self.tray.build_menu(provider) for provider in PROVIDERS}
@@ -46,35 +50,36 @@ class TrayMenuTests(unittest.TestCase):
             with self.subTest(provider=provider):
                 defaults = [item for item in menu.items if item.default]
                 self.assertEqual(len(defaults), 1)
-                self.assertEqual(defaults[0].text, "打开对应程序")
+                self.assertEqual(defaults[0].text, "打开来源")
                 menu(icon)
         self.assertEqual(self.tray.open_provider.call_args_list,
                          [call(provider) for provider in PROVIDERS])
         self.tray.request_refresh.assert_not_called()
 
-    def test_context_menu_refresh_and_details_still_dispatch(self):
+    def test_compact_menu_actions_stay_bound_to_the_current_source(self):
         for provider in PROVIDERS:
             with self.subTest(provider=provider):
                 menu = self.tray.build_menu(provider)
-                items = {item.text: item for item in menu.items[:4]}
-                items["额度详情"](None)
+                rows = [item for item in menu if item is not pystray.Menu.SEPARATOR]
+                self.assertEqual([item.text for item in rows[1:]],
+                                 ["额度详情…", "立即刷新", "打开来源", "设置…", "退出环流"])
+                self.assertFalse(rows[0].enabled)
+                self.assertIn(self.tray.snapshots[provider].label, rows[0].text)
+                for item in rows[1:]:
+                    item(None)
                 self.tray.open_details.assert_called_with(provider)
-                refresh = items["立即刷新"]
-                refresh(None)
-        self.assertEqual(self.tray.request_refresh.call_count, len(PROVIDERS))
+                self.tray.request_source_refresh.assert_called_with(provider)
+                self.tray.open_provider.assert_called_with(provider)
+                self.tray.open_settings_page.assert_called_with("overview")
+                self.assertTrue(self.tray.exit_app.called)
+        self.tray.request_refresh.assert_not_called()
 
-    def test_claude_menu_choice_persists_and_requests_clean_restart(self):
-        self.tray.exit_app = Mock()
-        for name in ("menu_quota", "forecast_line", "menu_reset", "menu_countdown", "menu_updated", "menu_reset_outlook"):
-            setattr(self.tray, name, Mock(return_value=""))
+    def test_claude_choice_persists_and_requests_clean_restart(self):
         for enabled in (False, True):
             active = {"codex": "C", **({"claude": "A"} if enabled else {})}
             with self.subTest(enabled=enabled), patch.object(tray_app, "PROVIDERS", active), \
-                        patch.object(tray_app.provider_registry, "set_provider_choices") as save:
-                item = next(item for item in self.tray.build_menu("codex").items
-                            if item.text == "Claude Code 额度与 TPS")
-                self.assertEqual(item.checked, enabled)
-                item(None)
+                    patch.object(tray_app.provider_registry, "set_provider_choices") as save:
+                self.tray.toggle_claude()
                 save.assert_called_once_with({"claude": not enabled})
                 self.assertTrue(self.tray.restart_requested)
         self.assertEqual(self.tray.exit_app.call_count, 2)
@@ -135,17 +140,56 @@ class HoverTests(unittest.TestCase):
             icon._on_notify(0, (37 << 16) | 0x007B)
             legacy.assert_called_once_with(0, 0x0205)
 
-    def test_context_menu_opens_settings_without_native_menu_overlay(self):
+    def test_native_context_menu_stays_alive_during_refresh_and_reopens(self):
+        from pystray._util import win32
         for version, event in ((True, (37 << 16) | 0x007B), (False, 0x0205)):
-            icon = HoverIcon("settings-test", Image.new("RGBA", (16, 16)))
+            chosen = Mock()
+            icon = HoverIcon("compact-test", Image.new("RGBA", (16, 16)),
+                             menu=pystray.Menu(pystray.MenuItem("Settings", chosen)))
             icon._version4 = version
-            icon.settings_action = Mock()
-            with patch.object(pystray.Icon, "_on_notify") as legacy:
-                icon._on_notify(0, event)
-            icon.settings_action.assert_called_once_with()
-            legacy.assert_not_called()
-            self.assertTrue(icon.suppress_hover)
-            self.assertFalse(icon.hover_open)
+            icon._hwnd = 123
+            icon.dismiss_hover = threading.Event()
+
+            def track(handle, *_):
+                self.assertTrue(icon.menu_open)
+                self.assertTrue(icon.dismiss_hover.is_set())
+                icon.update_menu()
+                self.assertEqual(icon._menu_handle[0], handle)
+                icon._on_notify(0, event)  # do not enter a nested menu
+                return 1
+
+            with patch.object(win32, "SetForegroundWindow"), patch.object(win32, "PostMessage") as post, \
+                    patch.object(win32, "TrackPopupMenuEx", side_effect=track) as popup:
+                try:
+                    for _ in range(2):
+                        icon._on_notify(0, event)
+                        if version:
+                            icon._on_notify(0, (37 << 16) | 0x0205)
+                        self.assertFalse(icon.menu_open)
+                        self.assertTrue(icon.suppress_hover)
+                        self.assertFalse(icon.hover_open)
+                    self.assertEqual(popup.call_count, 2)
+                    self.assertEqual(chosen.call_count, 2)
+                    self.assertEqual(post.call_args_list, [call(123, 0, 0, 0)] * 2)
+                finally:
+                    if icon._menu_handle:
+                        win32.DestroyMenu(icon._menu_handle[0])
+                        icon._menu_handle = None
+
+    def test_menu_dismisses_hover_and_clears_cached_target(self):
+        icon = SimpleNamespace(menu_open=True, details_visible=True)
+        agents = SimpleNamespace(dismiss_hover=threading.Event(), panel=Mock())
+        hover = HoverDetails({"codex": icon}, lambda _: "", threading.Event(), agents)
+        hover.candidate = "codex"
+        hover._pointer_held = object()
+        panel = Mock(active=True)
+        self.assertTrue(hover.dismiss_for_menu(panel, None))
+        panel.hide.assert_called_once()
+        self.assertIsNone(hover.candidate)
+        self.assertIsNone(hover._pointer_held)
+        self.assertFalse(icon.details_visible)
+        icon.menu_open = False
+        self.assertFalse(hover.dismiss_for_menu(None, None))
 
     def test_shell_hover_events_disambiguate_shared_overflow_rectangles(self):
         icon = HoverIcon("hover-events-test", Image.new("RGBA", (16, 16)))
@@ -659,6 +703,9 @@ class TrayOrderTests(unittest.TestCase):
             slots[0].hover_open = True
             self.assertFalse(tray.maybe_reorder(4000.0))          # pointer is on an icon
             slots[0].hover_open = False
+            slots[0].menu_open = True
+            self.assertFalse(tray.maybe_reorder(4000.0))
+            slots[0].menu_open = False
             self.assertTrue(tray.maybe_reorder(4000.0))
             self.assertEqual(tray.icons["codex"].name, "slot0")
             self.assertEqual(tray.update_icon.call_count, 5)      # the overflow slot didn't move
@@ -809,7 +856,7 @@ class HoverRecoveryTests(unittest.TestCase):
             clock[0] += 0.1
 
         icon = SimpleNamespace(_version4=True, hover_open=True, suppress_hover=False)
-        agents = SimpleNamespace(panel=Mock(return_value=object()), settings_requested=threading.Event())
+        agents = SimpleNamespace(panel=Mock(return_value=object()), dismiss_hover=threading.Event())
         hover = HoverDetails({'codex': icon}, lambda _: 'temporary tooltip', Stop(), agents)
         hover.feed.inline = True                # models built on this thread, on the fake clock
         tooltip = Mock()

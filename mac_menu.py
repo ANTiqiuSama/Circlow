@@ -120,6 +120,7 @@ def quota_rows(snapshot: QuotaSnapshot, now: float | None = None, deadline=None,
 def menu_model(provider: str, snapshot: QuotaSnapshot, performance: dict, refresh: str,
                now: float | None = None, deadline=None, history=None) -> dict:
     now = now or time.time()
+    from quota_charts import menu_summary
     quota = quota_rows(snapshot, now, deadline, history)
     tps = performance.get("display_tps")
     active = bool(performance.get("active_sessions", 0))
@@ -138,7 +139,7 @@ def menu_model(provider: str, snapshot: QuotaSnapshot, performance: dict, refres
         if snapshot.today_date == today:
             quota.append(f"今日用量 {mimo_usage.credits_text(snapshot.today_used)} Credits" if snapshot.today_count is None else
                          f"今日用量 {''.join(compact_usage(snapshot.today_count))} token")
-    return {"summary": summary, "quota": quota, "speed": speed,
+    return {"summary": summary, "compact": menu_summary(snapshot, now, history), "quota": quota, "speed": speed,
             "updated": f"更新 {updated} · {refresh}", "error": error,
             "live": provider != "gemini" and active and tps is not None,
             "tps": None if provider == "gemini" else tps}
@@ -492,16 +493,16 @@ def run_mac() -> int:
                 menu.setAutoenablesItems_(False)
                 menu.setDelegate_(self)          # open menu = hover: fastest refresh tier
                 parts = {}
-                quota_lines = tuple((f"quota{index}", "") for index in range(8))
-                for name, title in (("summary", key), *quota_lines, ("speed", ""), ("updated", ""), ("error", ""), ("sync", "")):
-                    line = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, None, "")
-                    line.setEnabled_(False)
-                    menu.addItem_(line)
-                    parts[name] = line
+                line = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(key, None, "")
+                line.setEnabled_(False)
+                menu.addItem_(line)
+                parts["compact"] = line
                 menu.addItem_(NSMenuItem.separatorItem())
                 for title, action in (("额度详情…", "openDetails:"), ("立即刷新", "refreshOne:"),
                                       ("打开来源", "openSource:"), ("设置…", "openSettings:"),
-                                      ("退出 环流 (Circlow)", "quitApp:")):
+                                      ("退出环流", "quitApp:")):
+                    if action == "openSettings:":
+                        menu.addItem_(NSMenuItem.separatorItem())
                     line = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
                     line.setTarget_(self)
                     line.setRepresentedObject_(key)
@@ -597,15 +598,9 @@ def run_mac() -> int:
                 if self.applied.get((key, "tip")) != tip:
                     button.setToolTip_(tip)
                     self.applied[(key, "tip")] = tip
-                rows = model["quota"][:8]
-                lines = {name: model[name] for name in ("summary", "speed", "updated", "error")}
-                lines["sync"] = sync
-                lines.update({f"quota{index}": rows[index] if index < len(rows) else "" for index in range(8)})
-                for name, value in lines.items():
-                    if self.applied.get((key, name)) != value:     # AppKit is only told about changes
-                        self.menus[key][name].setTitle_(value)
-                        self.menus[key][name].setHidden_(not bool(value))
-                        self.applied[(key, name)] = value
+                if self.applied.get((key, "compact")) != model["compact"]:
+                    self.menus[key]["compact"].setTitle_(model["compact"])
+                    self.applied[(key, "compact")] = model["compact"]
 
         def menuWillOpen_(self, menu):
             key = str(menu.title())

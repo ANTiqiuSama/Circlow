@@ -48,8 +48,9 @@ Times are Unix seconds (float).
       "visible": true,              // false: keep the item but hide it
       "panel": true,                // a click opens the panel; false: a click opens the menu
       "tip": "",                    // tooltip; empty = none
-      "menu": {                     // the right-click menu's top lines; hide empty ones
+      "menu": {                     // use compact as the menu heading, fall back to summary on older engines
         "summary": "Codex · 剩余 62%",
+        "compact": "Codex · 5 小时 62% · 每周 80%",  // one-line context menu heading
         "lines": ["5 小时 剩余 62% · 2 小时后重置", "每周 剩余 80% · 周四 09:00 重置"],
         "speed": "最近 TPS 41.2",
         "updated": "更新 12-02 14:20 · 30 秒后刷新",

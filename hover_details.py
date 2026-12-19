@@ -19,6 +19,7 @@ import agent_panel
 
 
 WM_USER = 0x0400
+WM_CONTEXTMENU = 0x007B
 TTM_ADDTOOLW = WM_USER + 50
 TTM_UPDATETIPTEXTW = WM_USER + 57
 TTM_TRACKACTIVATE = WM_USER + 17
@@ -41,6 +42,40 @@ class HoverIcon(pystray.Icon):
     # or move one of them at random. Slot 0 keeps the old installation's 0.
     icon_id = 0
     details_visible = False
+    menu_open = False
+    dismiss_hover = None
+    _menu_handle = None
+    _last_context = None
+
+    def _update_menu(self):
+        # pystray normally destroys the old HMENU on every update, even
+        # from a background worker. Build it on the icon thread at open.
+        pass
+
+    def _show_context_menu(self, event):
+        if self.menu_open:
+            return
+        # Some Shell versions send both notifications for a single click.
+        # Successive clicks of the same kind (including keyboard) remain usable.
+        if self._last_context is not None:
+            previous, closed = self._last_context
+            if previous != event and time.monotonic() - closed < 0.2:
+                self._last_context = None
+                return
+        self.menu_open = True
+        self.hover_open = False
+        self.suppress_hover = True
+        if self.dismiss_hover is not None:
+            self.dismiss_hover.set()
+        try:
+            super()._update_menu()
+            super()._on_notify(0, win32.WM_RBUTTONUP)
+        finally:
+            self._last_context = (event, time.monotonic())
+            self.menu_open = False
+            if self._hwnd:
+                # Finish the foreground transition before the next popup.
+                win32.PostMessage(self._hwnd, 0, 0, 0)  # WM_NULL
 
     def _message(self, code, flags, **kwargs):
         # pystray 0.19.5 passes hID instead of the actual uID struct member.
@@ -88,24 +123,16 @@ class HoverIcon(pystray.Icon):
 
     def _on_notify(self, wparam, lparam):
         event = lparam & 0xFFFF if getattr(self, "_version4", False) else lparam
-        action = getattr(self, "settings_action", None)
-        if action and event in (0x007B, win32.WM_RBUTTONUP):
-            self.hover_open = False
-            self.suppress_hover = True
-            action()
-            return
+        if event in (WM_CONTEXTMENU, win32.WM_RBUTTONUP):
+            return self._show_context_menu(event)
         if not getattr(self, "_version4", False):
             return super()._on_notify(wparam, lparam)
         # In v4 the upper word is the icon ID; only the lower word is an event.
-        event = lparam & 0xFFFF
         if event in (WM_USER, WM_USER + 1):  # NIN_SELECT / NIN_KEYSELECT
             self.hover_open = False
             self()
-        elif event == 0x007B:  # WM_CONTEXTMENU
-            self.hover_open = False
-            super()._on_notify(0, win32.WM_RBUTTONUP)
         elif event in (WM_USER + 6, WM_USER + 7):  # POPUPOPEN / POPUPCLOSE
-            self.hover_open = event == WM_USER + 6
+            self.hover_open = event == WM_USER + 6 and not self.menu_open
 
 
 def tray_visibility(executable: str | None = None) -> dict[int, bool]:
@@ -983,6 +1010,23 @@ class HoverDetails:
 
     POINTER_REUSE = 1.0          # a still pointer keeps its last answer this long
 
+    def dismiss_for_menu(self, panel, tooltip) -> bool:
+        """Hide on the hover thread. Do not show a card over a native menu."""
+        requested = getattr(self.agents, "dismiss_hover", None)
+        tracking = any(getattr(icon, "menu_open", False) is True for icon in self.icons.values())
+        if tracking or (requested is not None and requested.is_set()):
+            if requested is not None:
+                requested.clear()
+            self.candidate = self._pointer_held = None
+            self.engaged = False
+            for icon in self.icons.values():
+                icon.details_visible = False
+            if panel and panel.active:
+                panel.hide()
+            if tooltip:
+                tooltip.hide()
+        return tracking
+
     def pointer(self):
         """(point, provider, anchor, left, right) for this tick. While the
         pointer and buttons have not moved, the previous answer is reused for
@@ -1051,13 +1095,8 @@ class HoverDetails:
                     break
                 busy_since = time.monotonic()
                 TrackingTooltip.pump()
-                requested = getattr(self.agents, "settings_requested", None)
-                if requested is not None and requested.is_set():
-                    requested.clear()
-                    self.candidate = None
-                    for popup in (panel, tooltip):
-                        if popup:
-                            popup.hide()
+                if self.dismiss_for_menu(panel, tooltip):
+                    continue
                 self.engaged = panel is not None and panel.active and panel.closing_at is None
                 point, provider, anchor, left, right = self.pointer()
                 now = time.monotonic()

@@ -735,8 +735,11 @@ class Scene:
             self.dragging = self.target = self.press = None
         if right and not self.right and under and len(self.bodies[under].model.members) > 1:
             events.append(("split", under))
-        elif right and not self.right and pointer is not None and not self.dragging:
-            events.append(("settings",))      # right-click anywhere else on the panel: settings
+        elif (right and not self.right and pointer is not None and not self.dragging
+              and 0 <= pointer[0] < WIDTH and 0 <= pointer[1] < self.height):
+            # The transparent shadow can overlap the tray icon. Only the card
+            # itself takes a background right-click to settings.
+            events.append(("settings",))
         self.left, self.right = left, right
         self.hovered = None if self.dragging else under
 

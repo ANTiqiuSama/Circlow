@@ -8,11 +8,29 @@ if CommandLine.arguments.contains("--smoke") {
     MainActor.assumeIsolated {
         NSApplication.shared.setActivationPolicy(.accessory)
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let ok = item.button != nil && engineStateSmoke() && chartSmoke()
+        let ok = item.button != nil && engineStateSmoke() && chartSmoke() && menuSmoke()
         NSStatusBar.system.removeStatusItem(item)
         print(ok ? "SwiftUI menu bar smoke passed" : "SwiftUI menu bar smoke failed")
         exit(ok ? 0 : 1)
     }
+}
+
+@MainActor
+private func menuSmoke() -> Bool {
+    let actions = AppActions()
+    let controller = StatusBarController(store: AppStore(), actions: actions)
+    let model = StatusItemModel(JSON(any: ["key": "codex", "menu": [
+        "compact": "Codex · 每周 1%", "summary": "old", "lines": ["quota"], "error": "diagnostic"
+    ]]))
+    let menu = controller.buildMenu(key: "codex", model: model)
+    let rows = menu.items.filter { !$0.isSeparatorItem }
+    guard rows.map(\.title) == ["Codex · 每周 1%", "额度详情…", "立即刷新", "打开来源", "设置…", "退出环流"],
+          !rows[0].isEnabled, rows.dropFirst().allSatisfy({ $0.isEnabled && $0.representedObject as? String == "codex" })
+    else { return false }
+    var detail: String?
+    actions.openSettingsHandler = { _, key in detail = key }
+    menu.performActionForItem(at: menu.index(of: rows[1]))
+    return detail == "codex" && MenuInfo(JSON(any: ["summary": "legacy"])).compact == "legacy"
 }
 
 /// Replay replies from a disconnected engine without running providers or writing settings.

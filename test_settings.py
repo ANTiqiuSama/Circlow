@@ -324,9 +324,9 @@ class SettingsViewTests(unittest.TestCase):
         self.assertEqual(groups[3][1][-1], ("读取状态", "读取超时", True))         # a read error reads as a warning
         self.assertEqual(groups[0][1][0][0], "")                                 # the quota line has no title of its own
         tray.detail_sections = lambda p: tray_app.QuotaTray.detail_sections(tray, p)
-        with patch.object(tray_app.threading, "Thread") as thread, patch.object(tray_app, "ctypes", Mock()):
-            tray_app.QuotaTray.open_details(tray, "codex")
-        self.assertIn("\n\n重置时间：18:00", thread.call_args.kwargs["args"][1])
+        tray.open_settings_page = Mock()
+        tray_app.QuotaTray.open_details(tray, "codex")
+        tray.open_settings_page.assert_called_once_with("detail:codex")
         # With the saved output records, a usage tile sits before 读取.
         from usage_store import UsageStore
         tray.usage, tray.history = UsageStore(Path(tempfile.mkdtemp()) / "usage.json.gz"), None

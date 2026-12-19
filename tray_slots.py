@@ -99,7 +99,8 @@ class IconSlots:
             elapsed = now - self.order_checked_at
             if not force and 0 <= elapsed < REORDER_MIN_SECONDS:
                 return False
-            if any(getattr(icon, "details_visible", False) or getattr(icon, "hover_open", False) for icon in icons.values()):
+            if any(getattr(icon, "details_visible", False) or getattr(icon, "hover_open", False)
+                   or getattr(icon, "menu_open", False) is True for icon in icons.values()):
                 return False   # never change an icon under the pointer
             self.order_checked_at = now
             wanted = self.wanted_order()

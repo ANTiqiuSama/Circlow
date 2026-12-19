@@ -561,6 +561,7 @@ class SceneTests(unittest.TestCase):
         scene.step(moment + .04, point, False, False)
         scene.step(moment + .05, point, True, False)
         self.assertEqual(scene.step(moment + .06, None, False, False), [])
+        self.assertEqual(scene.step(moment + .07, (90, scene.height + 2), False, True), [])
         self.assertIsNotNone(scene.render(1.5))
 
     def settle(self, scene, start=0.0, frames=90, pointer=None, left=False):

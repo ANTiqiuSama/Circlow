@@ -1,6 +1,6 @@
 # 环流 · Circlow (Circle + Flow) · AI 额度与流速监控
 
-面向 Windows 和 macOS 的本机 AI 额度与流速（TPS）监控工具。Windows 版把来源图标放到任务栏通知区域，悬停展开任务面板；macOS 版把所选来源的图标放到屏幕顶部菜单栏，点击图标展开同一任务面板（悬停不弹出任何内容），右键查看额度、重置倒计时、TPS 和刷新操作。两版共用额度与本机记录读取器。
+面向 Windows 和 macOS 的本机 AI 额度与流速（TPS）监控工具。Windows 版把来源图标放到任务栏通知区域，悬停展开任务面板；macOS 版把所选来源的图标放到屏幕顶部菜单栏，点击图标展开同一任务面板（悬停不弹出任何内容），两端右键图标都能查看一行额度摘要，打开详情、刷新当前来源、打开来源、进入设置或退出。两版共用额度与本机记录读取器。
 
 A Windows system-tray and macOS menu bar monitor for local AI quota and token-usage signals, with generation-rate indicators, reset countdowns, and real-time agent task bubbles.
 
@@ -69,7 +69,7 @@ A Windows system-tray and macOS menu bar monitor for local AI quota and token-us
 
 A 来源面向 **Claude Code 的 CLI 和本地会话记录**。Claude 桌面应用的安装状态、免费版聊天额度和桌面端对话记录不通过这条接口读取。
 
-在设置 → **来源**打开 **A · Claude Code**，或在托盘菜单勾选“Claude Code 额度与 TPS”。免费桌面端和 API Key 计费环境没有 Pro/Max 的订阅额度窗口。进程列表分别统计 Claude Code 和 Claude 桌面客户端。
+在设置 → **来源**打开 **A · Claude Code**。免费桌面端和 API Key 计费环境没有 Pro/Max 的订阅额度窗口。进程列表分别统计 Claude Code 和 Claude 桌面客户端。
 
 Windows 运行 `Circlow.exe --install-claude-statusline` 接入 Claude 官方 status line 数据。它保留其他 Claude 设置，只在没有已有自定义 status line 时安装；当前会话会自动重载，随后把原生 `rate_limits` 同步到本机托盘，不读取 OAuth 凭据、不发送模型请求。脚本只保存会话 ID、采样时间与数值额度，不保存聊天内容。已安装实时接入时不再启动 `/usage` 终端；旧版或未接入环境保留有超时的 `/usage` 兼容读取。macOS 运行 `/Applications/Circlow.app/Contents/MacOS/Circlow --install-claude-statusline`：接收脚本 `circlow-statusline.py` 由系统自带的 `/usr/bin/python3`（Xcode 命令行工具）以 `-I -S` 运行，只用标准库，每次刷新约 60 毫秒，写入同一个 `claude-status.json`。`CODEX_QUOTA_PROVIDERS` 和设置页的来源开关仍然有效。
 
@@ -83,7 +83,7 @@ MiMo 面板顶部将套餐额度、今日 token 和 TPS 并排显示，自动使
 
 数据来源（按优先级）：
 
-1. **控制台（精确，包含所有设备）**：只读 `mimo.mi.com/platform` 套餐页（2026 年 12 月前在 `platform.xiaomimimo.com`）使用的 `GET /api/v1/tokenPlan/usage` 与 `/api/v1/tokenPlan/detail`。打开设置 → **来源**，在 MiMo 一行下方点“登录小米 MiMo”（或右键 M 图标选“登录小米 MiMo…”，或运行 `Circlow.exe --mimo-login`），会在应用自有的 Edge/Chrome 配置 `mimo-edge-profile` 中打开控制台窗口；登录后程序在控制台页面内读取套餐（与网页本身的登录方式无关），成功后窗口自动关闭并弹出结果。程序只保留 `platform.xiaomimimo.com` 的 cookie 和控制台接口请求自带的令牌请求头（如有），用 Windows DPAPI（当前用户）加密为 `mimo-session.bin`，不接触小米账号密码或 `account.xiaomi.com` 的 cookie；之后直接读取接口；被拒绝（过期或需要更多凭据）时用同一配置无窗口地在页面内读取一次并更新会话，仍失败才提示重新登录（6 小时内不重复尝试）。“退出 MiMo 登录”删除保存的会话。
+1. **控制台（精确，包含所有设备）**：只读 `mimo.mi.com/platform` 套餐页（2026 年 12 月前在 `platform.xiaomimimo.com`）使用的 `GET /api/v1/tokenPlan/usage` 与 `/api/v1/tokenPlan/detail`。打开设置 → **来源**，在 MiMo 一行下方点“登录小米 MiMo”（也可运行 `Circlow.exe --mimo-login`），会在应用自有的 Edge/Chrome 配置 `mimo-edge-profile` 中打开控制台窗口；登录后程序在控制台页面内读取套餐（与网页本身的登录方式无关），成功后窗口自动关闭并弹出结果。程序只保留 `platform.xiaomimimo.com` 的 cookie 和控制台接口请求自带的令牌请求头（如有），用 Windows DPAPI（当前用户）加密为 `mimo-session.bin`，不接触小米账号密码或 `account.xiaomi.com` 的 cookie；之后直接读取接口；被拒绝（过期或需要更多凭据）时用同一配置无窗口地在页面内读取一次并更新会话，仍失败才提示重新登录（6 小时内不重复尝试）。“退出 MiMo 登录”删除保存的会话。
 2. **本机记录（实时，仅本机）**：把 Codex、Claude Code、MiMo Code（`mimocode.db`）中 `mimo-*` 请求的缓存命中 / 未命中输入和输出 token 按官方价格表换算为 Credits（v2.6-pro / v2.5-pro：2.5 / 300 / 600；v2.6-flash / v2.5：2 / 100 / 200；北京时间 0:00–8:00 ×0.8；未收录型号按 pro 估算并注明），记入 `mimo-ledger.json`。两次控制台读取之间，显示值 = 最近一次控制台“已用” + 本机此后增量，下次读取时校准。
 3. **手动配置（不登录）**：在设置 → **来源** 的 MiMo 一行展开“手动填写套餐”，填写套餐总量（如 `49.2B`、`492亿`）、到期日期，可选已用 Credits 与套餐名，填好总量与到期日期后自动保存；等价于在 `%LOCALAPPDATA%\CodexQuotaTray\mimo.json` 写入 `{"total_credits": 49200000000, "period_end": "2027-06-01"}`，可选 `period_start`、`used_credits`、`used_at`、`plan_name`（未给 `period_start` 时按到期日前一年计算）；用量只来自本机记录。
 
@@ -113,7 +113,7 @@ python -m venv .venv
 # 或构建 EXE（其他电脑请用“构建 EXE”一节的便携命令，不要带 runtime-temp）
 ```
 
-启动后任务栏通知区域出现图标（可能在 `^` 隐藏区里，可拖到任务栏上）。右键任意图标打开**设置**；设置 → 常规里可打开“开机自启”。
+启动后任务栏通知区域出现图标（可能在 `^` 隐藏区里，可拖到任务栏上）。右键任意图标选择**设置**，在常规页可打开“开机自启”。
 
 ### macOS 菜单栏版本
 
@@ -145,7 +145,7 @@ Mac 版由两个程序组成，打包在同一个 `.app` 里（消息格式见 `
 
 在「设置 → 来源 → 菜单栏图标」点击图钉，可以让常用来源的图标在额度耗尽后继续显示。过期、暂存或读取失败的额度不会让图标自动消失。
 
-每个开启的来源默认各有一个顶部菜单栏图标，从左到右固定为 Claude Code → Codex → Gemini → Grok → MiMo；在 设置 → 来源 →「菜单栏图标」里可以选择只显示其中几个（例如只留 Claude Code）：未显示的来源照常读取、仍在设置的概览中展示，改动立即生效、无需重启，并且至少保留一个已开启来源的图标（保存在 `settings.json` 的 `menu_bar`）。额度用完（剩余 0%）的来源会从菜单栏暂时隐藏，到它的重置时间自动回来：5 小时额度用完就到 5 小时窗口重置，每周额度用完就到每周重置，Gemini 要所有模型池都用完才隐藏；只看套餐额度，Codex 即使还有购买额度、套餐额度用完也会隐藏；所选来源全部用完时保留最先重置的那个（显示红色倒计时），菜单栏不会空。设置页这一组开关下会写明“额度已用完，HH:MM 重置后恢复显示”。图标与 Windows 托盘共用同一套绘制逻辑（`tray_icons.py`）：左右分环同时显示 5 小时与每周额度，Gemini 三个模型池三等分，用尽时显示红色倒计时与 `d`/`h`/`m` 单位，生成中显示 TPS，颜色与角标含义也与 Windows 一致。点击图标在其下方打开该来源的任务面板（与 Windows 悬停面板同一界面），面板打开期间按最快频率刷新该来源；再点一次图标、在面板卡片以外的任何位置按下鼠标，或打开右键菜单，面板立即关闭。鼠标悬停不会弹出任何内容。右键（或 Control-点击）图标打开原生菜单，可看各额度窗口或 Gemini 模型池、距重置时间（如 `4小时32分钟后重置`）、Codex 用尽时的购买额度余额、最近 TPS、读取状态；旧数据会写明读数时间和原因。菜单打开期间同样按最快频率刷新该来源。“打开来源”对 Claude 在装有 Claude.app 时直接打开它，否则与 Grok 一样在装有 herdr 时新建一个 herdr 工作区并启动对应 agent，同时把承载 herdr 的终端应用切到前台（没有 herdr 窗口时用“终端”打开一个）；没装 herdr 时在“终端”新窗口里直接运行对应 CLI。读取在后台进行，菜单栏启动时先显示本机缓存；数据保存在 `~/Library/Application Support/CodexQuotaTray/`。Finder 启动时会补充常见 CLI 路径，也可用 `CODEX_QUOTA_CODEX_EXE`、`CODEX_QUOTA_GROK_EXE`、`CODEX_QUOTA_GEMINI_EXE`、`CODEX_QUOTA_CLAUDE_EXE` 指定可执行文件。
+每个开启的来源默认各有一个顶部菜单栏图标，从左到右固定为 Claude Code → Codex → Gemini → Grok → MiMo；在 设置 → 来源 →「菜单栏图标」里可以选择只显示其中几个（例如只留 Claude Code）：未显示的来源照常读取、仍在设置的概览中展示，改动立即生效、无需重启，并且至少保留一个已开启来源的图标（保存在 `settings.json` 的 `menu_bar`）。额度用完（剩余 0%）的来源会从菜单栏暂时隐藏，到它的重置时间自动回来：5 小时额度用完就到 5 小时窗口重置，每周额度用完就到每周重置，Gemini 要所有模型池都用完才隐藏；只看套餐额度，Codex 即使还有购买额度、套餐额度用完也会隐藏；所选来源全部用完时保留最先重置的那个（显示红色倒计时），菜单栏不会空。设置页这一组开关下会写明“额度已用完，HH:MM 重置后恢复显示”。图标与 Windows 托盘共用同一套绘制逻辑（`tray_icons.py`）：左右分环同时显示 5 小时与每周额度，Gemini 三个模型池三等分，用尽时显示红色倒计时与 `d`/`h`/`m` 单位，生成中显示 TPS，颜色与角标含义也与 Windows 一致。点击图标在其下方打开该来源的任务面板（可选择模型与周期），面板打开期间按最快频率刷新该来源；再点一次图标、在面板卡片以外的任何位置按下鼠标，或打开右键菜单，面板立即关闭。鼠标悬停不会弹出任何内容。右键（或 Control-点击）图标打开原生菜单，顶部只显示当前来源的额度摘要。点击“额度详情”查看重置时间、用量和读取状态。菜单打开期间同样按最快频率刷新该来源。“打开来源”对 Claude 在装有 Claude.app 时直接打开它，否则与 Grok 一样在装有 herdr 时新建一个 herdr 工作区并启动对应 agent，同时把承载 herdr 的终端应用切到前台（没有 herdr 窗口时用“终端”打开一个）；没装 herdr 时在“终端”新窗口里直接运行对应 CLI。读取在后台进行，菜单栏启动时先显示本机缓存；数据保存在 `~/Library/Application Support/CodexQuotaTray/`。Finder 启动时会补充常见 CLI 路径，也可用 `CODEX_QUOTA_CODEX_EXE`、`CODEX_QUOTA_GROK_EXE`、`CODEX_QUOTA_GEMINI_EXE`、`CODEX_QUOTA_CLAUDE_EXE` 指定可执行文件。
 
 macOS 版的 Codex 使用 `codex app-server`，Gemini 使用 `agy /usage`，Grok 和已订阅的 Claude Code 使用临时 `/usage` 终端。Claude 默认关闭，订阅开通后才通过 `CODEX_QUOTA_PROVIDERS=codex,grok,gemini,claude` 启用。MiMo 目前支持手动套餐文件和本机 Credits 账本：在上述数据目录的 `mimo.json` 填入 `total_credits`、`period_end` 等字段后可显示 M 图标。MiMo 控制台登录凭据依赖 Windows DPAPI，Mac 版暂不支持自动登录或同步控制台用量，也不会将 cookie 以明文保存。Mac 版点击图标展开任务面板（气泡与折线图），右键（或 Control-点击）打开原生菜单；设置窗口、模型智商与开机自启同样可用。
 
@@ -222,7 +222,8 @@ $env:CODEX_QUOTA_PROVIDERS = 'codex,grok,gemini'
 | 右键合并后的大气泡 | 拆回独立气泡 |
 | 移开鼠标 | 关闭详情，图标恢复最新数值 |
 | 左键点击图标 | 打开对应桌面程序或 CLI。Claude 图标打开 Claude App（Store 版，经 `shell:AppsFolder` 启动或切到前台；可用 `CODEX_QUOTA_CLAUDE_APP` 指定启动 ID），没装 App 或启动失败时才按下面 Claude Code 的方式处理。Claude Code 和 Grok 在装有 [herdr](https://github.com/herdrdev/herdr) 时改为打开 herdr：把已有的 herdr 窗口恢复并切到前台（最小化时也会还原），新建并切换到一个名为 `claude` / `grok` 的工作区（space），在其中启动对应 agent（名字被占用时依次用 `-2`、`-3`…；没有打开 herdr 窗口时先用 Windows Terminal 打开一个）。启动完成前重复点击不会再多开 agent；herdr 只是没能在 30 秒内确认 agent 就绪时不弹错误框（agent 已在新工作区里启动）；没装 herdr 时仍直接打开对应 CLI |
-| 右键图标 / 点击面板右下角齿轮 | 收起悬停面板并打开设置页 |
+| 右键图标 | 收起悬停面板并打开精简菜单。“额度详情”定位到当前来源，“立即刷新”只刷新当前来源。另有“打开来源”“设置”和“退出环流”。 |
+| 点击面板右下角齿轮 | 收起悬停面板并打开设置页 |
 | 设置 → 概览 | 按托盘顺序排列的来源卡片，写法与悬停面板一致：每行标题是距重置的时间、旁边注明窗口或模型池，购买额度、已用完等状态同色显示；卡片底部是 TPS 与下次读取的时间和原因（悬停 / 使用中 / 空闲）。有托盘图标收在 `^` 隐藏区时顶部提示并可直接打开任务栏设置；下方为按来源堆叠的输出柱状图：右上角可切换 30 分钟 / 2 小时 / 6 小时 / 24 小时 / 7 天（记住上次选择），每根柱对齐整点时间（1 / 5 / 15 / 30 分钟，7 天为 6 小时、取自本机每小时汇总），横轴标注时钟时间、末端为“现在”，悬停某根柱显示时段与各来源 tokens；检测到高速输出（最近 3 分钟内某个整分钟达到 20 tok/s）时自动拉近到刚好容纳这段输出的更短时段（10 分钟 15 秒一柱，或 30 分钟 / 2 小时 / 6 小时），并叠加一条按约 1 分钟平均的速率折线显示升降斜率，标题旁注明“已自动拉近”，点“看 2 小时”或再点当前所选时段即退回，本段输出内不再自动拉近；卡片固定宽度、圆角，像 Windows 设置的卡片一样按窗口宽度一行排 3 块、4 块直到全部一行，换行时各卡片滑到新位置；输出图与卡片区同宽。点击卡片在窗口内滑入该来源的详情页（额度、预测、TPS、重置、用量洞察与刷新计划，以及只含该来源的输出图）；“用量”块最前面可能有一条“周额度”建议。**重置前**：周额度在 36 小时内重置、按当前窗口读数的消耗斜率算到重置时仍会剩 20% 以上，就写“周额度：1 天后重置，按现在的用法到时还剩约 60%（约 75K 输出 tokens），趁重置前多用”，有近几周的记录时在句中加上“近 4 周有 3 周没用完”或“近 4 周都用完了”，并另起一行“近几周：周额度用掉 62% · 71% · 55% · 80%（最新在前）”，并在悬停面板提示的第二行给出同一提醒；没有该窗口的读数（算不出速度）时不提醒。**重置后**：Grok 的周额度、Codex 和 Claude Code 的每周额度在最近 48 小时内刚重置，且上周结束时还剩至少 20% 没用完，就写出重置时间和剩余比例（如“11:02 刚重置；上周还剩 38% 没用完，本周可多用”），有上周本机输出记录时再按上周用量折算这部分大约相当于多少输出 tokens；上周已用到 80% 以上、重置已超过 48 小时、上周最后一个读数离重置超过 12 小时（结尾用量不确定）或 5 小时额度的重置，都不给这条建议。其余内容：“用量”块按本机保存的记录给出今天的输出与回复数、比昨天同一时刻的增减、近 7 天日均与有输出的天数、最忙的两小时，以及近 7 天每 1% 额度约对应多少输出 tokens，点“‹ 概览”或按 Esc 返回 |
 | 设置窗口的动效 | 切换页面时内容上浮淡入、进入详情页左右滑动，侧栏选中条滑动，开关、按钮、卡片悬停与分段选择器均为缓动过渡，滚轮平滑滚动并带可拖动的细滚动条；MiMo“手动填写套餐”展开收起有高度动画；面板、按钮、输入框、徽标与侧栏选中项统一为抗锯齿圆角。只排版当前页面，拖动窗口边缘时内容最多每 60 ms 重排一次；Windows“动画效果”关闭时所有过渡改为立即完成 |
 | 设置 → 来源 | 每个来源（A/C/G/X/M）的开关与当前状态、原因；MiMo 一行下方直接登录 / 退出控制台或展开填写手动套餐（点击即生效）；各读取器使用的本机记录 |
@@ -577,7 +578,7 @@ python -m PyInstaller --noconfirm --onefile --windowed `
   --workpath work/pyinstaller --specpath work tray_app.py
 ```
 
-替换正在使用的 EXE 前，从任意图标的菜单选择“退出全部”。Windows 字体从本机系统目录加载，不随仓库分发；打包依赖仍适用各自的许可证。
+替换正在使用的 EXE 前，从任意图标的菜单选择“退出环流”。Windows 字体从本机系统目录加载，不随仓库分发；打包依赖仍适用各自的许可证。
 
 ## 自检与排错
 
@@ -616,7 +617,7 @@ New-Item -ItemType Directory -Path work/checks -Force | Out-Null
 | Gemini 查询超时 | 检查 `agy` 的登录、网络和 `/usage` 输出，旧数值会保留并标记 |
 | Claude 没有显示 | 默认关闭；开通订阅并登录 Claude Code 后，在设置 → 来源打开 A 开关 |
 | Claude 有图标却没有额度 | 检查 Claude Code 的登录与订阅窗口；免费桌面端不通过该读取器接入 |
-| M 显示“未登录”或登录窗口不关闭 | 设置 → 来源的 MiMo 一行点“登录小米 MiMo”或填写手动套餐（也可右键 M 选“登录小米 MiMo…”，或运行 `--mimo-login`）。登录后停留在控制台页面；仍不成功时查看 `mimo-login.log`；用 `--check-mimo <文件> --raw` 保存去除身份字段的接口原文以核对格式 |
+| M 显示“未登录”或登录窗口不关闭 | 设置 → 来源的 MiMo 一行点“登录小米 MiMo”或填写手动套餐（也可运行 `--mimo-login`）。登录后停留在控制台页面；仍不成功时查看 `mimo-login.log`；用 `--check-mimo <文件> --raw` 保存去除身份字段的接口原文以核对格式 |
 | 任务面板在全屏应用中没有出现 | 先让任务栏图标可见；独占全屏和安全桌面尚不保证覆盖 |
 | 中文出现方框或显示模糊 | 检查系统中文字体，必要时用 legacy DPI 选项排错 |
 | 构建提示 EXE 被占用 | 退出正在运行的目标程序，或构建到另一输出目录 |

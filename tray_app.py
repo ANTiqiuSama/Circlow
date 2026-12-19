@@ -54,7 +54,7 @@ import launchers
 import sync_hub
 import codex_upkeep
 from local_sync import LocalSync, PERFORMANCE_SAVE_SECONDS  # noqa: F401
-from quota_charts import ChartData, detail_windows, panel_windows, provider_letter, weekly_series_name, window_label  # noqa: F401
+from quota_charts import ChartData, detail_windows, menu_summary, panel_windows, provider_letter, weekly_series_name, window_label  # noqa: F401
 from quota_windows import percent_number, planned_reset, quota_depleted, quota_low, window_series, window_tones
 from tray_slots import IconSlots, REORDER_MIN_SECONDS  # noqa: F401
 import mimo_usage
@@ -277,7 +277,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         self.agent_groups = agent_tasks.AgentGroups()
         self.summarizer = agent_tasks.Summarizer(agent_tasks.summary_config())
         self.hint_advisor = agent_hints.HintAdvisor(agent_tasks.summary_config())
-        self.settings_requested = threading.Event()
+        self.dismiss_hover = threading.Event()
         self.settings_ui = None
         self.clusters: dict[str, agent_tasks.Cluster] = {}
         self.last_samples: dict[str, float | None] = {}
@@ -318,7 +318,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         self.slots = list(self.icons.values())   # fixed tray icons; providers move between them
         for index, icon in enumerate(self.slots):
             icon.icon_id = index                  # one ID per slot, so Windows tracks each icon on its own
-            icon.settings_action = self.open_settings
+            icon.dismiss_hover = self.dismiss_hover
 
     # ----- text and card content -------------------------------------------------
 
@@ -684,34 +684,19 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         return f"{hint}{quota_line(snapshot, getattr(self, 'history', None))}\n最近TPS {generation}{mine} · 60秒 {performance['output_tps_60']:.1f} tok/s\n{self.menu_reset(provider)}"[:127]
 
     def build_menu(self, provider: str) -> pystray.Menu:
+        def summary(_item):
+            snapshot = self.snapshots[provider]
+            return menu_summary(snapshot, time.time(), self.history).replace("&", "&&")
+
         return pystray.Menu(
-            # Each build_menu call owns its provider closure. pystray counts
-            # defaulted positional parameters too and rejects more than two.
-            pystray.MenuItem("打开对应程序", lambda _icon, _item: self.open_provider(provider), default=True),
-            pystray.MenuItem(lambda _: "立即刷新", self.request_refresh),
-            pystray.MenuItem("额度详情", lambda _icon, _item: self.open_details(provider)),
-            pystray.MenuItem("本机全部 AI 速率", self.open_all_performance),
-            pystray.MenuItem("设置…", self.open_settings),
-            pystray.MenuItem(lambda _: self.menu_quota(provider), None, enabled=False),
-            pystray.MenuItem(lambda _: self.forecast_line(provider) or "预测：暂无", None, enabled=False),
-            pystray.MenuItem(lambda _: self.menu_reset(provider), None, enabled=False),
-            pystray.MenuItem(lambda _: self.menu_countdown(provider), None, enabled=False),
-            pystray.MenuItem(lambda _: self.menu_updated(provider), None, enabled=False),
-            *((pystray.MenuItem("登录小米 MiMo…", self.mimo_login),
-               pystray.MenuItem("退出 MiMo 登录", self.mimo_logout, visible=lambda _: mimo_usage.COOKIE_PATH.exists()))
-              if provider == "mimo" else ()),
-            *((pystray.MenuItem(lambda _: self.menu_reset_outlook(), self.open_reset_page, visible=lambda _: reset_watch.ENABLED),)
-              if provider == "codex" else ()),
-            pystray.MenuItem(lambda _: "打开诊断信息", self.open_diagnostics),
-            pystray.MenuItem("Claude Code 额度与 TPS", self.toggle_claude,
-                             checked=lambda _: "claude" in PROVIDERS,
-                             enabled=lambda _: set(PROVIDERS) != {"claude"}),
-            pystray.MenuItem(
-                lambda _: "开机自启",
-                self.toggle_startup,
-                checked=lambda _: self.startup_enabled(),
-            ),
-            pystray.MenuItem(lambda _: "退出 环流 (Circlow)", self.exit_app),
+            pystray.MenuItem(summary, None, enabled=False),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("额度详情…", lambda: self.open_details(provider)),
+            pystray.MenuItem("立即刷新", lambda: self.request_source_refresh(provider)),
+            pystray.MenuItem("打开来源", lambda: self.open_provider(provider), default=True),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("设置…", lambda: self.open_settings_page("overview")),
+            pystray.MenuItem("退出环流", self.exit_app),
         )
 
     def menu_quota(self, provider: str) -> str:
@@ -747,7 +732,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
 
     def detail_sections(self, provider: str) -> list[tuple[str, list[str]]]:
         """The quota details as (group title, "标题：内容" lines): one tile
-        each on the settings window's detail page, and the tray's 额度详情 box."""
+        each on the settings window's detail page."""
         snapshot = self.snapshots[provider]
         quota = [quota_line(snapshot, getattr(self, 'history', None))] + (pool_lines(snapshot) if snapshot.pools and len(snapshot.pools) > 1 else [])
         for label, item in self.forecasts(provider):
@@ -790,12 +775,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
 
 
     def open_details(self, provider: str) -> None:
-        text = "\n\n".join("\n".join(lines) for _title, lines in self.detail_sections(provider))
-        threading.Thread(
-            target=ctypes.windll.user32.MessageBoxW,
-            args=(None, text, f"{self.snapshots[provider].label} · 额度详情", 0),
-            daemon=True,
-        ).start()
+        self.open_settings_page(f"detail:{provider}")
 
     def preference(self, name: str, default=None):
         return load_preferences().get(name, default)
@@ -973,7 +953,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
     def looked_at(self) -> bool:
         """A source's panel or menu is open."""
         return any(getattr(icon, "details_visible", False) or getattr(icon, "hover_open", False)
-                   for icon in (getattr(self, "icons", None) or {}).values())
+                   or getattr(icon, "menu_open", False) is True for icon in (getattr(self, "icons", None) or {}).values())
 
     def saving(self, now: float) -> bool:
         """The battery saver's quiet state: on battery, no source working,
@@ -1486,7 +1466,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
     def open_settings_page(self, page: str | None) -> None:
         """Settings window, optionally on one page (the panel banner opens "iq")."""
         from settings_window import SettingsController
-        self.settings_requested.set()
+        self.dismiss_hover.set()
         for icon in self.icons.values():
             icon.hover_open = False
             icon.suppress_hover = True
