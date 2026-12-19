@@ -144,10 +144,10 @@ class MenuCommandTest(unittest.TestCase):
         tray = self.tray()
         with patch.object(tray_app, "load_preferences", return_value={"herdr": False}), \
                 patch("model_iq.load_config", return_value="cfg"), patch("model_iq.load_state", return_value="st"), \
-                patch("grok_iq.load_state", return_value="grok"), patch("aa_iq.load_state", return_value="aa"):
+                patch("aa_iq.load_state", return_value="aa"):
             settings_mac.handle_menu_command(tray, {"name": "reload"})
         tray.apply_preferences.assert_called_once_with({"herdr": False})
-        self.assertEqual((tray.iq_config, tray.iq_state, tray.grok_iq), ("cfg", "st", "grok"))
+        self.assertEqual((tray.iq_config, tray.iq_state), ("cfg", "st"))
         tray.iq_wake.set.assert_called_once()
         self.assertEqual(tray.aa_state, "aa")
         tray.aa_wake.set.assert_called_once()

@@ -1068,7 +1068,7 @@ class PanelPacingTests(unittest.TestCase):
 
 
 class ModelIqTrayTests(unittest.TestCase):
-    def test_banner_intel_follows_key_scores_and_saved_choice(self):
+    def test_asl_scores_are_settings_only(self):
         import tempfile
         from pathlib import Path
         import model_iq
@@ -1077,23 +1077,25 @@ class ModelIqTrayTests(unittest.TestCase):
         tray.iq_state, tray.iq_config = model_iq.IqState(), {"key": "", "shown": None}
         tray.iq_wake, tray.iq_lock, tray.update_ui = threading.Event(), threading.Lock(), Mock()
         now = time.time()
-        with patch.dict("os.environ", {model_iq.ENV_KEY: ""}):
-            self.assertEqual(tray.panel_intel(now), ((), "未设置"))
-            tray.iq_config["key"] = "asl_live_abcdefgh"
-            self.assertEqual(tray.panel_intel(now), ((), "读取中"))
+        with patch.dict("os.environ", {model_iq.ENV_KEY: "", tray_app.aa_iq.ENV_KEY: ""}):
+            self.assertEqual(tray.panel_intel(now), ((), "设置 AA API Key"))
+            self.assertIn("ASL", tray.refresh_model_iq())
+            tray.iq_config["key"] = "test-key"
             with patch.object(model_iq, "_request", return_value=PAYLOAD), tempfile.TemporaryDirectory() as folder, \
                     patch.object(tray_app, "IQ_STATE_PATH", Path(folder) / "s.json"), \
                     patch.object(tray_app, "IQ_CONFIG_PATH", Path(folder) / "c.json"):
                 self.assertIn("已读取 5", tray.refresh_model_iq())
-                intel, note = tray.panel_intel(time.time())
+                self.assertEqual(tray.panel_intel(now), ((), "设置 AA API Key"))
+                intel = model_iq.hover_line(tray.iq_state.scores())
                 self.assertEqual([item[0] for item in intel], ["GPT-5.6 Sol", "Opus 4.7", "Gemini 3 Pro"])
-                running = tray.panel_intel(time.time(), ["claude-sonnet-4-5"])[0]
+                running = model_iq.hover_line(tray.iq_state.scores(), ["claude-sonnet-4-5"])
                 self.assertEqual([(item[0], item[3]) for item in running],
                                  [("GPT-5.6 Sol", False), ("Opus 4.7", False), ("Gemini 3 Pro", False)])
-                intel, _ = tray.panel_intel(time.time(), ["claude-opus-4-7"])
+                intel = model_iq.hover_line(tray.iq_state.scores(), ["claude-opus-4-7"])
                 self.assertEqual(intel[1], ("Opus 4.7", "72", "ok", True))
                 tray.iq_state.blocked_day, tray.iq_state.error = model_iq.utc_day(time.time()), "今日免费额度已用完"
-                self.assertEqual(tray.panel_intel(time.time() + 40 * 3600)[1], "ASL · 旧")
-                self.assertTrue(tray.panel_intel(time.time() + 40 * 3600)[0])
+                with patch("time.time", return_value=now + 40 * 3600):
+                    self.assertIn("ASL · 旧", tray.model_iq_status()["info"])
+                    self.assertTrue(tray.model_iq_status()["models"])
                 self.assertFalse(tray.iq_wake.is_set())          # same key: no extra call
                 self.assertEqual(tray.model_iq_status()["calls"], 1)

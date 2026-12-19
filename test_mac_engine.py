@@ -93,6 +93,11 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(view["tone_color"], mac_engine.STATUS_COLORS["live"])
         self.assertIn("$", view["tokens"])
 
+    def test_only_distinct_local_rates_need_a_second_number(self):
+        for local, note in [(41.22, ""), (41.16, ""), (0, "本机 0.0"), (41.3, "本机 41.3")]:
+            reading = mac_engine.panel_view(self.model(local_tps=local), 1000.0)["tps"]
+            self.assertEqual((reading["label"], reading["value"], reading["note"]), ("总 TPS", "41.2", note))
+
     def test_credits_replace_the_used_up_figure(self):
         view = mac_engine.panel_view(self.model(quota=(("2小时", 0.0, "购买额度"),), quota_figures=(("58.9", "K"),),
                                                 quota_tones=("paid",)), 1000.0)
@@ -157,7 +162,7 @@ class PanelTest(unittest.TestCase):
         tray = SimpleNamespace(
             snapshots={key: SimpleNamespace(error=signed.get(key)) for key in states},
             exhausted_state=lambda key: (states[key], ()), source_working=lambda key: False,
-            iq_state=SimpleNamespace(scores=lambda: scores))
+            aa_state=SimpleNamespace(scores=lambda metric: scores, fetched_at=0))
         model = self.model(intel=(("Opus 5.5", "96", "ok", True), ("GPT-6.2 Astra", "97", "ok", False)))
         intel = mac_engine.usable_intel(tray, model)
         # Codex waits for its reset, Grok is signed out, DeepSeek is no source here; one model per maker.

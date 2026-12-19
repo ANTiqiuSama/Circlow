@@ -21,16 +21,24 @@ private func quotaPlanSmoke() -> Bool {
     guard Burn.tag([active], now: 1000, planned: "codex") == nil,
           Burn.tag([active], now: 1000, planned: "claude") != nil else { return false }
     let short: [String: Any] = ["name": "5 小时", "value": "23", "fraction": 0.23, "reset_at": 1500,
-                                "plan_label": "5h 限额 · 23:50 重置", "estimate": "预计 23:41 用完", "estimate_tone": "danger"]
+                                "plan_label": "5h · 23:50 重置", "estimate": "预计 23:41 用完",
+                                "estimate_short": "约 23:41 用完", "estimate_first": true]
     let week: [String: Any] = ["name": "每周", "value": "60", "fraction": 0.6, "reset_at": 2000,
-                               "plan_label": "周额度", "estimate": "重置时约剩 35%", "estimate_tone": "ok"]
+                               "plan_label": "明天 08:00 前重置", "estimate": "重置时约剩 35%",
+                               "plan_hint": "周额度 · 官方预告 明天 08:00 前重置", "estimate_short": "届时约剩 35%"]
     let panel = PanelModel(JSON(any: ["columns": [short, week], "quota_reset": "明天 08:00 前重置",
                                       "tps": ["label": "TPS", "value": "70"]]))
     let columns = PanelTop.readings(panel).map(\.column)
-    guard panel.quotaReset == "明天 08:00 前重置", columns.map(\.planLabel) == ["5h 限额 · 23:50 重置", "周额度"],
+    guard !panel.sharedReset, columns.map(\.planLabel) == ["5h · 23:50 重置", panel.quotaReset],
+          columns.last?.planHint.contains("官方预告") == true,
+          columns.map(\.estimateShort) == ["约 23:41 用完", "届时约剩 35%"],
           columns.map(\.estimate) == ["预计 23:41 用完", "重置时约剩 35%"],
-          columns.map(\.estimateTone) == ["danger", "ok"], PanelTop.spareTPS(panel) != nil,
+          columns.map(\.estimateFirst) == [true, false], PanelTop.spareTPS(panel) != nil,
           QuotaRing.focus(columns, now: 1000)?.resetAt == 1500 else { return false }
+    let both = PanelModel(JSON(any: ["columns": [["plan_label": "5h"], ["plan_label": "每周"]],
+                                     "quota_reset": "23:50 前重置", "shared_reset": true]))
+    guard both.sharedReset, both.quotaReset == "23:50 前重置",
+          PanelTop.readings(both).map(\.column.planLabel) == ["5h", "每周"] else { return false }
     let legacy = PanelModel(JSON(any: ["columns": [["label": "3小时", "value": "48"]]]))
     return legacy.quotaReset.isEmpty && PanelTop.readings(legacy).first?.column.hasPlan == false
 }
@@ -40,18 +48,16 @@ private func insightSmoke() -> Bool {
     var panel = PanelModel(JSON(any: [
         "banner": "Codex 重置", "banner_alert": "官方预告", "forecast": "预计剩余 1%",
         "hints": [["kind": "stuck", "text": "等待确认"]],
-        "intel_note": "LiveBench · 旧",
-        "aa_note": "AA 编程 · 旧", "aa_intel": [["name": "Opus", "score": "81"], ["name": "Astra", "score": "79"]],
-        "intel": [["name": "Astra", "score": "95"], ["name": "Opus", "score": "94"], ["name": "Gemini", "score": "93"]]
+        "intel_note": "AA 智能 · 旧",
+        "intel": [["name": "Astra", "score": "61"], ["name": "Gemini", "score": "59"], ["name": "Grok", "score": "34"]]
     ]))
     let rows = Insight.list(panel)
-    guard rows.count == 4, rows.first?.id == "banner", rows[1].urgent, rows[2].id == "iq", rows[3].id == "aa",
-          rows[2].badge == "LiveBench · 旧", rows[2].scores.map(\.score) == ["95", "94"],
-          rows[3].badge == "AA 编程 · 旧", rows[3].scores.map(\.score) == ["81", "79"] else { return false }
-    panel.aaIntel = []
-    panel.intelNote = ""
-    guard Insight.list(panel).last?.badge == "智商" else { return false }
+    guard rows.count == 3, rows.first?.id == "banner", rows[1].urgent, rows[2].id == "iq",
+          rows[2].badge == "AA 智能 · 旧", rows[2].scores.map(\.score) == ["61", "59"] else { return false }
     panel.intel = []
+    panel.intelNote = "设置 AA API Key"
+    guard Insight.list(panel).last?.badge == panel.intelNote else { return false }
+    panel.intelNote = ""
     guard Insight.list(panel).count == 2 else { return false }
     let iq = IQModel(JSON(any: ["aa_key_set": true, "aa_info": "AA", "aa_models": [["name": "Astra", "score": "79 / 85"]]]))
     guard iq.aaKeySet, !iq.keySet, iq.aaInfo == "AA", iq.aaModels.first?.score == "79 / 85", iq.models.isEmpty

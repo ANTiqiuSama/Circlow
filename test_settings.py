@@ -82,6 +82,27 @@ class SettingsViewTests(unittest.TestCase):
         self.assertEqual(view.refresh_text(0, "正在刷新"), "正在刷新")
         self.assertEqual(view.refresh_text(None, ""), "")
 
+    def test_iq_shows_aa_and_only_populates_asl_when_expanded(self):
+        from unittest.mock import Mock
+        from settings_window import SettingsWindow
+        window = Mock()
+        displayed = {}
+        window.set_text = displayed.__setitem__
+        window.app.aa_status.return_value = {"aa_info": "AA", "aa_models": [
+            {"rank": "1", "name": "Astra", "score": "79 / 85"}]}
+        window.asl_box.master.winfo_manager.return_value = ""
+        SettingsWindow._fill_iq(window)
+        self.assertEqual(displayed[window.aa_info], "AA")
+        self.assertIn("79 / 85", displayed[window.aa_lines])
+        window.app.model_iq_status.assert_not_called()
+
+        window.asl_box.master.winfo_manager.return_value = "pack"
+        window.app.model_iq_status.return_value = {"info": "ASL", "models": []}
+        window.iq_table.winfo_children.return_value = []
+        SettingsWindow._fill_iq(window)
+        self.assertEqual(displayed[window.iq_info], "ASL")
+        window.app.model_iq_status.assert_called_once()
+
     def test_pictures_render_at_scale(self):
         now = time.time()
         events = [SimpleNamespace(ended_at=now - 100, provider="gemini", output_tokens=500, count_in_rate=True)]
@@ -140,13 +161,12 @@ class SettingsViewTests(unittest.TestCase):
     def test_paragraphs_wrap_chinese_by_character_and_keep_latin_words_whole(self):
         import settings_window
         measure = len                                   # one unit per character
-        text = "Grok 不在 AI Stupid Level 的榜单上，所以改用 LiveBench 最新公开榜单"
+        text = "设置页还保留了 AI Stupid Level 的榜单，悬停面板使用 Artificial Analysis 智能指数。"
         lines = settings_window.wrap_text(text, measure, 16).split("\n")
         self.assertTrue(all(len(line) <= 16 for line in lines))
         self.assertEqual("".join(lines).replace(" ", ""), text.replace(" ", ""))
         self.assertEqual(lines[1], "Stupid Level 的榜单")                    # Chinese fills the line, not cut at its space
-        self.assertTrue(all(word in " ".join(lines).split() or word in "".join(lines) for word in ("Stupid", "LiveBench")))
-        self.assertFalse(any(line.endswith(("Stu", "LiveBe")) for line in lines))   # a Latin word moves whole
+        self.assertTrue(all(word in " ".join(lines).split() for word in ("Stupid", "Artificial", "Analysis")))
         self.assertEqual(settings_window.PAGE_ALIASES["mimo"], "sources")
         self.assertEqual({key for key, _ in settings_window.PAGES}, {"overview", "sources", "iq", "tasks", "general"})
 

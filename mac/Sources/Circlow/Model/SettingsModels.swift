@@ -364,7 +364,6 @@ struct MimoManual: Equatable, JSONModel {
 struct IQModel: Equatable, JSONModel {
     var keySet: Bool
     var info: String
-    var pick: String
     var models: [IQRow]
     var empty: String
     var aaKeySet: Bool
@@ -374,7 +373,6 @@ struct IQModel: Equatable, JSONModel {
     init(_ j: JSON) {
         keySet = j["key_set"].bool
         info = j["info"].string
-        pick = j["pick"].string
         models = j["models"].list()
         empty = j["empty"].string
         aaKeySet = j["aa_key_set"].bool

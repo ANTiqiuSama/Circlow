@@ -15,34 +15,17 @@ struct PanelTop: View {
 
     var body: some View {
         let readings = PanelTop.readings(model)
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: Self.gap) {
-                QuotaRing(columns: model.columns, grown: grown, size: Self.ring)
-                ForEach(readings) { reading in
-                    ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
-                                  size: readings.count >= 3 ? 30 : 36, grown: grown,
-                                  singleQuota: model.columns.count == 1 && !reading.auxiliary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 1)
-                }
-            }
-            .frame(minHeight: Self.height, alignment: .top)
-
-            if !model.quotaReset.isEmpty {
-                HStack(spacing: Self.gap) {
-                    TintCapsule(text: "官方预告", color: Palette.warning)
-                        .frame(width: Self.ring, alignment: .leading)
-                    Text(model.quotaReset)
-                        .font(.system(size: 13, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(Palette.warning)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .contentTransition(.opacity)
-                }
-                .accessibilityElement(children: .combine)
+        HStack(alignment: .top, spacing: Self.gap) {
+            QuotaRing(columns: model.columns, grown: grown, size: Self.ring)
+            ForEach(readings) { reading in
+                ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
+                              size: readings.count >= 3 ? 30 : 36, grown: grown,
+                              singleQuota: model.columns.count == 1 && !reading.auxiliary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 1)
             }
         }
+        .frame(minHeight: Self.height, alignment: .top)
     }
 
     struct Reading: Identifiable {
@@ -228,32 +211,6 @@ struct ReadingColumn: View {
     static let barTop: CGFloat = PanelTop.ring - BarTrack.line - 1
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            reading
-            if !auxiliary, !column.estimate.isEmpty {
-                Text(column.estimate)
-                    .font(.system(size: 12, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(estimateColor)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(height: 16, alignment: .leading)
-                    .contentTransition(.opacity)
-                    .help(column.estimate)
-            }
-        }
-    }
-
-    private var estimateColor: Color {
-        switch column.estimateTone {
-        case "danger": Palette.danger
-        case "warn": Palette.warning
-        case "ok": Palette.positive
-        default: Palette.text2
-        }
-    }
-
-    private var reading: some View {
         let muted = column.tone == "muted"
         let low = column.tone == "low"
         let balanceOnly = muted || low || column.tone == "scheduled" || column.hasPlan
@@ -272,7 +229,8 @@ struct ReadingColumn: View {
                         .contentTransition(.numericText())
                 }
                 .frame(height: 17)
-                .help(column.name.isEmpty ? column.label : column.name)
+                .help(column.planHint.isEmpty ? (column.name.isEmpty ? column.label : column.name) : column.planHint)
+                .accessibilityHint(column.planHint)
             }
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(column.value.isEmpty ? "—" : column.value)
@@ -284,7 +242,16 @@ struct ReadingColumn: View {
                         .font(.system(size: size >= 36 ? 15 : 13))
                         .foregroundStyle(muted ? Palette.text3 : Palette.text2)
                 }
-                if !auxiliary, !blocked, !balanceOnly, column.tone != "warning", column.tone != "paid" {
+                if !auxiliary, !column.estimateShort.isEmpty {
+                    Text(column.estimateShort)
+                        .font(.system(size: 11.5, weight: column.estimateFirst ? .medium : .regular))
+                        .monospacedDigit()
+                        .foregroundStyle(column.estimateFirst ? Palette.warning : Palette.text2)
+                        .padding(.leading, 4)
+                        .contentTransition(.opacity)
+                        .help(column.estimate)
+                        .accessibilityLabel(column.estimate)
+                } else if !auxiliary, !blocked, !balanceOnly, column.tone != "warning", column.tone != "paid" {
                     PaceNote(value: column.fraction, resetAt: column.resetAt, windowSeconds: column.windowSeconds,
                              size: size >= 36 ? 12 : 11)
                         .padding(.leading, 3)

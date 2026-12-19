@@ -62,18 +62,27 @@ def due(state: AAState, now: float) -> bool:
 
 
 def panel(state: AAState | None, now: float, makers: set[str] | None = None,
-          limit: int = model_iq.HOVER_MAX) -> tuple[tuple, str]:
-    """AA's Intelligence Index is independent of the coding board above it."""
+          limit: int = model_iq.HOVER_MAX, *, running: list[str] | None = None) -> tuple[tuple, str]:
+    """One score per maker. A missing Intelligence Index is never replaced by Coding."""
     if not state:
         return (), ""
     scores = state.scores("intelligence")
-    label = "AA 智能" if scores else "AA 编程"
+    label = "AA 智能"
     if state.fetched_at and now - state.fetched_at >= model_iq.STALE_SECONDS:
         label += " · 旧"
-    best = model_iq.ranked(scores or state.scores("coding"), makers=makers, limit=limit)
+    best = model_iq.ranked(scores, running, makers, limit)
     # Keep the reasoning effort, omit verbose benchmark fallback policy.
     return tuple((re.sub(r" \(([^,()]+)(?:, [^()]*)?\)$", r" \1", m.short),
-                  model_iq.score_text(m, decimal=True), "ok", False) for m, _ in best), label if best else ""
+                  model_iq.score_text(m, decimal=True), "ok", active) for m, active in best), label if best else ""
+
+
+def grok_column(state: AAState | None, now: float) -> tuple:
+    """Use the same raw index and reasoning mode as the score row."""
+    scores, label = panel(state, now, {"xai"}, 1)
+    if not scores:
+        return ()
+    name, value, *_ = scores[0]
+    return label, value, name, ""
 
 
 def table(state: AAState, limit: int = 20) -> list[dict]:

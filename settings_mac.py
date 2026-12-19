@@ -374,11 +374,6 @@ def make_settings_tray():
             send_command(MENU, "reload")
             return result
 
-        def refresh_grok_iq(self, *args, **kwargs):
-            result = super().refresh_grok_iq(*args, **kwargs)
-            send_command(MENU, "reload")
-            return result
-
         def save_aa_key(self, *args, **kwargs):
             super().save_aa_key(*args, **kwargs)
             send_command(MENU, "reload")
@@ -952,7 +947,6 @@ def handle_menu_command(tray, command: dict, now: float | None = None) -> str | 
     Returns "restart" or "quit" when the menu bar should end; None otherwise."""
     import agent_hints
     import agent_tasks
-    import grok_iq
     import model_iq
     import tray_app
     name = command.get("name")
@@ -972,7 +966,6 @@ def handle_menu_command(tray, command: dict, now: float | None = None) -> str | 
         with tray.iq_lock:
             tray.iq_config = model_iq.load_config(tray_app.IQ_CONFIG_PATH)
             tray.iq_state = model_iq.load_state(tray_app.IQ_STATE_PATH)
-            tray.grok_iq = grok_iq.load_state(tray_app.GROK_IQ_PATH)
         tray.iq_wake.set()
         if hasattr(tray, "aa_wake"):
             import aa_iq

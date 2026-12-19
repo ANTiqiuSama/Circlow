@@ -107,9 +107,20 @@ def pooled(model: "PanelModel") -> bool:
 
 
 @dataclass(frozen=True)
+class PlanReading:
+    """The two visible strings and their expanded descriptions for one meter."""
+    heading: str
+    hint: str
+    compact: str
+    estimate: str
+
+
+@dataclass(frozen=True)
 class QuotaPlan:
     notice: str
-    rows: tuple[tuple[str, str, str], ...]  # title, projection, projection tone
+    rows: tuple[PlanReading, ...]
+    shared: bool                      # one heading spanning both windows
+    urgent: int | None                # first window to run out, if any
 
 
 @dataclass(frozen=True)
@@ -128,7 +139,7 @@ class PanelModel:
     today_used: float | None = None              # MiMo Credits used today
     burn: BurnChart | None = None
     banner_alert: str = ""                      # e.g. "官方预告": the banner turns solid with this badge
-    intel: tuple = ()                           # coding IQ on the banner's right: (name, score, tone, running)
+    intel: tuple = ()                           # AA Intelligence Index on the banner's right: (name, score, tone, running)
     intel_note: str = ""                        # source label, or status when there are no scores
     chart_padding: float = 0.0                   # static-background copy of wrapped legend space
     quota_tones: tuple[str, ...] = ()            # per column: "" | "active" (pool in use) | "paid" | "blocked"
@@ -145,8 +156,6 @@ class PanelModel:
     quota_resets: tuple = ()                     # per column: Unix time of its next reset, None when unknown
     quota_minutes: tuple = ()                    # per column: the window's length, None when unknown
     plan_tokens: float | None = None             # MiMo: the account's tokens today, shown before its Credits; None when unknown
-    aa_intel: tuple = ()
-    aa_note: str = ""
     quota_plan: QuotaPlan | None = None
 
     def figure_of(self, slot: int) -> tuple[str, str] | None:
@@ -195,7 +204,7 @@ class PanelModel:
         return (self.letter, self.title, self.status, self.status_tone, self.tokens_text,
                 tuple((title(item[0]), item[2] if len(item) > 2 else "", self.tone_of(slot))
                       for slot, item in enumerate(self.quota[:3])),
-                (self.banner, self.banner_alert, self.intel, self.intel_note, self.aa_intel, self.aa_note),
+                (self.banner, self.banner_alert, self.intel, self.intel_note),
                 (self.forecast, self.forecast_tone, self.quota_plan), self.today_label, chart_extra_for(self),
                 self.column_iq, self.tps_label, hint_height(self))
 
@@ -319,23 +328,25 @@ def footer_middle(model, field_h: float) -> float:
 
 def gear_center(model, field_h: float) -> tuple[float, float]:
     if model and model.quota_plan:
-        return WIDTH - PAD - GEAR_RADIUS - 2, field_top(model) - 24
+        # No forecast footer here. The TPS heading has room beside it, even
+        # with local TPS below the figure and a long status above the heading.
+        return WIDTH - PAD - GEAR_RADIUS - 2, METER_TOP + header_offset(model) + LABEL_FONT / 2
     return WIDTH - PAD - GEAR_RADIUS - 2, footer_middle(model, field_h)
 
 
 def _stack_scores(model: PanelModel) -> bool:
     """A dated reset and badge leave too little room for a full model and score."""
-    return bool(model.intel and model.banner and (model.banner_alert or len(model.banner) > 16))
+    return bool((model.intel or model.intel_note) and model.banner and (model.banner_alert or len(model.banner) > 16))
 
 
 def _banner_rows(model: PanelModel | None) -> int:
     if not model:
         return 0
-    return int(bool(model.banner or model.intel or model.intel_note)) + int(_stack_scores(model)) + int(bool(model.aa_intel))
+    return int(bool(model.banner or model.intel or model.intel_note)) + int(_stack_scores(model))
 
 
 def header_offset(model: PanelModel | None) -> float:
-    return (0, 32, 56, 80)[_banner_rows(model)]
+    return (0, 32, 56)[_banner_rows(model)]
 
 
 def banner_box() -> tuple[float, float, float, float]:
@@ -353,8 +364,11 @@ def over_banner(model: PanelModel | None, pointer) -> bool:
 def field_top(model: PanelModel | None) -> float:
     if model is None:
         return FIELD_TOP
-    # Reserve the subtitle row (e.g. MiMo Credits) to keep every source the same height.
-    return FIELD_TOP + 6 + header_offset(model) + (30 if model.quota_plan else 0)
+    # A single planned window uses the wide meter. Its estimate fits on the
+    # same baseline as the number, so no caption space is needed below the bar.
+    if model.quota_plan and len(model.quota_plan.rows) == 1:
+        return METER_TOP + BAR_MID + 22 + header_offset(model)
+    return FIELD_TOP + 6 + header_offset(model)
 
 
 def pack(bubbles, top: float = FIELD_TOP) -> tuple[dict[str, tuple[float, float]], float]:
@@ -912,20 +926,31 @@ class Scene:
         now = time.time()
         for slot, ((x, end), spring, item) in enumerate(zip(columns, self.meters, model.quota[:3])):
             value = item[1]
-            paid = model.tone_of(slot) == "paid"     # used up but covered by purchased credits: a full gold bar
-            shade = PAID if paid else TEXT if value is None or value >= 50 or model.letter in UNIFORM_LETTERS else ring_color(value, model.letter)
             tone = model.tone_of(slot)
-            if tone == "muted":
+            paid = tone == "paid"     # used up but covered by purchased credits: a full gold bar
+            if paid:
+                shade = PAID
+            elif tone == "muted":
                 shade = MUTED_TEXT
+            elif model.quota_plan:
+                # Keep percentages neutral. The bar and status still flag a
+                # genuinely low balance, independent of the forecast.
+                shade = TEXT
             elif tone == "low":
                 shade = CLAY
+            else:
+                shade = TEXT if value is None or value >= 50 or model.letter in UNIFORM_LETTERS else ring_color(value, model.letter)
             shown = None if value is None else spring.value
             override = model.figure_of(slot)
             if override:     # e.g. Codex at 0 %: the purchased credits left instead of "0 %"
                 blit_at(frame, figure(override[0], override[1], shade, shade, scale), at(x), at(meter_top + FIGURE_Y))
             else:
-                blit_at(frame, figure("—" if shown is None else percent_number(min(100.0, shown)), "" if shown is None else "%",
-                                      shade, shade, scale), at(x), at(meter_top + FIGURE_Y))
+                number = "—" if shown is None else percent_number(min(100.0, shown))
+                unit = "" if shown is None else "%"
+                if model.quota_plan and model.quota_plan.shared:
+                    unit += "  " + model.quota_plan.rows[slot].heading
+                blit_at(frame, figure(number, unit, shade, SECONDARY_TEXT if model.quota_plan else shade, scale),
+                        at(x), at(meter_top + FIGURE_Y))
             left = model.time_left_of(slot, now)
             filled = 0.0 if paid or tone in ("muted", "low", "scheduled") else pace_bar(shown, left)
             if filled is None:
@@ -943,7 +968,8 @@ class Scene:
                                        fill=(56, 55, 54, 255))
                 length = min(width, max(height, round(width * (shown or 0) / 100)))
                 if drawn:
-                    draw.rounded_rectangle((left_px, top, left_px + length, top + height), radius=height/2, fill=shade)
+                    draw.rounded_rectangle((left_px, top, left_px + length, top + height), radius=height/2,
+                                           fill=CLAY if tone == "low" else shade)
                 continue
             reach = max(height, round(width * filled)) if drawn else 0
             frame.alpha_composite(pace_sprite(width, height, middle, reach, quota_shade(model.letter, slot, value, pooled(model))),
@@ -972,9 +998,9 @@ class Scene:
             rate = max(0.0, self.rate.value)
             blit_at(frame, figure(f"{rate:.0f}", "tok/s", color if model.tps and rate >= 0.5 else TEXT, SECONDARY_TEXT, scale),
                     at(x), at(meter_top + FIGURE_Y))
-            if model.local_tps is not None:
-                # The figure is the same on every synced device; this one's own
-                # share below it, on the line of the quota bars beside it.
+            if model.local_tps is not None and round(model.local_tps) != round(model.tps or 0):
+                # Compare the readings, not the animated counter. Skip a
+                # second line when both round to the same displayed rate.
                 draw.text((at(x), at(meter_top + BAR_MID)), f"本机 {model.local_tps:.0f}",
                           font=ui_font(max(1, round(SMALL_FONT * scale))), fill=MUTED_TEXT, anchor="lm")
         if model.status_tone == "live":
@@ -1996,10 +2022,10 @@ def background(header: tuple, field_px: int, scale: float) -> Image.Image:
 
 
 def _header_model(header: tuple) -> PanelModel:
-    letter, title, status, tone, _tokens, meters, (banner, alert, intel, note, aa, source), forecast, daily, chart_padding, _iq, show_tps, hints = header
+    letter, title, status, tone, _tokens, meters, (banner, alert, intel, note), forecast, daily, chart_padding, _iq, show_tps, hints = header
     return PanelModel("mimo" if daily else "" if show_tps else "gemini", letter, title, status, tuple((label, None, reset) for label, reset, _ in meters), None, (),
                       tone, banner, forecast[0], forecast[1], banner_alert=alert, quota_plan=forecast[2],
-                      intel=intel, intel_note=note, aa_intel=aa, aa_note=source, chart_padding=chart_padding,
+                      intel=intel, intel_note=note, chart_padding=chart_padding,
                       quota_tones=tuple(column_tone for _, _, column_tone in meters), hint_space=hints)
 
 
@@ -2111,7 +2137,7 @@ def pace_sprite(width: int, height: int, middle: int, reach: int, color: tuple) 
 @lru_cache(maxsize=12)
 def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     model = _header_model(header)
-    letter, title, status, tone, tokens, meters, (banner, alert, intel, note, aa, source), _, daily, _padding, column_iq, show_tps, _hints = header
+    letter, title, status, tone, tokens, meters, (banner, alert, intel, note), _, daily, _padding, column_iq, show_tps, _hints = header
     top = field_top(model)
     height = panel_height(model, field_h)
     s = scale
@@ -2135,14 +2161,33 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     label_font, small = ui_font(px(LABEL_FONT)), ui_font(px(SMALL_FONT))
     columns = meter_columns(len(meters) + bool(daily), bool(show_tps), bool(column_iq))
     labels = tuple(meters) + (((daily, "", ""),) if daily else ()) + (((show_tps, "", "tps"),) if show_tps else ())
+    plan = model.quota_plan
+    if plan and plan.shared:
+        # One heading across both meters. The window names sit beside the
+        # corresponding percentages, so neither is mistaken for a reset time.
+        left_edge, right_edge = columns[0][0], columns[len(meters) - 1][1]
+        center = (left_edge + right_edge) / 2
+        draw.text((px(center), px(y)), plan.notice, font=label_font, fill=SECONDARY_TEXT, anchor="mt")
+        gap = draw.textlength(plan.notice, font=label_font) / (2 * s) + 8
+        mid = px(y + LABEL_FONT / 2)
+        for start, finish in ((left_edge, center - gap), (center + gap, right_edge)):
+            draw.line((px(start), mid, px(finish), mid), fill=TRACK, width=max(1, px(1)))
     for slot_index, ((x, end), (label, reset, column_tone)) in enumerate(zip(columns, labels)):
-        if model.quota_plan and slot_index < len(model.quota_plan.rows):
-            title, estimate, estimate_tone = model.quota_plan.rows[slot_index]
-            for value, pos, ink in ((title, y, SECONDARY_TEXT),
-                                    (estimate, y + RESET_Y, FORECAST_TONES.get(estimate_tone, MUTED_TEXT))):
+        if plan and slot_index < len(plan.rows):
+            row = plan.rows[slot_index]
+            if len(plan.rows) == 1:
+                draw.text((px(x), px(y)), row.heading, font=label_font, fill=SECONDARY_TEXT, anchor="lt")
+                if row.compact:
+                    # Allow the animated figure to grow up to the widest
+                    # percentage without making its estimate jump sideways.
+                    width = max(figure(n, "%", TEXT, SECONDARY_TEXT, s)[0].width for n in ("<0.1", "100"))
+                    draw.text((px(x + 6) + width, px(y + FIGURE_Y - 1)), row.compact, font=small,
+                              fill=AMBER if plan.urgent == slot_index else MUTED_TEXT, anchor="ls")
+                continue
+            for value, pos, ink in (("" if plan.shared else row.heading, y, SECONDARY_TEXT),
+                                    (row.compact, y + RESET_Y, AMBER if slot_index == plan.urgent else MUTED_TEXT)):
                 if value:
-                    face = small
-                    for size in (12, 11, 10, 9):
+                    for size in (12, 11, 10, 9, 8):
                         face = ui_font(px(size))
                         if draw.textlength(value, font=face) <= px(end - x + 8):
                             break
@@ -2170,8 +2215,6 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
         _banner(draw, px, s, "", "", intel, note, letter, dy=24)
     elif banner or intel or note:
         _banner(draw, px, s, banner, alert, intel, note, letter)
-    if aa:
-        _banner(draw, px, s, "", "", aa, source, letter, dy=24 * (_banner_rows(model) - 1))
     # On glass the sections are a faint lift with no outline (LumaCenter's
     # .primary.opacity(0.05)); on the drawn card, a hairline plate.
     plate = {"fill": (255, 255, 255, 13)} if GLASS else {"outline": (240, 238, 230, 14), "width": max(1, round(s))}
@@ -2181,15 +2224,7 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     plate = {"fill": (255, 255, 255, 13)} if GLASS else {"outline": (240, 238, 230, 12), "width": max(1, round(s))}
     draw.rounded_rectangle((px(PAD - 6), px(chart_y - 4), px(right + 6), px(chart_y + CHART_H + chart_extra_for(model) + 2)), radius=px(12 if GLASS else 10),
                            **({"fill": (240, 238, 230, 6)} | plate))
-    if model.quota_plan:
-        mid = field_top(model) - 24
-        font = ui_font(px(10), "bold")
-        width = draw.textlength("官方预告", font=font) / s + 14
-        draw.rounded_rectangle((px(PAD), px(mid - 8), px(PAD + width), px(mid + 8)),
-                               radius=px(8), fill=_with_alpha(AMBER, 42))
-        draw.text((px(PAD + width/2), px(mid)), "官方预告", font=font, fill=AMBER, anchor="mm")
-        draw.text((px(PAD + width + 8), px(mid)), model.quota_plan.notice, font=ui_font(px(12)),
-                  fill=SECONDARY_TEXT, anchor="lm")
+    if plan:
         return _card(content, scale)
     middle = footer_middle(model, field_h)
     tint = FORECAST_TONES.get(model.forecast_tone, MUTED_TEXT)

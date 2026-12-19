@@ -4,7 +4,7 @@ Five pages:
 * 概览     source quota windows in tray order, the tray-icon check and output charts;
 * 来源     which sources are shown, MiMo's console login / manual plan, and the
            local records each reader uses;
-* 模型智商 the panel banner's AI Stupid Level scores and Grok's LiveBench column;
+* 模型智商 the panel's Artificial Analysis scores and an optional ASL coding board;
 * 任务     herdr and the optional task-naming API;
 * 常规     start with Windows, how often each source is read, tools, exit.
 
@@ -1738,17 +1738,17 @@ class SettingsWindow:
                 self.say("菜单栏进程未运行，正在显示本机缓存")
 
     def _toggle_detail_diagnostics(self, show=None):
-        self._detail_disclosure(self.detail_diagnostics, self.detail_diag_toggle, "读取详情", show)
+        self._disclosure(self.detail_diagnostics, self.detail_diag_toggle, "读取详情", self._fill_detail, show)
 
     def _toggle_detail_usage(self, show=None):
-        self._detail_disclosure(self.detail_usage, self.detail_usage_toggle, "用量分析", show)
+        self._disclosure(self.detail_usage, self.detail_usage_toggle, "用量分析", self._fill_detail, show)
 
-    def _detail_disclosure(self, body, control, label, show):
+    def _disclosure(self, body, control, label, on_open, show=None):
         box = body.master
         opened = not bool(box.winfo_manager()) if show is None else show
         if opened:
             box.pack(fill="x", pady=(self.S(6), 0), after=control)
-            self._fill_detail()
+            on_open()
         else:
             box.pack_forget()
         self.set_text(control, ("⌄" if opened else "›") + " " + label)
@@ -2170,27 +2170,10 @@ class SettingsWindow:
     # ----- 模型智商 -------------------------------------------------------------------------
     def _iq(self, page):
         import aa_iq
-        import grok_iq
         import model_iq
         tk, S = self.tk, self.S
-        self.heading(page, "模型智商", "各榜单按原始分数独立排名，每家展示最高分模型。同系列同分时优先新版。")
-        self.section(page, "编程分来源", "AI Stupid Level · 近 24 小时编程分，或 LiveBench 公开榜")
-        box = self.card(page)
-        self.iq_key = tk.StringVar()
-        self.iq_key.trace_add("write", lambda *_: self.update_footer())
-        self.iq_built = None
-        self.form(box, ((self.iq_key, "ASL 订阅 Key", "可选，仅保存在本机", True),))
-        line = tk.Frame(box, bg=view.SURFACE)
-        line.pack(fill="x", pady=(S(10), 0))
-        self.button(line, "获取 ASL Key", lambda: os.startfile(model_iq.SIGNUP)).pack(side="left")  # type: ignore[attr-defined]
-        self.button(line, "立即读取", self.iq_refresh, "primary").pack(side="left", padx=S(8))
-        self.iq_message = tk.StringVar()
-        self.label(line, "", 9, view.INK_2, textvariable=self.iq_message).pack(side="left", padx=S(8))
-        self.iq_info = self.para(box, "", 9, view.INK_3)
-        self.iq_info.pack(anchor="w", fill="x", pady=(S(8), 0))
-        self.para(box, "每 3 小时自动检查。没有 24 小时内的 ASL 编程榜时自动使用 LiveBench 编程分。", 9, view.INK_3).pack(
-            anchor="w", fill="x", pady=(S(2), 0))
-        self.section(page, "Artificial Analysis（可选）", "每 6 小时读取，面板单独显示 AA 智能指数")
+        self.heading(page, "模型智商", "悬停面板只显示 AA 智能指数。")
+        self.section(page, "Artificial Analysis（AA）", "每 6 小时读取一次")
         aa = self.card(page)
         self.aa_key = tk.StringVar()
         self.form(aa, ((self.aa_key, "AA API Key", "留空不变，保存时使用系统加密", True),))
@@ -2206,34 +2189,28 @@ class SettingsWindow:
         self.aa_lines = self.para(aa, "", 9, view.INK_2)
         self.aa_lines.pack(anchor="w", fill="x", pady=(S(6), 0))
         self.link(aa, "数据来源 · Artificial Analysis", lambda: os.startfile(aa_iq.SITE)).pack(anchor="w", pady=(S(6), 0))
-        self.section(page, "Grok 智商栏", "LiveBench · 以榜上最高分为 100%")
-        grok = self.card(page)
-        top = tk.Frame(grok, bg=view.SURFACE)
-        top.pack(fill="x")
-        self.grok_figure = self.label(top, "—", 22, view.INK, weight="bold")
-        self.grok_figure.pack(side="left")
-        words = tk.Frame(top, bg=view.SURFACE)
-        words.pack(side="left", padx=S(14))
-        self.grok_caption = self.label(words, "", 11, weight="bold")
-        self.grok_caption.pack(anchor="w")
-        self.grok_info = self.label(words, "", 9, view.INK_3)
-        self.grok_info.pack(anchor="w")
-        actions = tk.Frame(top, bg=view.SURFACE)
-        actions.pack(side="right")
-        self.button(actions, "立即读取", self.grok_refresh).pack(side="right")
-        self.grok_message = tk.StringVar()
-        self.label(actions, "", 9, view.INK_2, textvariable=self.grok_message).pack(side="right", padx=S(8))
-        self.para(grok, "此处使用 LiveBench 的加权总分。上方编程榜单独使用 Coding 一项。", 9, view.INK_3).pack(anchor="w", fill="x", pady=(S(10), 0))
-        self.link(grok, "数据来源：livebench.ai", lambda: os.startfile(grok_iq.SITE)).pack(anchor="w", pady=(S(6), 0))  # type: ignore[attr-defined]
 
-        pick = self.section(page, "全部模型的编程分")
-        self.iq_pick = self.label(pick, "", 9, view.INK_3)
-        self.iq_pick.pack(side="left", padx=S(10))
-        table = self.panel(page, padx=14, pady=10)
-        table.pack(fill="x")
-        self.iq_table = table.inner
-        source = self.link(page, "数据来源：aistupidlevel.info（AI Stupid Level）", lambda: os.startfile(model_iq.SITE))  # type: ignore[attr-defined]
-        source.pack(anchor="w", pady=(S(8), 0))
+        title = "ASL 编程榜（可选）"
+        box = self.asl_box = self.panel(page).inner
+        toggle = self.link(page, "› " + title, lambda: self._disclosure(box, toggle, title, self._fill_iq),
+                           color=view.INK_2, size=10)
+        toggle.pack(anchor="w", pady=(S(8), 0))
+        self.para(box, "仅在此页查看，不影响悬停面板。").pack(anchor="w", fill="x")
+        self.iq_key = tk.StringVar()
+        self.iq_key.trace_add("write", lambda *_: self.update_footer())
+        self.iq_built = None
+        self.form(box, ((self.iq_key, "ASL 订阅 Key", "可选，仅保存在本机", True),))
+        line = tk.Frame(box, bg=view.SURFACE)
+        line.pack(fill="x", pady=(S(10), 0))
+        self.button(line, "获取 ASL Key", lambda: os.startfile(model_iq.SIGNUP)).pack(side="left")  # type: ignore[attr-defined]
+        self.button(line, "立即读取", self.iq_refresh, "primary").pack(side="left", padx=S(8))
+        self.iq_message = tk.StringVar()
+        self.label(line, "", 9, view.INK_2, textvariable=self.iq_message).pack(side="left", padx=S(8))
+        self.iq_info = self.para(box, "", 9, view.INK_3)
+        self.iq_info.pack(anchor="w", fill="x", pady=(S(8), 0))
+        self.link(box, "数据来源 · AI Stupid Level", lambda: os.startfile(model_iq.SITE)).pack(anchor="w", pady=(S(6), 0))
+        self.iq_table = tk.Frame(box, bg=view.SURFACE)
+        self.iq_table.pack(fill="x", pady=(S(12), 0))
 
     def iq_refresh(self):
         if not hasattr(self.app, "refresh_model_iq"):
@@ -2270,66 +2247,34 @@ class SettingsWindow:
             self.commands.put(("aa", text))
         threading.Thread(target=worker, name="aa-manual", daemon=True).start()
 
-    def grok_refresh(self):
-        if not hasattr(self.app, "refresh_grok_iq"):
-            return
-        self.grok_message.set("正在读取…")
-
-        def worker():
-            try:
-                text = self.app.refresh_grok_iq()
-            except Exception as error:
-                text = "读取失败：" + type(error).__name__
-            self.commands.put(("grok", text))
-        threading.Thread(target=worker, name="grok-iq-manual", daemon=True).start()
-
-    def _fill_iq(self, rebuild=True):
-        import grok_iq
-        import model_iq
-        tk, S = self.tk, self.S
-        state = getattr(self.app, "grok_iq", None)
-        _label, figure, caption, unit = grok_iq.column(state)
-        info = []
-        if state is not None and state.release:
-            info.append(f"榜单 {state.release}")
-        if state is not None and state.fetched_at:
-            info.append("上次读取 " + time.strftime("%m-%d %H:%M", time.localtime(state.fetched_at)) +
-                        (f"（{state.synced_from} 同步）" if getattr(state, "synced_from", "") else ""))
-        if state is not None and state.error:
-            info.append(state.error)
-        caption = f"{grok_iq.CAPTION} / {caption}" if caption else grok_iq.CAPTION     # room here for both models
-        for widget, text in ((self.grok_figure, figure + unit), (self.grok_caption, caption),
-                             (self.grok_info, " · ".join(info) or "尚未读取")):
-            if widget.cget("text") != text:
-                widget.configure(text=text)
-        if not hasattr(self.app, "model_iq_status"):
-            return
-        status = self.app.model_iq_status()
-        self.set_text(self.iq_info, status["info"])
+    def _fill_iq(self):
         if hasattr(self.app, "aa_status"):
             aa = self.app.aa_status()
             self.set_text(self.aa_info, aa["aa_info"])
             rows = aa["aa_models"][:5]
             text = "\n".join(f"{r['rank']}.  {r['name']}   {r['score']}" for r in rows)
-            self.set_text(self.aa_lines, ("编程 / 智能 · 前五名\n" + text) if rows else "")
-        pick = "面板 · " + ("、".join(model_iq.short_name(n) for n in status["default"]) or "—")
-        if self.iq_pick.cget("text") != pick:
-            self.iq_pick.configure(text=pick)
-        signature = (status["fallback"], tuple((m.name, m.provider, m.score) for m in status["models"]))
-        if rebuild and self.iq_built != signature:
+            self.set_text(self.aa_lines, (f"编程 / 智能 · 前 {len(rows)} 名\n" + text) if rows else "")
+        if not self.asl_box.master.winfo_manager() or not hasattr(self.app, "model_iq_status"):
+            return
+        import model_iq
+        S = self.S
+        status = self.app.model_iq_status()
+        self.set_text(self.iq_info, status["info"])
+        signature = tuple((m.name, m.provider, m.score) for m in status["models"])
+        if self.iq_built != signature:
             self.iq_built = signature
             for child in self.iq_table.winfo_children():
                 child.destroy()
             models = status["models"]
             if not models:
-                self.label(self.iq_table, "正在等待读取编程榜，也可点“立即读取”。", 10, view.INK_3).grid(row=0, column=0, sticky="w")
+                self.label(self.iq_table, "暂无 ASL 编程分，点击“立即读取”获取。", 10, view.INK_3).grid(row=0, column=0, sticky="w")
                 return
             for column, title in enumerate(("#", "模型", "厂商", "编程分")):
                 self.label(self.iq_table, title, 9, view.INK_3).grid(row=0, column=column, sticky="w", padx=(0, S(14)), pady=(0, S(4)))
             self.iq_table.columnconfigure(1, weight=1)
             for index, score in enumerate(models, 1):
                 cells = (str(index), f"{score.short}  ({score.name})" if score.short != score.name else score.name,
-                         model_iq.provider_label(score.provider), model_iq.score_text(score, decimal=status["fallback"]))
+                         model_iq.provider_label(score.provider), model_iq.score_text(score))
                 for column, value in enumerate(cells):
                     color = view.INK if column in (1, 3) else view.INK_2
                     self.label(self.iq_table, value, 10 if column in (1, 3) else 9, color,
@@ -2480,7 +2425,7 @@ class SettingsWindow:
         return [name for name, value in self.staged().items() if self.origins.get(name, value) != value]
 
     def pending(self) -> list[str]:
-        labels = {"herdr": "herdr 适配", "startup": "开机自启", "summary": "任务命名", "iq:key": "智商 API Key"}
+        labels = {"herdr": "herdr 适配", "startup": "开机自启", "summary": "任务命名", "iq:key": "ASL 订阅 Key"}
         changed, seen = [], set()
         for name in self.changed_keys():
             if name.startswith("source:"):
@@ -2646,7 +2591,7 @@ class SettingsWindow:
                                                       self.vars["summary"].get()))
         group("startup", "开机自启", ["startup"], self.app.toggle_startup)
         if hasattr(self.app, "save_model_iq"):
-            group("iq", "智商设置", ["iq:key"], lambda: self.app.save_model_iq(self.iq_key.get(), None))
+            group("iq", "ASL 订阅", ["iq:key"], lambda: self.app.save_model_iq(self.iq_key.get(), None))
         if hasattr(self.app, "save_preferences"):
             group("herdr", "herdr 适配", ["herdr"], lambda: self.app.save_preferences({"herdr": bool(self.vars["herdr"].get())}))
         group("mimo", "手动套餐", ["mimo:" + name for name in getattr(self, "mimo_fields", {})], self._save_mimo_manual)
@@ -2741,9 +2686,6 @@ class SettingsWindow:
                     self._fill_iq()
                 elif command[0] == "aa":
                     self.aa_message.set(command[1])
-                    self._fill_iq()
-                elif command[0] == "grok":
-                    self.grok_message.set(command[1])
                     self._fill_iq()
                 elif command[0] == "account":
                     _, key, account, note = command

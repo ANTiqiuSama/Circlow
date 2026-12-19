@@ -2,14 +2,14 @@
 
 AI Stupid Level re-benchmarks frontier models around the clock and publishes a
 0-100 score per model. Use its 24 h coding board with a subscribed Data API key,
-or a separate, explicitly labelled LiveBench coding board. Circlow limits itself
+or a board synchronized from another device. Circlow limits itself
 to 10 ASL calls a day. This module reads at most
 AUTO_CALLS_PER_DAY times a day on its own (every READ_SECONDS), keeps the rest
 for "立即读取" in the settings, counts every call on disk so restarts do not
 spend extra calls, and stops for the day on HTTP 429.
 
 Terms: anywhere the data is shown, cite aistupidlevel.info as the source.
-The settings page links it; the panel line is short and opens that page.
+The optional settings section links to the source.
 """
 from __future__ import annotations
 
@@ -149,7 +149,7 @@ def maker(score: ModelScore) -> str:
     (aliases folded: moonshot is Kimi), else the name's family; a model of
     unknown family counts as a maker of its own."""
     label = provider_label(score.provider).lower()
-    label = {"open ai": "openai", "google deepmind": "google", "x.ai": "xai", "x-ai": "xai",
+    label = {"open ai": "openai", "google deepmind": "google", "x.ai": "xai", "x-ai": "xai", "spacexai": "xai",
              "z.ai": "glm", "moonshot ai": "kimi", "alibaba cloud": "qwen"}.get(label, label)
     if label:
         return label
@@ -202,30 +202,6 @@ def ranked(scores: list[ModelScore], running: list[str] | None = None,
 
 def hover_models(state: IqState | None, running: list[str] | None = None) -> list[tuple[ModelScore, bool]]:
     return ranked(state.scores(), running) if state else []
-
-
-def coding_board(state: IqState | None, livebench, now: float) -> tuple[list[ModelScore], str, float]:
-    """Pick one coherent board for the whole line. Never combine their scores,
-    cache LiveBench as a 24h reading or export it to an older ASL-only client."""
-    fetched = getattr(state, "fetched_at", 0.0)
-    scores = state.scores() if state else []
-    old = now - fetched >= STALE_SECONDS or getattr(state, "board", "") == "legacy"
-    if not any(valid_score(m.score) is not None for m in scores):
-        scores = []
-    checked = getattr(livebench, "coding_checked_at", 0.0)
-    coding = getattr(livebench, "coding", None)
-    if isinstance(coding, dict) and coding and (not scores or (old and (checked >= fetched or now - checked < STALE_SECONDS))):
-        table = []
-        for name, value in coding.items():
-            points = valid_score(value)
-            if isinstance(name, str) and name.strip() and points is not None:
-                model = ModelScore(name, name, "", points)
-                model.provider = maker(model)
-                table.append(model)
-        if table:
-            table.sort(key=lambda m: -m.score)
-            return table, "LiveBench" + (" · 旧" if now - checked >= STALE_SECONDS else ""), checked
-    return scores, "ASL · 旧" if old and scores else "", fetched
 
 
 def hover_line(scores: list[ModelScore], running: list[str] | None = None, *, decimal: bool = False,

@@ -147,6 +147,15 @@ struct PanelView: View {
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(Palette.text)
                 .lineLimit(1)
+            if model.sharedReset {
+                Text(model.quotaReset)
+                    .font(.system(size: 12))
+                    .monospacedDigit()
+                    .foregroundStyle(Palette.text2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .help("官方预告 · 5h 限额和周额度同时重置")
+            }
             Spacer(minLength: 8)
             if !store.online {
                 Text("连接中 · 旧数据").font(.caption).foregroundStyle(.orange).help(store.connectionText)
@@ -276,7 +285,7 @@ struct Insight: Equatable, Identifiable {
     var urgent = false
     var scores: [IntelScore] = []
 
-    /// Keep the two most pressing messages. Each benchmark has its own row so a
+    /// Keep the two most pressing messages. Reserve one score row so a
     /// forecast and a reset notice can never displace the scores.
     static func list(_ model: PanelModel) -> [Insight] {
         var out: [Insight] = []
@@ -316,17 +325,13 @@ struct Insight: Equatable, Identifiable {
             out.append(Insight(id: "banner", symbol: "info.circle.fill", color: Palette.text3, text: model.banner))
         }
         var visible = Array(out.prefix(2))
-        func addScores(id: String, symbol: String, source: String, values: [IntelScore]) {
-            guard !values.isEmpty else { return }
-            let scores = Array(values.prefix(2))
-            let text = scores.map { "\($0.name) \($0.score)" }.joined(separator: " · ")
-            visible.append(Insight(id: id, symbol: symbol, color: Palette.text3,
-                                   text: source + " " + text, badge: source, scores: scores))
+        if !model.intel.isEmpty || !model.intelNote.isEmpty {
+            let scores = Array(model.intel.prefix(2))
+            let source = model.intelNote.isEmpty ? "AA 智能" : model.intelNote
+            let text = ([source] + scores.map { "\($0.name) \($0.score)" }).joined(separator: " · ")
+            visible.append(Insight(id: "iq", symbol: "chart.bar.fill", color: Palette.text3,
+                                   text: text, badge: source, scores: scores))
         }
-        addScores(id: "iq", symbol: "brain.head.profile", source: model.intelNote.isEmpty ? "智商" : model.intelNote,
-                  values: model.intel)
-        addScores(id: "aa", symbol: "chart.bar.fill",
-                  source: model.aaNote.isEmpty ? "AA 智能" : model.aaNote, values: model.aaIntel)
         return visible
     }
 }
@@ -339,7 +344,7 @@ struct InsightList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(insights.enumerated()), id: \.element.id) { index, item in
-                if !item.scores.isEmpty {
+                if item.id == "iq" {
                     ScoreRow(item: item)
                 } else {
                     HStack(spacing: 8) {

@@ -81,15 +81,15 @@ empty string, empty list and null.
   "banner": "",                     // a notice line (Codex announcement, recent report or 24 h forecast of at least 50 %)
   "banner_alert": "",               // non-empty: the banner is highlighted, this is its badge
   "intel": [{"name": "GPT-5.5", "score": "71", "color": "#…", "running": true}],
-                                    // the two best coding scores among makers usable now, one per maker
-  "intel_note": "",
-  "aa_intel": [{"name": "Model Max", "score": "61", "color": "#…", "running": false}],
-  "aa_note": "AA 智能",
-  "quota_reset": "明天 08:00 前重置",  // optional shared deadline under the readings, replaces the generic notice
+                                    // the two best AA Intelligence Index scores among usable makers, one per maker
+  "intel_note": "AA 智能",            // source or setup status when scores are unavailable
+  "quota_reset": "明天 08:00 前重置",  // an announced deadline replaces the generic notice
+  "shared_reset": false,            // true only if two windows share one deadline beside the source title
   "columns": [                      // quota windows, at most 3, then TPS
-    {"label": "2 小时 10 分", "name": "5 小时", "reset_at": 1764667800.0, "window_seconds": 18000,
+    {"label": "2 小时 10 分", "name": "每周", "reset_at": 1764667800.0, "window_seconds": 604800,
      "value": "62", "unit": "%", "fraction": 0.62,
-     "plan_label": "5h 限额", "estimate": "重置时约剩 24%", "estimate_tone": "ok", // optional, per window
+     "plan_label": "明天 08:00 前重置", "plan_hint": "周额度 · 官方预告 明天 08:00 前重置",
+     "estimate": "重置时约剩 24%", "estimate_short": "届时约剩 24%", "estimate_first": false,
      "note": "", "color": "#…", "tone": ""}   // tone: "" | active | paid | blocked | warning | low | muted | scheduled
     // label: the countdown to the reset (or the window's name when none is known);
     // name: the window's own name, omitted when it equals label;
@@ -97,6 +97,10 @@ empty string, empty list and null.
     // windows and skips muted ones. Low, muted and scheduled bars show remaining balance directly.
     // For an announced automatic Codex reset, reset_at uses the earlier of the
     // account reset and the announcement deadline. This does not change history.
+    // plan_label replaces the usual caption. With a shared reset it names the window instead.
+    // Only estimate_short is printed beside the amount. A missing string leaves no extra space.
+    // plan_hint and estimate provide full hover and accessibility text. estimate_first marks
+    // only the earliest projected runout, independent of the low balance threshold.
     // window_seconds: the window's length, omitted when unknown. The app compares `fraction` with the share of
     // the window still left: the bar's middle is an even pace, past it is to spare. No bar without both.
   ],
@@ -175,8 +179,7 @@ Sent only while the window is open. `page` echoes what the app asked for.
   },
   "iq": {
     "key_set": true,                                  // never the key itself
-    "info": "LiveBench · …",
-    "pick": "面板编程分 · …",
+    "info": "AI Stupid Level · …",
     "aa_key_set": true,
     "aa_info": "本机已配置 · …",
     "aa_models": [{"rank": "1", "name": "Model Max", "vendor": "…", "score": "— / 61"}],

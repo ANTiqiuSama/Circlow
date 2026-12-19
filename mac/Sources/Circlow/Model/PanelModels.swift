@@ -13,9 +13,8 @@ struct PanelModel: Equatable, JSONModel {
     var bannerAlert: String
     var intel: [IntelScore]
     var intelNote: String
-    var aaIntel: [IntelScore]
-    var aaNote: String
     var quotaReset: String
+    var sharedReset: Bool
     var columns: [QuotaColumn]
     var tps: QuotaColumn?
     var extra: QuotaColumn?
@@ -38,9 +37,8 @@ struct PanelModel: Equatable, JSONModel {
         bannerAlert = j["banner_alert"].string
         intel = j["intel"].list()
         intelNote = j["intel_note"].string
-        aaIntel = j["aa_intel"].list()
-        aaNote = j["aa_note"].string
         quotaReset = j["quota_reset"].string
+        sharedReset = j["shared_reset"].bool
         columns = j["columns"].list()
         tps = j["tps"].model()
         extra = j["extra"].model()
@@ -76,8 +74,10 @@ struct QuotaColumn: Equatable, ListModel {
     var name: String
     /// Per-window details for an announced reset. Empty on older engines.
     var planLabel = ""
+    var planHint = ""
     var estimate = ""
-    var estimateTone = ""
+    var estimateShort = ""
+    var estimateFirst = false
     /// When the window resets (Unix seconds), nil when unknown.
     var resetAt: Double?
     /// How long the window is, nil when unknown (its bar compares the quota with the time left).
@@ -93,8 +93,10 @@ struct QuotaColumn: Equatable, ListModel {
         label = j["label"].string
         name = j["name"].string
         planLabel = j["plan_label"].string
+        planHint = j["plan_hint"].string
         estimate = j["estimate"].string
-        estimateTone = j["estimate_tone"].string
+        estimateShort = j["estimate_short"].string
+        estimateFirst = j["estimate_first"].bool
         resetAt = j["reset_at"].double
         windowSeconds = j["window_seconds"].double
         value = j["value"].string

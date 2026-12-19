@@ -202,20 +202,15 @@ def usable_makers(tray) -> set[str]:
 
 
 def usable_intel(tray, model, now: float | None = None) -> list[dict] | None:
-    """The IQ line: the best coding score of each maker the user can use now,
-    the top INTEL_SHOWN. None leaves tray_app's line (no scores read yet)."""
-    import model_iq
+    """Show only the highest scoring usable providers, with the same AA index as Windows."""
+    import aa_iq
     import settings_view as view
-    state = getattr(tray, "iq_state", None)
     if not model.intel:
         return None
     running = {item[0] for item in model.intel if len(item) > 3 and item[3]}
-    makers = usable_makers(tray)
-    scores, name, _ = model_iq.coding_board(state, getattr(tray, "grok_iq", None), now if now is not None else time.time())
-    best = [score for score in model_iq.best_per_maker(scores) if model_iq.maker(score) in makers]
-    return [{"name": score.short, "score": model_iq.score_text(score, decimal=name.startswith("LiveBench")),
-             "color": view.GREEN if score.short in running else view.INK_2, "running": score.short in running}
-            for score in best[:INTEL_SHOWN]]
+    best, _ = aa_iq.panel(tray.aa_state, now if now is not None else time.time(), usable_makers(tray), INTEL_SHOWN)
+    return [{"name": name, "score": score, "color": view.GREEN if name in running else view.INK_2,
+             "running": name in running} for name, score, *_ in best]
 
 
 def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None) -> dict:
@@ -247,13 +242,17 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
                         "value": value, "unit": unit, "fraction": fraction, "note": note,
                         "color": hex_rgb(window_shade(model.letter, slot, remaining, pooled)),
                         "tone": model.tone_of(slot)})
-        if model.quota_plan and slot < len(model.quota_plan.rows):
-            title, estimate, tone = model.quota_plan.rows[slot]
-            columns[-1].update(plan_label=title, estimate=estimate, estimate_tone=tone)
+        plan = model.quota_plan
+        if plan and slot < len(plan.rows):
+            row = plan.rows[slot]
+            columns[-1].update(plan_label=row.heading, plan_hint=row.hint, estimate=row.estimate,
+                               estimate_short=row.compact, estimate_first=plan.urgent == slot)
     tps = None
     if model.tps_label:
-        tps = {"label": model.tps_label, "value": f"{float(model.tps or 0.0):.1f}", "unit": "tok/s",
-               "note": f"本机 {model.local_tps:.1f}" if model.local_tps is not None else ""}
+        total = f"{float(model.tps or 0.0):.1f}"
+        local = f"{model.local_tps:.1f}" if model.local_tps is not None else ""
+        tps = {"label": model.tps_label, "value": total, "unit": "tok/s",
+               "note": f"本机 {local}" if local and local != total else ""}
     extra = None
     if model.provider == "mimo" and model.today_figure is not None:
         number, unit = agent_panel.compact_usage(model.today_figure)
@@ -275,11 +274,10 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
     banner, banner_alert = panel_banner(model.banner, model.banner_alert)
     return {"provider": model.provider, "title": model.title, "color": view.monitor_color(model.provider),
             "status": model.status, "tone": tone, "tone_color": STATUS_COLORS[tone], "tokens": model.tokens_text,
-            "banner": banner, "banner_alert": banner_alert, "intel": intel, "intel_note": model.intel_note,
-            "aa_intel": [{"name": name, "score": score, "color": view.INK_2, "running": False}
-                         for name, score, *_ in model.aa_intel], "aa_note": model.aa_note,
+            "banner": banner, "banner_alert": banner_alert, "intel": intel, "intel_note": model.intel_note if intel or not model.intel else "",
             "columns": columns, "tps": tps, "extra": extra,
             "quota_reset": model.quota_plan.notice if model.quota_plan else "",
+            "shared_reset": bool(model.quota_plan and model.quota_plan.shared),
             "forecast": forecast, "forecast_tone": forecast_tone,
             "forecast_color": hex_rgb(view.TONE_COLORS[forecast_tone]),
             "hints": hints, "bubbles": bubbles, "chart": chart_view(model.burn, now)}
@@ -488,14 +486,12 @@ def sources_view(tray, now: float, chosen, pinned=()) -> dict:
 def iq_view(tray) -> dict:
     import model_iq
     status = tray.model_iq_status()
-    picks = model_iq.ranked(status["models"], makers=usable_makers(tray), limit=INTEL_SHOWN)
     models = [{"rank": str(index), "name": f"{score.short}（{score.name}）" if score.short != score.name else score.name,
-               "vendor": model_iq.provider_label(score.provider), "score": model_iq.score_text(score, decimal=status["fallback"])}
+               "vendor": model_iq.provider_label(score.provider), "score": model_iq.score_text(score)}
               for index, score in enumerate(status["models"], 1)]
     return {"key_set": bool(status["key"]), "info": status["info"],
-            "pick": "面板编程分 · " + ("、".join(item.short for item, _ in picks) or "—"),
             "models": models, **tray.aa_status(),
-            "empty": "" if models else "正在等待读取编程榜，也可点“立即读取”。"}
+            "empty": "" if models else "可配置 ASL 订阅，查看编程榜。"}
 
 
 def tasks_view(tray) -> dict:
@@ -845,11 +841,6 @@ class Engine:
         if self.panel is not None:
             try:                                  # a broken panel must not hold back the menu bar
                 model = self.tray.panel(self.panel)
-                if model and model.aa_intel:
-                    import aa_iq
-                    from dataclasses import replace
-                    aa, source = aa_iq.panel(self.tray.aa_state, now, usable_makers(self.tray), INTEL_SHOWN)
-                    model = replace(model, aa_intel=aa, aa_note=source)
                 panel = (panel_view(model, now, self.tray.snapshots.get(self.panel), usable_intel(self.tray, model, now))
                          if model is not None else None)
             except Exception:

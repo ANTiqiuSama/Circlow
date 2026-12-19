@@ -259,8 +259,7 @@ class TraySyncTests(unittest.TestCase):
 
         tray = tray_app.QuotaTray.__new__(tray_app.QuotaTray)
         tray.snapshots, tray.codex_watch, tray.codex_upkeep = {}, Watch(), Upkeep()
-        with patch.object(tray_app.model_iq, "export", return_value=None), \
-                patch.object(tray_app.grok_iq, "export", return_value=None):
+        with patch.object(tray_app.model_iq, "export", return_value=None):
             payload = tray.sync_payload(5.0)
         self.assertEqual(payload["codex_models"]["models"], ["gpt-6.3-astra"])
         tray.sync = type("S", (), {"device": "mac"})()

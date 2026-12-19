@@ -104,9 +104,22 @@ def _clock(stamp, now):
     return prefix + at.strftime("%H:%M")
 
 
+def _short_exhaustion(end, reset, now):
+    """Reuse the heading's date only when the clock unambiguously identifies it."""
+    if end - now < 60:
+        return "即将用完"
+    at = datetime.fromtimestamp(end)
+    today = datetime.fromtimestamp(now)
+    same_day = at.date() == datetime.fromtimestamp(reset).date()
+    if same_day and (at.date() == today.date() or (end - now < 86400 and at.time() < today.time())):
+        return "约 " + at.strftime("%H:%M") + " 用完"
+    day = "今天 " if at.date() == today.date() else ""
+    return day + _clock(end, now) + " 左右用完"
+
+
 def reset_plan(snapshot, windows, deadline, now, history, state):
-    """A single notice under the affected quota columns. The window list has
-    already been filtered and clamped. The history still uses the real cycle."""
+    """Put the deadline in the quota heading. Keep the full notice and estimates
+    for help and accessibility. The history still uses the real cycle."""
     if (not deadline or deadline <= now or not windows or not snapshot or snapshot.provider != "codex"
             or snapshot.stale or snapshot.held or snapshot.error or snapshot.pools
             or state not in (None, "near", "near_working")):
@@ -119,24 +132,34 @@ def reset_plan(snapshot, windows, deadline, now, history, state):
     if not affected:
         return None
     scope = "、".join(affected) + " · " if len(affected) < len(windows) else ""
-    rows = []
+    notice = _clock(deadline, now) + " 前重置"
+    shared = len(affected) > 1
+    rows, runouts = [], []
     for _, left, reset, minutes, series in windows:
-        label = names[minutes]
-        if reset != deadline:
-            label += " · " + _clock(reset, now) + " 重置"
-        estimate, tone = "", "unknown"
+        period = "5h" if minutes == 300 else "每周"
+        if reset == deadline:
+            heading = period if shared else ("5h · " if minutes == 300 else "") + notice
+            hint = names[minutes] + " · 官方预告 " + notice
+        else:
+            regular = _clock(reset, now) + " 重置"
+            heading = period + " · " + regular
+            hint = names[minutes] + " · " + regular
+        estimate, short = "", ""
         if history is not None:
             secondary = series[0] == snapshot.provider + ":secondary"
             projection = history.forecast_for(snapshot, now, secondary=secondary, deadline=deadline)
             end = projection.exhausts_at
             if projection.before_reset and end and now < end < reset:
                 estimate = "即将用完" if end - now < 60 else "预计" + _clock(end, now) + " 用完"
-                tone = projection.tone
+                short = _short_exhaustion(end, reset, now)
+                runouts.append((end, len(rows)))
             elif (balance := forecast_module.left_at_reset(projection, now, left, reset)) is not None:
-                estimate = "重置时约剩 " + percent_number(balance) + "%"
-                tone = "warn" if balance <= forecast_module.LOW_SPARE_PERCENT else "ok"
-        rows.append((label, estimate, tone))
-    return agent_panel.QuotaPlan(scope + _clock(deadline, now) + " 前重置", tuple(rows))
+                value = percent_number(balance)
+                estimate = f"重置时约剩 {value}%"
+                if value != percent_number(left):
+                    short = f"届时约剩 {value}%"
+        rows.append(agent_panel.PlanReading(heading, hint, short, estimate))
+    return agent_panel.QuotaPlan(scope + notice, tuple(rows), shared, min(runouts)[1] if runouts else None)
 
 
 def menu_summary(snapshot, now: float, history=None) -> str:

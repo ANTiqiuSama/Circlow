@@ -61,7 +61,6 @@ from tray_slots import IconSlots, REORDER_MIN_SECONDS  # noqa: F401
 import mimo_usage
 import providers as provider_registry
 import model_iq
-import grok_iq
 import aa_iq
 import aa_key
 import power_source
@@ -189,7 +188,6 @@ RESET_PATH = DATA_DIR / "codex_reset.json"
 RESET_AUDIT_PATH = DATA_DIR / "codex_reset_history.jsonl"
 IQ_STATE_PATH = DATA_DIR / "model_iq.json"
 IQ_CONFIG_PATH = DATA_DIR / "model_iq_config.json"     # AI Stupid Level key + chosen models
-GROK_IQ_PATH = DATA_DIR / "grok_iq.json"               # LiveBench overall for the Grok column
 AA_STATE_PATH = DATA_DIR / "aa_iq.json"                # local rankings only
 AA_KEY_PATH = DATA_DIR / "aa_key.bin"                  # DPAPI on Windows, Keychain on macOS
 # Providers whose quota resets raise a Windows notification.
@@ -294,7 +292,6 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         self.reset_outlook = reset_watch.load(RESET_PATH) if reset_watch.ENABLED else None
         self.iq_state = model_iq.load_state(IQ_STATE_PATH)
         self.iq_config = model_iq.load_config(IQ_CONFIG_PATH)
-        self.grok_iq = grok_iq.load_state(GROK_IQ_PATH)
         self.aa_state = aa_iq.load_state(AA_STATE_PATH)
         self.aa_lock = threading.Lock()
         self.aa_wake = threading.Event()
@@ -598,7 +595,6 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         # Highlight the active model only if it wins its maker's slot.
         running = [data["display_model"]] if data.get("display_tps") is not None and data.get("display_model") else []
         intel, intel_note = self.panel_intel(now, running)
-        aa_intel, aa_note = aa_iq.panel(getattr(self, "aa_state", None), now)
         forecast, forecast_tone = self.headline_forecast(provider)
         hint_data = agent_hints.context(work)
         advisor = getattr(self, "hint_advisor", None)
@@ -616,7 +612,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             plan_tokens = max((count for count in (mimo_tracker().tokens_today(now),
                                                    snapshot.today_count if snapshot and snapshot.today_date == today else None)
                                if count is not None), default=None)
-        column_iq = grok_iq.column(getattr(self, "grok_iq", None)) if provider == "grok" else ()
+        column_iq = aa_iq.grok_column(getattr(self, "aa_state", None), now) if provider == "grok" else ()
         return agent_panel.PanelModel(provider, PROVIDERS.get(provider, provider_letter(provider)), data.get("label", provider),
                                       status, tuple(quota), None if provider == "gemini" else data.get("display_tps") or 0.0, tuple(bubbles[:agent_panel.MAX_BUBBLES]),
                                       tone, banner, forecast, forecast_tone, today_used,
@@ -628,7 +624,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                                       quota_names=tuple(window[0] for window in windows),
                                       quota_resets=tuple(window[2] for window in windows),
                                       quota_minutes=tuple(window[3] for window in windows),
-                                      plan_tokens=plan_tokens, aa_intel=aa_intel, aa_note=aa_note, quota_plan=plan)
+                                      plan_tokens=plan_tokens, quota_plan=plan)
 
     def open_session(self, key: str) -> None:
         """A click on a bubble: open its session where the user can answer
@@ -1206,38 +1202,28 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         later = f" · 48h {outlook.prob_48}%" if outlook.prob_48 is not None else ""
         return f"全局重置预测：{mark}24h {outlook.prob_24}%{later}（{outlook.source}）"
 
-    # ----- model IQ (AI Stupid Level) -------------------------------------------------
+    # ----- model scores ---------------------------------------------------------------
     def panel_intel(self, now: float, running: list[str] | None = None) -> tuple[tuple, str]:
-        """Rank only within the chosen board, with a visible source on fallback."""
-        state, config = getattr(self, "iq_state", None), getattr(self, "iq_config", None) or {}
-        live = getattr(self, "grok_iq", None)
-        scores, name, _ = model_iq.coding_board(state, live, now)
+        """The hover score always has the same meaning, including after a failed refresh."""
+        state = getattr(self, "aa_state", None)
+        scores, label = aa_iq.panel(state, now, running=running)
         if scores:
-            return model_iq.hover_line(scores, running, decimal=name.startswith("LiveBench")), name
-        if getattr(live, "coding_error", ""):
-            return (), "暂无读数"
-        return (), "读取中" if live or model_iq.effective_key(config) else "未设置"
-
-    def refresh_grok_iq(self, now: float | None = None) -> str:
-        """Read LiveBench for the Grok column now (the IQ loop, or the settings button)."""
-        now = now or time.time()
-        with self.iq_lock:
-            grok_iq.read(self.grok_iq, now)
-            grok_iq.save_state(GROK_IQ_PATH, self.grok_iq)
-        log.info("grok iq: %s release %s%s", grok_iq.score_text(self.grok_iq.score),
-                 self.grok_iq.release or "-", f" ({self.grok_iq.error})" if self.grok_iq.error else "")
-        self.update_ui()
-        return self.grok_iq.error or "已读取"
+            return scores, label
+        if state and state.error:
+            return (), "AA 读取失败"
+        if state and state.rows:
+            return (), "暂无 AA 智能指数"
+        configured = getattr(self, "aa_saved", False) or os.environ.get(aa_iq.ENV_KEY, "").strip()
+        return (), "AA 读取中" if configured else "设置 AA API Key"
 
     def model_iq_status(self) -> dict:
         now = time.time()
         state, config = self.iq_state, self.iq_config
-        live = getattr(self, "grok_iq", None)
-        models, name, checked = model_iq.coding_board(state, live, now)
-        fallback = name.startswith("LiveBench")
-        info = [f"{name} · {live.coding_release}" if fallback else name or "AI Stupid Level",
+        models, checked = state.scores(), state.fetched_at
+        old = models and (state.board == "legacy" or now - checked >= model_iq.STALE_SECONDS)
+        info = ["ASL · 旧" if old else "AI Stupid Level",
                 model_iq.elapsed_text(checked, now) + ("检查" if checked else "")]
-        if not fallback and state.synced_from:
+        if state.synced_from:
             info.append(state.synced_from + " 同步")
         if model_iq.effective_key(config):
             info.append(f"ASL 今日请求 {model_iq.calls_today(state, now)} / {model_iq.DAILY_LIMIT}")
@@ -1245,14 +1231,12 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                 info.append(f"已使用 {model_iq.ENV_KEY}")
             if state.error:
                 info.append(state.error)
-        if (fallback or not models) and getattr(live, "coding_error", ""):
-            info.append("LiveBench " + live.coding_error)
         return {"key": config.get("key", ""), "env_key": bool(os.environ.get(model_iq.ENV_KEY)),
                 "shown": config.get("shown"), "models": models, "fetched": model_iq.elapsed_text(checked, now),
-                "fetched_at": checked, "remaining": model_iq.remaining_today(state, now), "fallback": fallback,
+                "fetched_at": checked, "remaining": model_iq.remaining_today(state, now),
                 "calls": model_iq.calls_today(state, now), "error": state.error,
                 "info": " · ".join(info), "default": model_iq.default_selection(models),
-                "synced_from": "" if fallback else state.synced_from}
+                "synced_from": state.synced_from}
 
     def save_model_iq(self, key: str, shown: list[str] | None, *, wake: bool = True) -> None:
         model_iq.save_config(IQ_CONFIG_PATH, key, shown)
@@ -1268,19 +1252,15 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         """Manual read from the settings page; spends one of the day's calls."""
         key = model_iq.effective_key(self.iq_config)
         now = time.time()
-        error = ""
-        if key:
-            with self.iq_lock:
-                if model_iq.remaining_today(self.iq_state, now) <= 0:
-                    error = "ASL 今日读取额度已用完"
-                else:
-                    if not self.iq_state.attempted_at or now - self.iq_state.attempted_at >= 30:
-                        model_iq.read(self.iq_state, key, now)
-                        model_iq.save_state(IQ_STATE_PATH, self.iq_state)
-                    error = self.iq_state.error
-        if (error or not key) and (not self.iq_state.models or now - self.iq_state.fetched_at >= model_iq.STALE_SECONDS):
-            self.refresh_grok_iq()
-            return error or self.grok_iq.coding_error or f"✓ LiveBench · {len(self.grok_iq.coding)} 个模型"
+        if not key:
+            return "请先配置 ASL 订阅 Key"
+        with self.iq_lock:
+            if model_iq.remaining_today(self.iq_state, now) <= 0:
+                return "ASL 今日读取额度已用完"
+            if not self.iq_state.attempted_at or now - self.iq_state.attempted_at >= 30:
+                model_iq.read(self.iq_state, key, now)
+                model_iq.save_state(IQ_STATE_PATH, self.iq_state)
+            error = self.iq_state.error
         self.update_ui()
         return error or f"✓ 已读取 {len(self.iq_state.models)} 个模型"
 
@@ -1299,8 +1279,6 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                         log.info("model iq read: %d models%s", len(self.iq_state.models),
                                  f" ({self.iq_state.error})" if self.iq_state.error else "")
                         self.update_ui()
-            if grok_iq.due(getattr(self, "grok_iq", None), now):
-                self.refresh_grok_iq(now)
             self.iq_wake.wait(600)
             if self.stop_event.is_set():
                 break
@@ -1309,7 +1287,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         """Safe for the settings channel: never return the credential."""
         state = getattr(self, "aa_state", None) or aa_iq.AAState()
         saved = bool(getattr(self, "aa_saved", False))
-        info = ["已使用 " + aa_iq.ENV_KEY if os.environ.get(aa_iq.ENV_KEY) else "本机已配置" if saved else "可选"]
+        info = ["已使用 " + aa_iq.ENV_KEY if os.environ.get(aa_iq.ENV_KEY) else "本机已配置" if saved else "尚未配置 AA API Key"]
         if state.fetched_at:
             info += [time.strftime("%m-%d %H:%M", time.localtime(state.fetched_at)) + " 读取",
                      f"{len(state.rows)} 个模型", f"智能 {len(state.scores('intelligence'))} 个",
@@ -1629,8 +1607,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
 
     def sync_payload(self, now: float) -> dict:
         """What this device shares: its quota readings, its own hourly output
-        totals, the weekly ledger, (Windows) the names of the Codex models it is
-        offered, and Luma Center's hardware readings. Numbers and names only."""
+        totals, the weekly ledger, AI Stupid Level scores, (Windows) the names of
+        the Codex models it is offered, and Luma Center's hardware readings."""
         usage, ledger = getattr(self, "usage", None), getattr(self, "weekly", None)
         payload = {"label": sync_hub.device_label(), "platform": sys.platform, "sent_at": now,
                    "snapshots": sync_hub.snapshot_payload(dict(self.snapshots)),
@@ -1640,14 +1618,11 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         luma = sync_hub.luma_status(now)
         if luma:
             payload["luma"] = luma
-        # The model IQ scores read here (AI Stupid Level, LiveBench), so a
-        # device without its own key, or between its reads, shows them too.
+        # Only AI Stupid Level scores are shared. AA rankings stay on this device.
         with self.__dict__.setdefault("iq_lock", threading.Lock()):
-            iq, grok = model_iq.export(getattr(self, "iq_state", None)), grok_iq.export(getattr(self, "grok_iq", None))
+            iq = model_iq.export(getattr(self, "iq_state", None))
         if iq:
             payload["iq"] = iq
-        if grok:
-            payload["grok_iq"] = grok
         watch = getattr(self, "codex_watch", None)
         models = watch.models(now) if watch is not None else None
         if models:
@@ -1683,28 +1658,24 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             self.update_ui()
 
     def merge_synced_iq(self, payloads: dict, me: str) -> bool:
-        """Take the newest model IQ results the other devices read (later
-        than the ones here) and save them; True when any was taken."""
-        taken = []
+        """Save a newer AI Stupid Level reading from another device, if any."""
         with self.__dict__.setdefault("iq_lock", threading.Lock()):
-            state, grok = getattr(self, "iq_state", None), getattr(self, "grok_iq", None)
+            state = getattr(self, "iq_state", None)
+            if state is None:
+                return False
+            source = None
             for device, record in payloads.items():
                 if device == me or not isinstance(record, dict):
                     continue
                 payload = record.get("payload") or {}
                 label = str(payload.get("label") or device)
-                if state is not None and model_iq.adopt(state, payload.get("iq"), label):
-                    taken.append(("model iq", label))
-                if grok is not None and grok_iq.adopt(grok, payload.get("grok_iq"), label):
-                    taken.append(("grok iq", label))
-            names = {name for name, _ in taken}
-            if "model iq" in names:
-                model_iq.save_state(IQ_STATE_PATH, state)
-            if "grok iq" in names:
-                grok_iq.save_state(GROK_IQ_PATH, grok)
-        for name, label in taken:
-            log.info("sync: %s from %s", name, label)
-        return bool(taken)
+                if model_iq.adopt(state, payload.get("iq"), label):
+                    source = label
+            if source is None:
+                return False
+            model_iq.save_state(IQ_STATE_PATH, state)
+        log.info("sync: model iq from %s", source)
+        return True
 
     def sync_status(self) -> str:
         sync = getattr(self, "sync", None)

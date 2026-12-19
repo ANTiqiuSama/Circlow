@@ -126,12 +126,19 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.assertEqual(model.quota_resets, (due,))
         self.assertIn("预计剩 48%", model.forecast)
         self.assertNotIn("可多用", model.forecast)
-        self.assertEqual(model.quota_plan.rows, (("周额度", "重置时约剩 48%", "ok"),))
+        self.assertEqual(len(model.quota_plan.rows), 1)
+        reading = model.quota_plan.rows[0]
+        self.assertEqual(reading.heading, model.quota_plan.notice)
+        self.assertIn("周额度 · 官方预告", reading.hint)
+        self.assertEqual((reading.estimate, reading.compact), ("重置时约剩 48%", "届时约剩 48%"))
         self.assertEqual((model.banner, model.banner_alert), ("", ""))
         wire = mac_engine.panel_view(model, NOW)
         self.assertEqual((wire["forecast"], wire["banner"], wire["columns"][0]["estimate"]),
                          ("", "", "重置时约剩 48%"))
         self.assertIn("前重置", wire["quota_reset"])
+        self.assertFalse(wire["shared_reset"])
+        self.assertEqual(wire["columns"][0]["plan_label"], wire["quota_reset"])
+        self.assertEqual(wire["columns"][0]["estimate_short"], reading.compact)
         self.assertEqual(model.burn.series[0].reset_at, due)
         self.assertEqual(mac_engine.panel_view(model, NOW)["columns"][0]["reset_at"], due)
         self.assertIn("预告", self.tray.menu_reset("codex"))
@@ -164,9 +171,9 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.chart(replace(item, provider="claude"))
         model = self.tray.panel("codex")
         self.assertEqual(model.quota_resets, (NOW+600, NOW+900))
-        self.assertIn("5h 限额 · ", model.quota_plan.rows[0][0])
+        self.assertIn("5h 限额 · ", model.quota_plan.rows[0].hint)
         self.assertIn("周额度 · ", model.quota_plan.notice)
-        self.assertEqual([row[1] for row in model.quota_plan.rows], ["", ""])   # no history
+        self.assertEqual([row.estimate for row in model.quota_plan.rows], ["", ""])   # no history
         self.assertIsNone(self.tray.panel("claude").quota_plan)
         self.assertEqual(self.tray.panel("claude").quota_resets, (NOW+600, NOW+86000))
         self.assertEqual([s.reset_at for s in model.burn.options if s.key.startswith("codex")], [NOW+600, NOW+900])
@@ -176,7 +183,7 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.assertEqual((low.quota_names, low.quota_minutes, low.quota_resets), (("每周",), (10080,), (NOW+300,)))
         self.assertEqual(low.tone_of(0), "low")
         self.assertIn("5分钟", low.forecast)
-        self.assertEqual(low.quota_plan.rows[0][0], "周额度")
+        self.assertEqual(low.quota_plan.rows[0].heading, low.quota_plan.notice)
 
     @patch("time.time", return_value=NOW)
     def test_announcement_is_shared_once_and_each_window_has_its_own_projection(self, _clock):
@@ -189,10 +196,12 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.chart(item)
         card = self.tray.panel("codex")
         rows = card.quota_plan.rows
-        self.assertEqual([r[0] for r in rows], ["5h 限额", "周额度"])
-        self.assertIn(time.strftime("%H:%M", time.localtime(NOW+27*60)), rows[0][1])
-        self.assertIn("用完", rows[0][1])
-        self.assertEqual(rows[1][1], "重置时约剩 9%")
+        self.assertEqual([r.heading for r in rows], ["5h", "每周"])
+        self.assertTrue(card.quota_plan.shared)
+        self.assertEqual(card.quota_plan.urgent, 0)
+        self.assertIn(time.strftime("%H:%M", time.localtime(NOW+27*60)), rows[0].estimate)
+        self.assertIn("用完", rows[0].estimate)
+        self.assertEqual(rows[1].estimate, "重置时约剩 9%")
         self.assertNotIn("周额度", card.quota_plan.notice)
         self.assertEqual(len(card.burn.series), 1)
         live = replace(card.burn.series[0], idle=False, rate=20)
@@ -207,8 +216,10 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
                 return draw_text(draw, xy, text, *args, **kw)
             with patch.object(panel.ImageDraw.ImageDraw, "text", record):
                 scene.render(scale)
-            for expected in ("官方预告", card.quota_plan.notice, rows[0][1], rows[1][1]):
+            for expected in (card.quota_plan.notice, rows[0].compact, rows[1].compact):
                 self.assertEqual(words.count(expected), 1)
+            self.assertNotIn("官方预告", words)
+            self.assertNotIn("周额度", words)
             self.assertNotIn(card.forecast, words)
             self.assertNotIn("超前", "".join(words))
             self.assertEqual(sum("用完" in text for text in words), 1)
@@ -217,6 +228,9 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.assertEqual(normal, panel.burn_sprite(card.burn, colors, 1, "claude"))
         self.assertNotEqual(normal, panel.burn_sprite(card.burn, colors, 1, "codex"))
         gear = panel.gear_center(card, scene.field.value)
+        self.assertEqual(panel.field_top(card), panel.field_top(replace(card, quota_plan=None)))
+        self.assertGreater(gear[1] - panel.GEAR_HIT, panel.PAD + panel.header_offset(card) + 18)
+        self.assertFalse(scene.over_gear((gear[0], panel.field_top(card) - 24)))
         scene.step(1, gear, True, False)
         self.assertIn(("settings",), scene.step(1.1, gear, False, False))
         for bad in (replace(item, stale=True), replace(item, held=True), replace(item, error="offline"),

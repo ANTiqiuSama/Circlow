@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Model scores. Keep the coding boards separate because their scores use different scales.
+/// Only the AA Intelligence Index feeds the hover panel.
 struct IQPage: View {
     let model: IQModel
 
@@ -8,23 +8,8 @@ struct IQPage: View {
         VStack(alignment: .leading, spacing: 20) {
             PageTitle("模型智商")
 
-            SectionCard(title: "编程分来源") {
-                NoteText("优先读取近 24 小时的 AI Stupid Level（ASL）编程榜，需有效订阅或设备同步。缺少新读数时自动使用 LiveBench。",
-                         color: Palette.text2, font: .system(size: 13))
-                HStack(spacing: 16) {
-                    Link("LiveBench", destination: URL(string: "https://livebench.ai/")!)
-                    Link("AI Stupid Level", destination: URL(string: "https://aistupidlevel.info/")!)
-                    Link("获取 ASL Key ↗", destination: URL(string: "https://aistupidlevel.info/router/data-keys")!)
-                }
-                .font(.system(size: 12, weight: .medium))
-                .tint(Palette.accent)
-                IQKeyForm(source: .asl, keySet: model.keySet)
-                NoteText(model.info, color: Palette.text2)
-                NoteText(model.pick)
-            }
-
-            SectionCard(title: "Artificial Analysis（可选）") {
-                NoteText("面板单独显示 AA 智能指数。编程指数缺失时表中显示「—」。AA API Key 保存在本机的登录钥匙串中。", color: Palette.text2,
+            SectionCard(title: "Artificial Analysis（AA）") {
+                NoteText("悬停面板只显示 AA 智能指数。AA API Key 保存在本机的登录钥匙串中。", color: Palette.text2,
                          font: .system(size: 13))
                 HStack(spacing: 16) {
                     Link("AA 数据来源", destination: URL(string: "https://artificialanalysis.ai/data-api")!)
@@ -44,16 +29,28 @@ struct IQPage: View {
                 }
             }
 
-            if !model.models.isEmpty {
-                SectionCard(title: "编程分榜单") {
-                    IQTable(rows: model.models)
+            SectionCard {
+                DisclosureGroup("ASL 编程榜（可选）") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        NoteText("仅在此页查看，不影响悬停面板。", color: Palette.text2)
+                        HStack(spacing: 16) {
+                            Link("AI Stupid Level", destination: URL(string: "https://aistupidlevel.info/")!)
+                            Link("获取 ASL Key ↗", destination: URL(string: "https://aistupidlevel.info/router/data-keys")!)
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .tint(Palette.accent)
+                        IQKeyForm(source: .asl, keySet: model.keySet)
+                        NoteText(model.info, color: Palette.text2)
+                        if !model.models.isEmpty {
+                            IQTable(rows: model.models, scoreTitle: "编程分")
+                        } else {
+                            NoteText(model.empty)
+                        }
+                    }
+                    .padding(.top, 10)
                 }
-            } else if !model.empty.isEmpty {
-                Text(model.empty)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Palette.text3)
-                    .frame(maxWidth: .infinity, minHeight: 80)
-                    .glassCard(radius: 16)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Palette.text)
             }
         }
     }
@@ -93,7 +90,7 @@ private struct IQKeyForm: View {
 
     private var keyField: some View {
         let name = source == .aa ? "AA API Key" : "ASL 订阅 Key"
-        return SecureField(name, text: $key, prompt: Text(name + (keySet ? "（已保存）" : "（可选）")))
+        return SecureField(name, text: $key, prompt: Text(name + (keySet ? "（已保存）" : "")))
             .fieldWell()
             .frame(minWidth: 190, maxWidth: 420)
             .onSubmit(saveKey)
@@ -138,7 +135,7 @@ private struct IQKeyForm: View {
 
 private struct IQTable: View {
     let rows: [IQRow]
-    var scoreTitle = "分数"
+    let scoreTitle: String
 
     var body: some View {
         Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 0) {
