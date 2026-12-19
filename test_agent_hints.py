@@ -265,15 +265,39 @@ class PanelHintTests(unittest.TestCase):
         field = 120
         self.assertEqual(agent_panel.hint_height(base), 0)
         heights = [agent_panel.panel_height(model, field) for model in (base, one, two)]
-        self.assertEqual(heights[1] - heights[0], agent_panel.HINT_LINE + 8)
+        self.assertEqual(heights[1] - heights[0], agent_panel.HINT_LINE)
         self.assertEqual(heights[2] - heights[1], 2 * agent_panel.HINT_LINE + agent_panel.HINT_GAP)   # wraps to two lines
         self.assertNotEqual(base.header, one.header)                       # the cached card follows the height
         self.assertEqual(agent_panel._header_model(two.header).hint_space, agent_panel.hint_height(two))
         for model in (base, one, two):
             scene = agent_panel.Scene()
             scene.set_model(model, 0)
-            self.assertAlmostEqual(scene.render(1.25).height, (agent_panel.panel_height(model, scene.field.value)
+            self.assertAlmostEqual(scene.render(1.25).height, (agent_panel.panel_height(model, scene.field.value, 1.25)
                                                                + 2 * agent_panel.MARGIN) * 1.25, delta=2)
+
+    def test_gemini_bottom_follows_real_lines_without_an_empty_row(self):
+        from dataclasses import replace
+        from test_agent_tasks import panel
+        p = agent_panel
+        short = "Codex 周额度剩 9%，约 00:56 用完，预告 08:00 前重置"
+        base = replace(panel(), provider="gemini", forecast="正在积累用量，稍后给出预测")
+        for scale in (1, 1.25, 1.5, 1.75, 2):
+            for texts in ((), (short,), (short, "检查额度" * 12), ("一" * 28,)):
+                for count in (1, 2):
+                    model = replace(base, hints=tuple(("spare", "C", text) for text in texts),
+                                    forecast=base.forecast if count == 1 else "额度趋势" * 16)
+                    scene = p.Scene()
+                    scene.set_model(model, 0)
+                    image = scene.render(scale)
+                    field = scene.field.value
+                    height = p.field_top(model) + field
+                    for i, text in enumerate(texts):
+                        height += len(p._hint_lines(text, scale)) * 20 + (4 if i else 0)
+                    first = p.footer_middle(model, field, scale) - (count-1)*8.5
+                    self.assertEqual(first - height, 18)
+                    self.assertEqual(scene.height - first, 16 + (count-1)*17)
+                    self.assertAlmostEqual(image.height, (scene.height + 2*p.MARGIN)*scale, delta=2)
+                    self.assertEqual(p._header_model(model.render_header(scale)).hint_space, p.hint_height(model, scale))
 
     def test_a_line_never_starts_with_punctuation(self):
         for text in ("Claude·Lumen 屏幕图标：红斜杠已部署，点一次左屏图标验收，并决定第二页是否也加斜杠 · 4 分钟",

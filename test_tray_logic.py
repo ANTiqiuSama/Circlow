@@ -485,7 +485,8 @@ class AgentPanelTests(PanelFixture, unittest.TestCase):
         self.assertEqual((samples[0].at, samples[-1].at), (start, start + 4999 * 5))   # the whole span is kept
         self.assertEqual([s.used for s in samples[:3]], [10, 10, 11])      # each level's first and latest reading
 
-    def test_stale_source_names_when_and_why_in_the_panel(self):
+    @patch("time.time", return_value=tray_app.datetime(2026, 12, 20, 12, 0).timestamp())
+    def test_stale_source_names_when_and_why_in_the_panel(self, _clock):
         now = time.time()
         seen = now - 1800
         self.tray.snapshots['grok'] = QuotaSnapshot(
@@ -502,6 +503,9 @@ class AgentPanelTests(PanelFixture, unittest.TestCase):
         self.assertEqual(tray_app.stale_note(timeout, now), '读取超时')
         quiet = QuotaSnapshot('claude', 'Claude Code', 300, 55, 45, None, now - 2 * 86400, True, None)
         self.assertRegex(tray_app.stale_note(quiet, now), r'^显示 \d\d-\d\d \d\d:\d\d 的读数；未能读取最新额度$')
+        midnight = tray_app.datetime(2026, 12, 20, 0, 2).timestamp()
+        quiet.updated_at = midnight - 1800
+        self.assertEqual(tray_app.stale_note(quiet, midnight), '显示 12-19 23:32 的读数；未能读取最新额度')
 
     def test_exhausted_codex_switches_to_weekly_only_while_working(self):
         from pathlib import Path

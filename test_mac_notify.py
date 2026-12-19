@@ -74,6 +74,7 @@ class TrayNoticesTest(unittest.TestCase):
         import tray_app
         icons = {key: mac_menu.MacIcon(key) for key in tray_app.PROVIDERS}
         tray = tray_app.QuotaTray.__new__(tray_app.QuotaTray)
+        tray.compact_resets = False  # Exercise the Mac notification policy on Windows CI too.
         tray.icons, tray.snapshots, tray.reset_outlook = icons, {}, None
         tray.scheduler = None
         tray.update_ui = lambda: None

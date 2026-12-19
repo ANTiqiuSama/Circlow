@@ -13,7 +13,7 @@ New-Item -ItemType Directory -Force (Join-Path $root 'work') | Out-Null
 $buildInfo = Join-Path $root 'work\build_info.json'
 $commit = 'local'
 if ((Test-Path -LiteralPath (Join-Path $root '.git')) -and (Get-Command git -ErrorAction SilentlyContinue)) {
-    $revision = git -C $root rev-parse --short HEAD 2>$null
+    $revision = git -C $root describe --always --abbrev=7 --dirty=+local --match= 2>$null
     if ($revision) { $commit = $revision }
 }
 @{ commit = $commit; date = (Get-Date -Format 'yyyy-MM-dd HH:mm') } | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 $buildInfo

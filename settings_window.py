@@ -1696,6 +1696,7 @@ class SettingsWindow:
         self.detail_quota.pack(fill="x", pady=(S(4), 0))
         self.detail_quota_rows = []
         self.detail_forecast = self.para(hero.inner, size=10, color=view.INK_2)
+        self.detail_reset = self.para(hero.inner, size=9, color=view.INK_3)
         facts = tk.Frame(page, bg=view.BG)
         facts.pack(fill="x", padx=(0, S(self.MONITOR_EDGE)), pady=(S(18), S(16)))
         self.label(facts, "今日用量", 11, weight="bold").pack(anchor="w", pady=(0, S(8)))
@@ -1854,6 +1855,14 @@ class SettingsWindow:
                 self.detail_forecast.pack(fill="x", pady=(self.S(5), 0))
         elif self.detail_forecast.winfo_manager():
             self.detail_forecast.pack_forget()
+
+        notice = self.app.reset_detail(now) if provider == "codex" else ""
+        if notice:
+            self.set_text(self.detail_reset, notice)
+            if not self.detail_reset.winfo_manager():
+                self.detail_reset.pack(fill="x", pady=(self.S(5), 0))
+        elif self.detail_reset.winfo_manager():
+            self.detail_reset.pack_forget()
 
         data = self.app.performance.get("providers", {}).get(provider, {})
         store = getattr(self.app, "usage", None)

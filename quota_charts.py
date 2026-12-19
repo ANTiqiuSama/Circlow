@@ -446,6 +446,57 @@ class ChartData:
                     found.append({"provider": provider, "pool": pool, "reset_at": spare["reset_at"], "spare": spare["spare"]})
         return sorted(found, key=lambda item: item["reset_at"])
 
+    def codex_reset_hint(self, now: float) -> str:
+        """One decision for someone working elsewhere. Only a dated automatic
+        reset that advances a real window can change that decision."""
+        item = self.snapshots.get("codex")
+        if (not item or item.error or item.stale or item.held or item.pools or not item.updated_at
+                or not 0 <= now - item.updated_at <= SPARE_FRESH_SECONDS):
+            return ""
+        restored = getattr(self, "codex_restored", None)
+        if (restored and restored[1] == item.account and 0 <= now - restored[0] < 180
+                and item.display_remaining and item.display_remaining > 0):
+            return f"Codex 已恢复可用，当前剩余 {percent_number(item.display_remaining)}%"
+        due = planning_deadline(self, "codex", now)
+        if not due or due - now > 86400:
+            return ""
+        rows = summary_windows(item, now, self.history)
+        if not rows or any(left is None for _, left, *_ in rows):
+            return ""
+        when = _clock(due, now)
+        empty = [reset for _, left, reset, *_ in rows if left <= 0]
+        if empty:
+            if not any(reset and reset > due for reset in empty):
+                return ""
+            note = "，可用购买额度" if (item.credits_balance or 0) > 0 else ""
+            return f"Codex 订阅额度已用完{note}，预告 {when} 前重置"
+        # Keep a regular reset that occurs before the announcement.
+        affected = [row for row in rows if row[2] and row[2] > due and row[3] in (300, 10080)]
+        if not affected:
+            return ""
+        soon, spare = [], []
+        for _, left, _, minutes, keys in affected:
+            label = "周额度" if minutes == 10080 else "5h 额度"
+            projection = self.history.forecast_for(item, now, secondary=keys[0] == "codex:secondary",
+                                                   deadline=due) if self.history else None
+            if projection and projection.before_reset:
+                end = projection.exhausts_at
+                if end and now < end < due and end - now <= 3600:
+                    soon.append((end, f"Codex {label}剩 {percent_number(left)}%，约 {_clock(end, now)} 用完，预告 {when} 前重置"))
+                continue
+            if due - now > 3600 or minutes != 10080:
+                continue
+            estimate = forecast_module.left_at_reset(projection, now, left, due) if projection else None
+            if estimate is not None and estimate >= forecast_module.SPARE_PERCENT:
+                spare.append(f"Codex 预告 {when} 前重置，届时周额度约剩 {percent_number(estimate)}%")
+            elif estimate is None and left >= 50:
+                spare.append(f"Codex 预告 {when} 前重置，周额度现剩 {percent_number(left)}%")
+        if soon:
+            return min(soon)[1]
+        if spare and all(left > SPARE_OTHER_EMPTY for _, left, *_ in rows):
+            return spare[0]
+        return ""
+
     def spare_hints(self, now: float) -> tuple:
         """Hint rows (kind "spare", provider, text) for reset_spares: which
         quota to use first before it resets unused; at most SPARE_HINTS."""

@@ -248,6 +248,8 @@ def relaunch(*arguments: str) -> None:
 
 
 class QuotaTray(ChartData, LocalSync, IconSlots):
+    # The native Mac menu still consumes its own banner and alert protocol.
+    compact_resets = sys.platform != "darwin"
     # Class-level so test doubles built with __new__ share the same guarantees.
     ui_lock = threading.RLock()
     refresh_lock = threading.Lock()
@@ -373,6 +375,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             stamps = [resets[slot] for slot in empty]
             until = max(stamps) if all(stamp and stamp > now for stamp in stamps) else None
             back = f"{reset_distance(until, now)}后恢复" if until else "恢复时间未知"
+            if deadline and until == deadline:
+                back = f"预告在 {reset_distance(until, now)}内重置"
             if state in ("near", "near_working"):
                 values = (snapshot.remaining_percent, snapshot.secondary_remaining_percent)
                 tones = window_tones(snapshot, now, getattr(self, "history", None))
@@ -382,6 +386,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                 stamps = [resets[i] for i in shown]
                 until = max(stamps) if all(stamp and stamp > now for stamp in stamps) else None
                 reset = f"{reset_distance(until, now)}后重置" if until else "重置时间未知"
+                if deadline and until == deadline:
+                    reset = f"预告在 {reset_distance(until, now)}内重置"
                 return f"{low}，{'低额度' if low_slots else '接近用尽'}，{reset}", "warn"
             if state == "paid":
                 using = "正在用购买的额度" if self.source_working(provider) else "可用购买的额度继续"
@@ -585,10 +591,9 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         else:
             status, tone = "空闲", "idle"
         plan = reset_plan(snapshot, windows, deadline, now, self.history, state)
-        # Attach dated notices to Codex's actual quota. Other cards retain
-        # the separately identified Codex notice, never their own deadline.
+        # On Windows the top strip belongs to AA. Codex owns the deadline.
         banner, alert, codex = "", "", self.snapshots.get("codex")
-        if plan is None and reset_watch.ENABLED and codex is not None:
+        if not self.compact_resets and plan is None and reset_watch.ENABLED and codex is not None:
             outlook = getattr(self, "reset_outlook", None)
             banner = reset_watch.panel_line(outlook, now)
             alert = reset_watch.badge(outlook, now)
@@ -600,7 +605,12 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         advisor = getattr(self, "hint_advisor", None)
         rows = advisor.lookup(hint_data) if advisor is not None else agent_hints.local_hint(hint_data)
         # Quota about to reset unused comes before MiMo's idea, after a stuck session.
-        rows = [row for row in rows if row[0] == "stuck"] + list(self.spare_hints(now)) + [row for row in rows if row[0] != "stuck"]
+        quota_hints = list(self.spare_hints(now))
+        if self.compact_resets and reset_watch.ENABLED:
+            note = self.codex_reset_hint(now)
+            if note:
+                quota_hints = [("spare", "codex", note)] + [row for row in quota_hints if row[1] != "codex"][:1]
+        rows = [row for row in rows if row[0] == "stuck"] + quota_hints + [row for row in rows if row[0] != "stuck"]
         hints = tuple((kind, provider_letter(source) if source else "M", text) for kind, source, text in rows)
         today_used = plan_tokens = None
         if provider == "mimo":
@@ -682,9 +692,9 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if provider == "codex":
             now = time.time()
             outlook = getattr(self, "reset_outlook", None)
-            if reset_watch.ENABLED and reset_watch.badge(outlook, now):
+            if reset_watch.ENABLED and reset_watch.badge(outlook, now) and not reset_watch.planning_deadline(self, provider, now):
                 hint = f"{reset_watch.badge(outlook, now)} · {reset_watch.panel_line(outlook, now)}\n"
-            elif self.reset_level(now) == "high":
+            elif not self.compact_resets and self.reset_level(now) == "high":
                 hint = f"可能即将全局重置（24h {outlook.prob_24}%）\n"
         if provider == "gemini":
             return f"{quota_line(snapshot, getattr(self, 'history', None))}\n{self.menu_reset(provider)}"[:127]
@@ -754,9 +764,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             due = planned_reset(snapshot.secondary_resets_at, reset_watch.planning_deadline(self, provider, time.time()))
             kind = "预告重置" if due != snapshot.secondary_resets_at else "重置"
             resets.append(f"{window_label(snapshot.secondary_window_minutes)}{kind}：{reset_text(due)}")
-        outlook = getattr(self, "reset_outlook", None)
-        if provider == "codex" and reset_watch.ENABLED and outlook and reset_watch.badge(outlook, time.time()):
-            resets.append("Codex 公告：" + self.menu_reset_outlook())
+        if provider == "codex" and getattr(self, "reset_outlook", None) and (notice := self.reset_detail(time.time())):
+            resets.append(notice)
         sections.append(("重置", resets))
         usage = getattr(self, "usage", None)
         if usage is not None:
@@ -851,6 +860,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             # Keep account changes, accepted readings and their history in the same
             # order for direct refreshes, session updates and device sync alike.
             if switched:
+                if provider == "codex":
+                    self.codex_restored = None
                 self.account_changed(provider, current, snapshot)
             elif provider == "gemini" and current and not snapshot.error and self.history is not None:
                 def scope(item):
@@ -1181,6 +1192,10 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if not lines:
             return
         outlook = getattr(self, "reset_outlook", None)
+        if (self.compact_resets and provider == "codex" and not new.held and not old.stale and not old.error
+                and not old.held and old.display_remaining is not None and old.display_remaining <= 0
+                and new.display_remaining and new.display_remaining > 0):
+            self.codex_restored = (now, new.account)
         if provider == "codex" and outlook and outlook.last_reset_at and 0 <= now - outlook.last_reset_at < 6 * 3600:
             lines.append(f"社区已确认全局重置（{outlook.source}）")
         label = provider_registry.get(provider).label.split("（")[0]
@@ -1189,7 +1204,21 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
 
     def reset_level(self, now: float | None = None) -> str:
         outlook = getattr(self, "reset_outlook", None)
+        if self.compact_resets and not reset_watch.announced(outlook, time.time() if now is None else now):
+            return "unknown"
         return outlook.level(now) if outlook and reset_watch.ENABLED else "unknown"
+
+    def reset_detail(self, now: float) -> str:
+        outlook = getattr(self, "reset_outlook", None)
+        if not reset_watch.ENABLED or not outlook:
+            return ""
+        if badge := reset_watch.badge(outlook, now):
+            return f"{badge} · {reset_watch.panel_line(outlook, now)}"
+        if not self.compact_resets or outlook.level(now) == "unknown":
+            return ""
+        estimates = [f"{hours} 小时内 {value}%" for hours, value in ((24, outlook.prob_24), (48, outlook.prob_48))
+                     if value is not None]
+        return "社区估计提前重置的概率：" + " · ".join(estimates)
 
     def menu_reset_outlook(self) -> str:
         outlook = getattr(self, "reset_outlook", None)
@@ -1383,7 +1412,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             if ((not previous or (previous.signal_at, previous.deadline) != (outlook.signal_at, outlook.deadline))
                     and (not outlook.deadline or now < outlook.deadline)):
                 self.notify("codex", "Codex 官方预告", reset_watch.panel_line(outlook, now) + "。实际恢复以账户读数为准。")
-        elif level == "high" and getattr(self, "reset_alerted", "unknown") != "high":
+        elif not self.compact_resets and level == "high" and getattr(self, "reset_alerted", "unknown") != "high":
             message = f"社区预测 24 小时内全局重置概率 {outlook.prob_24}%（{outlook.source}）。"
             if remaining is not None and remaining < 30:
                 message += f"当前仅剩 {remaining:.0f}%，可考虑等重置后再大量使用。"

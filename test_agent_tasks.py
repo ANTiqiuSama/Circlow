@@ -376,16 +376,22 @@ def panel(*bubbles):
 
 
 class SceneTests(unittest.TestCase):
-    def test_burn_chart_sits_between_bubbles_and_footer(self):
+    def test_burn_chart_sits_above_bubbles_and_is_independent_of_their_height(self):
         model = panel(bubble("a"), bubble("b"))
         scene = agent_panel.Scene()
         scene.set_model(model, 0)
         field = scene.field.value
-        self.assertGreater(agent_panel.chart_top(model, field), agent_panel.field_top(model) + field)
-        # Field plate ends 4 below the field, the chart plate starts 4 above the chart: keep them apart.
-        self.assertGreaterEqual((agent_panel.chart_top(model, field) - 4) - (agent_panel.field_top(model) + field + 4), 8)
-        self.assertGreater(agent_panel.footer_middle(model, field) - 8,
-                           agent_panel.chart_top(model, field) + agent_panel.CHART_H + agent_panel.chart_extra_for(model) + 4)
+        top = agent_panel.chart_top(model, field)
+        self.assertEqual(top, agent_panel.chart_top(model, field + 200))
+        bottom = top + agent_panel.CHART_H + agent_panel.chart_extra_for(model) + 2
+        self.assertGreaterEqual(agent_panel.field_top(model) - 6 - bottom, 8)
+        self.assertGreater(agent_panel.footer_middle(model, field) - 8, agent_panel.field_top(model) + field + 4)
+        self.assertIsNone(scene.body_at(scene.bodies["a"].x, bottom - 10))
+        taller = agent_panel.replace(model, chart_padding=30)
+        y = scene.bodies["a"].y
+        scene.set_model(taller, 1)
+        self.assertEqual(scene.bodies["a"].y, y + 30)
+        self.assertEqual(scene.body_at(scene.bodies["a"].x, y + 30), "a")
         self.assertLess(agent_panel.footer_middle(model, field) + 10, agent_panel.panel_height(model, field))
         for scale in (1, 1.25, 1.5):
             self.assertIsNotNone(scene.render(scale))
@@ -542,6 +548,7 @@ class SceneTests(unittest.TestCase):
         opening = settle_time(scene, 0.0, (80, 100))
         scene.set_model(model("grok", "X", 20, 300), 10.0)
         switching = settle_time(scene, 10.0, (20, 300))
+        self.assertGreater(switching, 0.1)  # a snap used to pass both upper bounds
         self.assertLess(switching, opening * 0.5)
         self.assertLess(switching, 0.4)
         fresh = agent_panel.Scene()                          # a new opening counts up at the easy pace again
@@ -686,6 +693,46 @@ class BarBaseTests(unittest.TestCase):
     """A header bar fills from the left, its middle an even pace."""
 
     NOW = 1_000_000.0
+
+    @patch("time.time", return_value=NOW)
+    def test_switch_retargets_both_visible_lengths_and_numbers(self, _clock):
+        def card(key, value, share, tps):
+            return agent_panel.PanelModel(key, "C", key, "空闲", (("每周", value, ""),), tps, (),
+                                          quota_resets=(self.NOW + share * 18000,), quota_minutes=(300,))
+        scene = agent_panel.Scene()
+        scene.set_model(card("codex", 30, .6, 40), 0)
+        for i in range(1, 121):
+            scene.step(i / 60, None, False, False)
+        self.assertAlmostEqual(scene.bar_fill(0, self.NOW), .25)
+        scene.set_model(card("grok", 30, .3, 90), 2)
+        scene.step(2 + 1/60, None, False, False)
+        bar = scene.bar_fill(0, self.NOW)
+        self.assertTrue(.25 < bar < .5)
+        self.assertTrue(40 < scene.rate.value < 90)
+        scene.set_model(card("claude", 90, .6, 120), 2 + 1/60)
+        self.assertEqual(scene.bar_fill(0, self.NOW), bar)
+        self.assertEqual(scene.meters[0].value, 30)
+        for i in range(2, 33):
+            scene.step(2 + i/60, None, False, False)
+            if i == 5:
+                self.assertAlmostEqual((scene.meters[0].value - 30) / 60,
+                                       (scene.bar_fill(0, self.NOW) - bar) / (1 - bar))
+        self.assertAlmostEqual(scene.bar_fill(0, self.NOW), 1, places=3)
+        self.assertAlmostEqual(scene.meters[0].value, 90, delta=.1)
+        narrower = card("mimo", 25, .6, 0)
+        scene.set_model(narrower, 3)
+        self.assertAlmostEqual(scene.bar_fill(0, self.NOW), 1, places=3)
+        for i in range(1, 61):
+            scene.step(3 + i/60, None, False, False)
+        start = scene.bar_fill(0, self.NOW)
+        wider = card("codex", 75, .4, 50)
+        scene.set_model(wider, 4)
+        def width(model):
+            x, end = model.columns()[0]
+            return end - x
+        self.assertAlmostEqual(start * width(narrower), scene.bar_fill(0, self.NOW) * width(wider))
+        scene.set_model(card("claude", None, .6, 0), 4.1)
+        self.assertIsNone(scene.bar_fill(0, self.NOW))
 
     def bar(self, remaining, reset, minutes=300):
         """The bar's pixels, left to right, as "fill", "spare", "tick", "base" or "" (the card)."""

@@ -53,6 +53,25 @@ def render(scene, scale):
 
 
 class PlanReadingTests(unittest.TestCase):
+    def test_gear_reserves_the_same_slot_with_or_without_a_plan(self):
+        base = replace(card(WEEK), intel_note="AA 智能", status="11 个在工作",
+                       today_tokens=86400000, today_cost=76.7)
+        for model in (base, replace(base, provider="mimo", title="Xiaomi MiMo", quota_plan=None,
+                                    today_used=1234, plan_tokens=638000)):
+            for scale in (1, 1.25, 1.5, 2):
+                scene = panel.Scene()
+                scene.set_model(model, 0)
+                words = render(scene, scale)
+                x, y = panel.gear_center(model, scene.field.value)
+                status = words[model.status][0][0]
+                self.assertLess(status[2], (x - panel.GEAR_HIT) * scale)
+                self.assertLessEqual(abs((status[1]+status[3])/2 - y*scale), 3*scale)
+                self.assertLess(words[model.tokens_text][0][0][2], status[0])
+                self.assertFalse(scene.over_gear((x, panel.METER_TOP + panel.header_offset(model) + 6)))
+                self.assertFalse(panel.over_banner(model, (x, y-panel.GEAR_HIT)))
+                scene.step(1, (x,y), True, False)
+                self.assertEqual(scene.step(1.1, (x,y), False, False), [("settings",)])
+
     def test_earlier_short_reset_and_idle_week_keep_separate_headings(self):
         model = card(replace(BOTH, resets_at=NOW + 1200), Forecast("idle", "", 0), Forecast("idle", "", 0.01))
         view = mac_engine.panel_view(model, NOW)
@@ -65,8 +84,10 @@ class PlanReadingTests(unittest.TestCase):
         scene = panel.Scene()
         scene.set_model(model, 0)
         words = render(scene, 1)
-        self.assertTrue(all(c["plan_label"] in words for c in columns))
-        self.assertFalse(any("剩" in word for word in words))
+        self.assertIn(columns[0]["plan_label"], words)
+        self.assertIn("每周 · " + columns[1]["plan_label"], words)
+        self.assertIn(model.forecast, words)
+        self.assertFalse(any("届时约剩" in word for word in words))
 
     def test_only_the_earliest_runout_is_highlighted_across_midnight(self):
         model = card(BOTH, runs_out(2400), runs_out(1200))
@@ -81,6 +102,11 @@ class PlanReadingTests(unittest.TestCase):
         words = render(scene, 1)
         self.assertEqual(words[short["estimate_short"]][0][1], panel.MUTED_TEXT)
         self.assertEqual(words[week["estimate_short"]][0][1], panel.AMBER)
+        for scale in (1, 1.25, 1.5, 2):
+            words = render(scene, scale)
+            for i, title in enumerate(("5h · 明天 00:30 前重置", "每周 · 明天 00:30 前重置")):
+                box = words[title][0][0]
+                self.assertLess(box[2], model.columns()[i+1][0] * scale)
 
     def test_stale_or_unaffected_week_retains_ordinary_countdown(self):
         for item in (replace(WEEK, stale=True), replace(WEEK, resets_at=NOW + 1200)):
@@ -91,7 +117,7 @@ class PlanReadingTests(unittest.TestCase):
             self.assertEqual(view["forecast"], "" if item.stale else model.forecast)
             scene = panel.Scene()
             scene.set_model(model, 0)
-            self.assertIn("每周 · " + reset_distance(item.resets_at, NOW), render(scene, 1))
+            self.assertIn("每周额度 · " + reset_distance(item.resets_at, NOW), render(scene, 1))
 
     def test_windows_compares_rounded_tps_even_while_the_counter_is_animating(self):
         model = card(WEEK)
@@ -101,25 +127,23 @@ class PlanReadingTests(unittest.TestCase):
         scene.set_model(replace(model, local_tps=40.4), 1)
         self.assertIn("本机 40", render(scene, 1))
 
-    def test_weekly_deadline_and_inline_estimate_fit_beside_tps_at_each_dpi(self):
+    def test_weekly_deadline_and_estimate_align_with_the_other_cards_at_each_dpi(self):
         model = card(WEEK, runs_out(1200))
-        self.assertLess(panel.field_top(model), panel.field_top(replace(model, quota_plan=None)))
+        self.assertEqual(panel.field_top(model), panel.field_top(replace(model, quota_plan=None)))
         for scale in (1, 1.25, 1.5, 2):
             with self.subTest(scale=scale):
                 scene = panel.Scene()
                 scene.set_model(model, 0)
                 words = render(scene, scale)
-                self.assertEqual(len(words["明天 00:30 前重置"]), 1)
-                self.assertFalse(any("每周" in word for word in words))
-                self.assertNotIn(model.forecast, words)
+                self.assertEqual(len(words["每周额度 · 明天 00:30 前重置"]), 1)
+                self.assertIn(model.forecast, words)
                 ((box, ink),) = words["今天 23:50 左右用完"]
                 self.assertEqual(ink, panel.AMBER)
                 left, right = panel.meter_columns(1)[0]
-                width = panel.figure("<0.1", "%", panel.TEXT, panel.SECONDARY_TEXT, scale)[0].width
-                self.assertGreater(box[0], round(left * scale) + width)
+                self.assertAlmostEqual(box[0], round(left * scale), delta=1)
                 self.assertLess(box[2], right * scale)
-                self.assertTrue(box[1] < (panel.METER_TOP + panel.FIGURE_Y - 4) * scale < box[3])
-                self.assertLess(box[3], (panel.METER_TOP + panel.BAR_MID - panel.BAR_MARK / 2) * scale)
+                self.assertGreater(box[1], (panel.METER_TOP + panel.BAR_MID + panel.BAR_H / 2) * scale)
+                self.assertLess(box[3], (panel.chart_top(model) - 4) * scale)
                 gear = panel.gear_center(model, scene.field.value)
                 scene.step(1, gear, True, False)
                 self.assertIn(("settings",), scene.step(1.1, gear, False, False))

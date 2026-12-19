@@ -52,6 +52,56 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.tray.snapshots[reading.provider] = reading
         return self.tray.burn_chart("codex", NOW)
 
+    @patch("time.time", return_value=NOW)
+    def test_windows_reset_hint_requires_a_decision_and_keeps_the_aa_row(self, _clock):
+        self.tray.compact_resets = True
+        self.tray.agents = []
+        week = QuotaSnapshot("codex", "Codex", 10080, 40, 60, NOW+6*86400, NOW, False, None)
+        self.tray.snapshots = {"codex": week, "claude": replace(codex(), provider="claude")}
+        outlook = reset_watch.ResetOutlook("source", "page", 93, 96, fetched_at=NOW, signal_at=NOW-120,
+                                          deadline=NOW+1800)
+        self.tray.reset_outlook = outlook
+        for provider in ("codex", "claude"):
+            card = self.tray.panel(provider)
+            self.assertEqual((card.banner, card.banner_alert, panel.header_offset(card)), ("", "", 32))
+            notices = [text for _, _, text in card.hints if "预告" in text]
+            self.assertEqual(len(notices), 1)
+        codex_card, claude_card = self.tray.panel("codex"), self.tray.panel("claude")
+        self.assertEqual(codex_card.hints, claude_card.hints)
+        for size in (96, 320):
+            for position in (panel.chart_top, panel.footer_middle, panel.panel_height, panel.gear_center):
+                self.assertEqual(position(codex_card, size), position(claude_card, size))
+        self.assertIn("周额度现剩 60%", self.tray.codex_reset_hint(NOW))
+        for attrs in ({"signal_at": None}, {"banked": True}, {"deadline": None}, {"deadline": NOW},
+                      {"deadline": NOW+7200}, {"fetched_at": NOW-20000}, {"last_reset_at": NOW-5}):
+            self.tray.reset_outlook = replace(outlook, **attrs)
+            self.assertEqual(self.tray.codex_reset_hint(NOW), "")
+            self.assertFalse(self.tray.panel("claude").banner)
+        self.tray.reset_outlook = outlook
+        for attrs in ({"stale": True}, {"held": True}, {"error": "offline"}, {"updated_at": NOW-7201},
+                      {"resets_at": NOW+600}, {"remaining_percent": 12}):
+            self.tray.snapshots["codex"] = replace(week, **attrs)
+            self.assertEqual(self.tray.codex_reset_hint(NOW), "")
+        self.tray.snapshots["codex"] = week
+        for i in range(7):
+            self.history.add("codex:weekly", NOW-3600+i*600, 34+i, week.resets_at)
+        self.assertIn("约剩 57%", self.tray.codex_reset_hint(NOW))
+        self.tray.snapshots["codex"] = replace(week, remaining_percent=2, used_percent=98)
+        self.assertIn("约 ", self.tray.codex_reset_hint(NOW))
+        self.assertIn("用完", self.tray.codex_reset_hint(NOW))
+        blocked = replace(week, remaining_percent=0, used_percent=100)
+        self.tray.snapshots["codex"] = blocked
+        self.assertIn("已用完", self.tray.codex_reset_hint(NOW))
+        self.tray.notify = Mock()
+        self.tray.reset_outlook = None
+        fresh = replace(week, remaining_percent=100, used_percent=0, resets_at=NOW+7*86400)
+        self.tray.snapshots["codex"] = fresh
+        self.tray.announce_resets("codex", blocked, fresh, NOW)
+        self.assertIn("恢复可用", self.tray.codex_reset_hint(NOW+1))
+        self.assertEqual(self.tray.codex_reset_hint(NOW+180), "")
+        self.tray.snapshots["codex"] = blocked
+        self.assertEqual(self.tray.codex_reset_hint(NOW+2), "")
+
     def completed_cycles(self, reading, changes, short_use=80):
         base = 0
         for i, weekly_use in enumerate(changes):
@@ -75,7 +125,7 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.assertEqual(model.quota_names, ("每周",))
         self.assertEqual(model.quota_resets, (NOW+3600,))
         self.assertEqual(model.quota_tones, ("scheduled",))
-        self.assertTrue(model.header[5][0][0].startswith("每周 · "))
+        self.assertTrue(model.header[5][0][0].startswith("每周额度 · "))
         self.assertEqual([s["tone"] for s in mac_engine.panel_view(model, NOW)["columns"]], ["scheduled"])
         self.assertEqual([w[0] for w in self.tray.window_outlooks("codex", NOW)], ["每周"])
         self.assertEqual(len(mac_menu.quota_rows(item, NOW, history=self.history)), 1)
@@ -186,7 +236,8 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.assertEqual(low.quota_plan.rows[0].heading, low.quota_plan.notice)
 
     @patch("time.time", return_value=NOW)
-    def test_announcement_is_shared_once_and_each_window_has_its_own_projection(self, _clock):
+    def test_windows_labels_both_windows_and_keeps_the_chart_and_footer(self, _clock):
+        self.tray.compact_resets = True
         self.tray.reset_outlook = reset_watch.ResetOutlook("s", "p", 50, 50, fetched_at=NOW,
                                                          signal_at=NOW-100, deadline=NOW+2700)
         item = replace(codex(9, 24), resets_at=NOW+7200)
@@ -216,20 +267,17 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
                 return draw_text(draw, xy, text, *args, **kw)
             with patch.object(panel.ImageDraw.ImageDraw, "text", record):
                 scene.render(scale)
-            for expected in (card.quota_plan.notice, rows[0].compact, rows[1].compact):
-                self.assertEqual(words.count(expected), 1)
+            for expected in ("5h · " + card.quota_plan.notice, "每周 · " + card.quota_plan.notice,
+                             rows[0].compact, rows[1].compact, card.forecast):
+                self.assertIn(expected, words)
             self.assertNotIn("官方预告", words)
-            self.assertNotIn("周额度", words)
-            self.assertNotIn(card.forecast, words)
             self.assertNotIn("超前", "".join(words))
-            self.assertEqual(sum("用完" in text for text in words), 1)
-        colors = (panel.accent("C"),)
-        normal = panel.burn_sprite(card.burn, colors, 1)
-        self.assertEqual(normal, panel.burn_sprite(card.burn, colors, 1, "claude"))
-        self.assertNotEqual(normal, panel.burn_sprite(card.burn, colors, 1, "codex"))
+            self.assertTrue(any("预告" in text and "用完" in text for text in words))
         gear = panel.gear_center(card, scene.field.value)
         self.assertEqual(panel.field_top(card), panel.field_top(replace(card, quota_plan=None)))
-        self.assertGreater(gear[1] - panel.GEAR_HIT, panel.PAD + panel.header_offset(card) + 18)
+        self.assertEqual(gear, panel.gear_center(replace(card, quota_plan=None), scene.field.value + 100))
+        self.assertEqual(gear[1], panel.PAD + panel.header_offset(card) + 9)
+        self.assertFalse(panel.over_banner(card, (gear[0], gear[1] - panel.GEAR_HIT)))
         self.assertFalse(scene.over_gear((gear[0], panel.field_top(card) - 24)))
         scene.step(1, gear, True, False)
         self.assertIn(("settings",), scene.step(1.1, gear, False, False))

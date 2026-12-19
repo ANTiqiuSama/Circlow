@@ -191,7 +191,7 @@ class TrayResetTests(unittest.TestCase):
         tray.scheduler.request.assert_called_once_with(["codex"], now, "全局重置")
         tray.notify.assert_called_once()
 
-    def test_cached_high_forecast_notifies_after_fresh_startup_read_once(self):
+    def test_windows_cached_high_forecast_is_only_shown_in_details(self):
         import tray_app
         now = time.time()
         high = ResetOutlook("s", "p", 71, 81, now - 86400, "r1", fetched_at=now)
@@ -207,11 +207,14 @@ class TrayResetTests(unittest.TestCase):
                 patch.object(tray_app.QuotaTray, "build_menu", return_value=None):
             monitor.return_value.snapshot.return_value = performance
             tray = tray_app.QuotaTray()
+            tray.compact_resets = True
             tray.notify, tray.update_ui = Mock(), Mock()
             tray.apply_reset_outlook(high, now)
             tray.apply_reset_outlook(high, now + 1)
-            self.assertEqual(tray.notify.call_count, 1)
-            self.assertEqual(tray.notify.call_args[0][1], "Codex 可能即将全局重置")
+            tray.notify.assert_not_called()
+            self.assertIn("24 小时内 71% · 48 小时内 81%", tray.reset_detail(now))
+            self.assertEqual(tray.reset_detail(now + reset_watch.STALE_SECONDS + 1), "")
+            self.assertNotEqual(tray.reset_level(now), "high")
 
     def make_tray(self):
         import tray_app
@@ -225,10 +228,10 @@ class TrayResetTests(unittest.TestCase):
         tray.reset_alerted = "unknown"
         return tray
 
-    def test_rising_edge_notifies_once_and_new_reset_refreshes(self):
-        import tray_app
-        tray_app.RESET_PATH = tray_app.Path("/tmp/cqt-reset-test.json")
+    @patch.object(reset_watch, "save")
+    def test_mac_rising_edge_notifies_once_and_new_reset_refreshes(self, _save):
         tray = self.make_tray()
+        tray.compact_resets = False
         now = time.time()
         high = ResetOutlook("s", "p", 75, 85, now - 86400, "r1", fetched_at=now)
         tray.apply_reset_outlook(high, now)

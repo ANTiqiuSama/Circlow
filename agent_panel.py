@@ -164,6 +164,10 @@ class PanelModel:
     def tone_of(self, slot: int) -> str:
         return self.quota_tones[slot] if slot < len(self.quota_tones) else ""
 
+    def columns(self):
+        return meter_columns(min(3, len(self.quota)) + (self.provider == "mimo"),
+                             self.provider != "gemini", bool(self.column_iq))
+
     def time_left_of(self, slot: int, now: float) -> float | None:
         """The share of a window's time still left (0..1), which its quota is
         measured against. None when the reset is unknown: no bar then."""
@@ -193,20 +197,33 @@ class PanelModel:
 
     @property
     def header(self) -> tuple:
+        return self.render_header(1.0)
+
+    def render_header(self, scale: float) -> tuple:
         """Static part of the panel (cached background). Quota figures, bars,
         TPS and the burn chart are drawn per frame; the reset line is cached here."""
-        def title(label):
+        def title(slot, label):
+            if self.quota_plan and slot < len(self.quota_plan.rows):
+                row = self.quota_plan.rows[slot]
+                if self.quota_plan.shared:
+                    return f"{row.heading} · {self.quota_plan.notice}"
+                if (slot < len(self.quota_minutes) and self.quota_minutes[slot] == 10080
+                        and not row.heading.startswith("每周")):
+                    period = "每周额度" if len(self.quota) == 1 else "每周"
+                    return f"{period} · {row.heading}"
+                return row.heading
             if (len(self.quota) == 1 and self.quota_names and self.quota_minutes
                     and self.quota_minutes[0] == 10080 and self.provider != "gemini"
                     and self.quota_names[0] and self.quota_names[0] != label):
-                return f"{self.quota_names[0]} · {label}"
+                period = "每周额度" if self.provider == "codex" else self.quota_names[0]
+                return f"{period} · {label}"
             return label
         return (self.letter, self.title, self.status, self.status_tone, self.tokens_text,
-                tuple((title(item[0]), item[2] if len(item) > 2 else "", self.tone_of(slot))
+                tuple((title(slot, item[0]), item[2] if len(item) > 2 else "", self.tone_of(slot))
                       for slot, item in enumerate(self.quota[:3])),
                 (self.banner, self.banner_alert, self.intel, self.intel_note),
                 (self.forecast, self.forecast_tone, self.quota_plan), self.today_label, chart_extra_for(self),
-                self.column_iq, self.tps_label, hint_height(self))
+                self.column_iq, self.tps_label, hint_height(self, scale))
 
     @property
     def tokens_text(self) -> str:
@@ -239,13 +256,14 @@ BAR_H, BAR_MARK = 4, 8
 RESET_Y = 64
 LABEL_FONT, SMALL_FONT = 12, 12
 FIGURE_FONT, FIGURE_UNIT_FONT = 26, 13      # the big figure and its unit ("%", "tok/s")
-FOOTER = 40                 # Two forecast lines plus a separate settings button.
+FOOTER_FIRST = 18           # Field bottom to the centre of the first visible line.
+FOOTER_BOTTOM = 16          # Last line centre to the card edge.
+FORECAST_LINE = 17
 CHART_AXIS = 11             # Clock row under the plot.
-CHART = 80 + CHART_AXIS     # Burn chart under the task field.
-CHART_TOP = 16              # Field bottom to chart sprite; the two plates keep an 8 px gap.
+CHART_GAP = 16              # 2 below the plot, 8 clear, 6 above the bubble field.
 CHART_H = 64 + CHART_AXIS   # Chart sprite: label row, plot and clock row.
 CHART_LABEL = 15            # Label row inside the sprite.
-HINT_FONT, HINT_LINE = 13, 24   # px: LumaCenter's tray-panel notes beside it (size, row)
+HINT_FONT, HINT_LINE = 13, 20
 HINT_TEXT_X = 22                # text after the 12 px mark, as LumaCenter lays its rows out
 HINT_GAP = 4                    # between two hint items
 HINT_ITEM_LINES = 2             # one item wraps to at most this many lines
@@ -276,8 +294,9 @@ def spare_slot(count: int, show_tps: bool = True) -> tuple[float, float] | None:
     return meter_columns(2)[1]
 
 
-def chart_top(model, field_h: float) -> float:
-    return field_top(model) + field_h + CHART_TOP
+def chart_top(model, field_h: float = 0) -> float:
+    """Anchored under the quota row even while the task field grows."""
+    return FIELD_TOP + 4 + header_offset(model)
 
 
 def chart_extra_for(model: PanelModel) -> float:
@@ -311,27 +330,32 @@ def _hint_lines(text: str, scale: float) -> tuple[str, ...]:
     return tuple(lines)
 
 
-def hint_height(model) -> float:
+def hint_height(model, scale: float = 1.0) -> float:
     """The rows' height: nothing at all without a hint, so no empty band."""
     if model.hint_space is not None:
         return model.hint_space
     items = hint_items(model)
     if not items:
         return 0.0
-    lines = sum(len(_hint_lines(text, 1.0)) for _, _, text in items)
-    return lines * HINT_LINE + (len(items) - 1) * HINT_GAP + 8
+    lines = sum(len(_hint_lines(text, scale)) for _, _, text in items)
+    return lines * HINT_LINE + (len(items) - 1) * HINT_GAP
 
 
-def footer_middle(model, field_h: float) -> float:
-    return field_top(model) + field_h + CHART + chart_extra_for(model) + hint_height(model) + 24
+@lru_cache(maxsize=64)
+def _forecast_rows(text: str, scale: float) -> tuple[str, ...]:
+    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    return tuple(forecast_lines(text or "正在积累用量，稍后给出预测", round((WIDTH - 2 * PAD - 18) * scale),
+                                ui_font(round(11 * scale)), probe))
+
+
+def footer_middle(model, field_h: float, scale: float = 1.0) -> float:
+    first = field_top(model) + field_h + FOOTER_FIRST + hint_height(model, scale)
+    return first + (len(_forecast_rows(model.forecast, scale)) - 1) * FORECAST_LINE / 2
 
 
 def gear_center(model, field_h: float) -> tuple[float, float]:
-    if model and model.quota_plan:
-        # No forecast footer here. The TPS heading has room beside it, even
-        # with local TPS below the figure and a long status above the heading.
-        return WIDTH - PAD - GEAR_RADIUS - 2, METER_TOP + header_offset(model) + LABEL_FONT / 2
-    return WIDTH - PAD - GEAR_RADIUS - 2, footer_middle(model, field_h)
+    """Always beside the status pill, independent of the forecast and chart."""
+    return WIDTH - PAD - GEAR_RADIUS - 2, PAD + header_offset(model) + 9
 
 
 def _stack_scores(model: PanelModel) -> bool:
@@ -364,11 +388,7 @@ def over_banner(model: PanelModel | None, pointer) -> bool:
 def field_top(model: PanelModel | None) -> float:
     if model is None:
         return FIELD_TOP
-    # A single planned window uses the wide meter. Its estimate fits on the
-    # same baseline as the number, so no caption space is needed below the bar.
-    if model.quota_plan and len(model.quota_plan.rows) == 1:
-        return METER_TOP + BAR_MID + 22 + header_offset(model)
-    return FIELD_TOP + 6 + header_offset(model)
+    return chart_top(model) + CHART_H + chart_extra_for(model) + CHART_GAP
 
 
 def pack(bubbles, top: float = FIELD_TOP) -> tuple[dict[str, tuple[float, float]], float]:
@@ -397,9 +417,9 @@ def field_height(bubbles) -> float:
     return pack(bubbles)[1]
 
 
-def panel_height(model: PanelModel, field: float) -> float:
-    footer = 12 if model.quota_plan else FOOTER
-    return field_top(model) + field + CHART + chart_extra_for(model) + hint_height(model) + footer + 8
+def panel_height(model: PanelModel, field: float, scale: float = 1.0) -> float:
+    lines = len(_forecast_rows(model.forecast, scale))
+    return footer_middle(model, field, scale) + (lines - 1) * FORECAST_LINE / 2 + FOOTER_BOTTOM
 
 
 # ----- motion helpers ------------------------------------------------------------
@@ -538,6 +558,7 @@ class Scene:
 
     def __init__(self):
         self.model: PanelModel | None = None
+        self.render_scale = 1.0
         self.bodies: dict[str, Body] = {}
         self.ghosts: list[Ghost] = []
         self.ripples: list[Ripple] = []
@@ -552,6 +573,8 @@ class Scene:
         self.origins: dict[str, tuple[float, float, float]] = {}
         self.homes: dict[str, tuple[float, float]] = {}
         self.meters: list[Spring] = []          # quota bars count up from zero when the panel opens
+        self.bar_origins: dict[Spring, float] = {}
+        self.bar_mix = Spring(1.0, *SWITCH_SPRING)
         self.rate = Spring(0.0, *RATE_SPRING)   # TPS figure eases between readings
         self.today_usage = Spring(0.0, *METER_SPRING)
         self.opened = 0.0
@@ -578,7 +601,7 @@ class Scene:
 
     @property
     def height(self) -> float:
-        return panel_height(self.model, self.field.value) if self.model else field_top(None) + self.field.value
+        return panel_height(self.model, self.field.value, self.render_scale) if self.model else field_top(None) + self.field.value
 
     def body_at(self, x: float, y: float) -> str | None:
         order = sorted(self.bodies.items(), key=lambda item: item[0] == self.dragging, reverse=True)
@@ -597,19 +620,39 @@ class Scene:
         first = previous_model is None
         if model != self.model:
             self.dirty = True
-        self.model = model
         if first:
             self.opened = now
         previous = self._source
         self._source = (model.provider, model.letter)
         switched = not first and previous != self._source
         values = [item[1] for item in model.quota[:3]]
+        old = self.meters
         if switched:
-            self.rate = Spring(float(model.tps or 0.0), *SWITCH_SPRING)
-        if switched or (previous_model and (previous_model.plan_tokens is None) != (model.plan_tokens is None)):
+            # Snapshot the visible lengths, even mid-switch. Two identical
+            # percentages can have very different pace bars.
+            wall = time.time()
+            before, after = previous_model.columns(), model.columns()
+            lengths = [(self.bar_fill(i, wall) or 0) * (before[i][1] - before[i][0]) for i in range(len(old))]
+            self.bar_origins = {}
+            self.bar_mix = Spring(0.0, *SWITCH_SPRING)
+            self.bar_mix.target = 1.0
+            self.rate = Spring(0.0 if previous_model.provider == "gemini" else self.rate.value, *SWITCH_SPRING)
+            self.today_usage = Spring(0.0, *SWITCH_SPRING)
+        elif previous_model and (previous_model.plan_tokens is None) != (model.plan_tokens is None):
             self.today_usage = Spring(float(model.today_figure or 0.0), *SWITCH_SPRING)
-        # Only ease updates to the same quota. An index can be recycled
-        # when a pool vanishes, a different period binds or an account switches.
+        if not first and (dy := field_top(model) - field_top(previous_model)):
+            # A caption or extra legend row moves the whole field. Keep bubbles
+            # in their local slots instead of letting them drift over the plot.
+            for body in self.bodies.values():
+                body.py.value += dy
+            for ghost in self.ghosts:
+                ghost.y += dy
+                ghost.ty += dy
+            for ripple in self.ripples:
+                ripple.y += dy
+            self.origins = {key: (x, y + dy, angle) for key, (x, y, angle) in self.origins.items()}
+        self.model = model
+        # Within one source, never roll between different pools or periods.
         def identity(item, slot):
             return (item.provider, item.quota_names[slot] if slot < len(item.quota_names) else slot,
                     item.quota_minutes[slot] if slot < len(item.quota_minutes) else None,
@@ -619,7 +662,13 @@ class Scene:
         for slot, value in enumerate(values):
             target = float(value or 0)
             spring = previous_meters.get(identity(model, slot))
-            if spring is None or (target == 0) != (spring.target == 0):
+            if switched and value is not None and not model.figure_of(slot):
+                comparable = (slot < len(old) and previous_model.quota[slot][1] is not None
+                              and not previous_model.figure_of(slot))
+                spring = Spring(old[slot].value if comparable else 0.0, *SWITCH_SPRING)
+                width = after[slot][1] - after[slot][0]
+                self.bar_origins[spring] = min(1.0, lengths[slot] / width) if comparable else 0.0
+            elif spring is None or (target == 0) != (spring.target == 0):
                 spring = Spring(0.0 if first else target, *METER_SPRING)
             spring.target = target
             self.meters.append(spring)
@@ -784,7 +833,11 @@ class Scene:
         self.gear.step(dt)
         self.gear_angle = 24 * self.gear.value
         self.field.step(dt)
-        if now - self.opened > 0.08:            # let the window fade in before the bars run
+        if now - self.opened > 0.08 or not self.bar_mix.settled:
+            self.bar_mix.step(dt)
+            if self.bar_origins and self.bar_mix.settled:
+                self.bar_origins.clear()
+                self.dirty = True
             for spring in self.meters:
                 spring.step(dt)
         self.rate.step(dt)
@@ -816,7 +869,7 @@ class Scene:
         """Something is moving: draw every frame until it rests."""
         return bool(self.dragging or self.ghosts or self.ripples or not self.field.settled or not self.rate.settled
                     or not self.gear.settled or not self.today_usage.settled or self.chart_progress < 1 or self.chart_zooming
-                    or any(not spring.settled for spring in self.meters)
+                    or not self.bar_mix.settled or any(not spring.settled for spring in self.meters)
                     or any(not spring.settled for body in self.bodies.values() for spring in body.springs))
 
     @property
@@ -835,7 +888,8 @@ class Scene:
         model = self.model
         self.dirty = False
         field_h = self.field.value
-        frame = background(model.header, round(field_h * scale), scale).copy()
+        self.render_scale = scale
+        frame = background(model.render_header(scale), round(field_h * scale), scale).copy()
         origin = round(MARGIN * scale)
 
         def at(value):
@@ -849,7 +903,7 @@ class Scene:
         cx, cy = gear_center(model, field_h)
         level = self.gear.value
         tint = tuple(round(a + (b - a) * level) for a, b in zip(MUTED_TEXT[:3], accent(model.letter)[:3])) + (255,)
-        # Just the glyph: no button plate over the footer; it lights up and turns a little under the pointer.
+        # The glyph lights up and turns a little under the pointer.
         sprite = gear(round(GEAR_RADIUS * scale), tint)
         if level > 0.02:
             sprite = sprite.rotate(-self.gear_angle, resample=Image.BICUBIC, expand=True)
@@ -917,12 +971,26 @@ class Scene:
                 blit(frame, spinner.rotate(-self.time * 300 % 360, resample=Image.BICUBIC), x, y)
         return frame
 
+    def bar_fill(self, slot: int, now: float) -> float | None:
+        model, spring = self.model, self.meters[slot]
+        if model.quota[slot][1] is None or model.figure_of(slot):
+            return None
+        start = self.bar_origins.get(spring)
+        value = spring.value if start is None else spring.target
+        if model.tone_of(slot) in ("muted", "low", "scheduled"):
+            fill = max(0.0, min(1.0, value / 100))
+        else:
+            fill = pace_bar(value, model.time_left_of(slot, now))
+        if start is None or fill is None:
+            return fill
+        return start + (fill - start) * self.bar_mix.value
+
     def _header(self, frame, model, field_h, scale, at):
         """Animated header: counting quota figures and bars, easing TPS, a sonar
         ping on the title dot while agents work, drifting shells when idle."""
         draw = ImageDraw.Draw(frame)
         meter_top = METER_TOP + header_offset(model)
-        columns = meter_columns(len(self.meters) + (model.provider == "mimo"), model.provider != "gemini", bool(model.column_iq))
+        columns = model.columns()
         now = time.time()
         for slot, ((x, end), spring, item) in enumerate(zip(columns, self.meters, model.quota[:3])):
             value = item[1]
@@ -947,12 +1015,10 @@ class Scene:
             else:
                 number = "—" if shown is None else percent_number(min(100.0, shown))
                 unit = "" if shown is None else "%"
-                if model.quota_plan and model.quota_plan.shared:
-                    unit += "  " + model.quota_plan.rows[slot].heading
                 blit_at(frame, figure(number, unit, shade, SECONDARY_TEXT if model.quota_plan else shade, scale),
                         at(x), at(meter_top + FIGURE_Y))
             left = model.time_left_of(slot, now)
-            filled = 0.0 if paid or tone in ("muted", "low", "scheduled") else pace_bar(shown, left)
+            filled = 1.0 if paid else self.bar_fill(slot, now)
             if filled is None:
                 continue
             # The fill runs from the left; the middle is an even pace, what reaches past it is to spare.
@@ -966,7 +1032,7 @@ class Scene:
                 # Show balance without a pace marker when the regular cycle no longer applies.
                 draw.rounded_rectangle((left_px, top, left_px + width, top + height), radius=height/2,
                                        fill=(56, 55, 54, 255))
-                length = min(width, max(height, round(width * (shown or 0) / 100)))
+                length = min(width, max(height, round(width * filled)))
                 if drawn:
                     draw.rounded_rectangle((left_px, top, left_px + length, top + height), radius=height/2,
                                            fill=CLAY if tone == "low" else shade)
@@ -984,7 +1050,7 @@ class Scene:
                 name = item[2] if len(item) > 2 else ""
                 offset = draw.textlength(name + " ", font=ui_font(max(1, round(SMALL_FONT * scale)), "bold")) if name else 0
                 draw.text((at(x) + offset, at(meter_top + RESET_Y)), note, font=face,
-                          fill=SPARE if filled >= PACE_EVEN else AHEAD, anchor="lt")
+                          fill=SPARE if pace_bar(value, left) >= PACE_EVEN else AHEAD, anchor="lt")
         if model.provider == "mimo":
             number, unit = compact_usage(None if model.today_figure is None else self.today_usage.value)
             blit_at(frame, figure(number, unit, accent(model.letter), SECONDARY_TEXT, scale),
@@ -1034,7 +1100,7 @@ class Scene:
         return dwell_easing((chart.now - chart.start) / 60, self.time_since(self.opened))
 
     def _chart(self, frame, model, field_h, scale, at):
-        """Burn chart below the task field; the plot draws itself left to right
+        """Burn chart above the task field; the plot draws itself left to right
         on opening. The next wider beat starts in the same moment, whatever
         span opened (30 minutes, then 2 hours, then 5 hours). Each later beat
         waits out its short rest first."""
@@ -1042,7 +1108,7 @@ class Scene:
         colors = tuple(quota_shade(s.letter or model.letter, s.slot, s.points[-1][1] if s.points else None,
                                   s.pooled if s.letter else pooled(model))
                        for s in chart.series) if chart else ()
-        sprite = burn_sprite(chart, colors, scale, model.provider if model.quota_plan else "")
+        sprite = burn_sprite(chart, colors, scale)
         left, top = round(at(PAD - 6)), round(at(chart_top(model, field_h)))
         label = round((CHART_LABEL + chart_extra(chart)) * scale)
         progress = self.chart_progress
@@ -1065,18 +1131,15 @@ class Scene:
             return
         draw = ImageDraw.Draw(frame)
         text_font = ui_font(round(HINT_FONT * scale))
-        y = chart_top(model, field_h) + CHART_H + chart_extra_for(model) + 15
+        y = field_top(model) + field_h + FOOTER_FIRST
         for kind, letter, text in items:
-            lines, room = _hint_lines(text, scale), len(_hint_lines(text, 1.0))
-            if len(lines) > room:           # wrapped differently at this scale: keep the reserved rows
-                limit = at(WIDTH - PAD) - at(PAD + HINT_TEXT_X)
-                lines = lines[:room - 1] + (forecast_text("".join(lines[room - 1:]), limit, text_font, draw),)
+            lines = _hint_lines(text, scale)
             mark = hint_mark("now" if kind == "wait" else "next", accent(letter if kind in ("wait", "spare") else "M"), scale)
             frame.alpha_composite(mark, (round(at(PAD + 2)), round(at(y) - mark.height / 2)))
             for index, line in enumerate(lines):
                 draw.text((at(PAD + HINT_TEXT_X), at(y + index * HINT_LINE)), line, font=text_font,
                           fill=TEXT if index == 0 else SECONDARY_TEXT, anchor="lm")
-            y += len(_hint_lines(text, 1.0)) * HINT_LINE + HINT_GAP
+            y += len(lines) * HINT_LINE + HINT_GAP
 
     def _bubble(self, frame, m: BubbleModel, x, y, r, scale, alpha, label=True, expanded=False, crisp=False):
         layout = round(m.radius * scale)
@@ -1715,7 +1778,7 @@ def chart_extra(chart: BurnChart | None) -> float:
 
 
 @lru_cache(maxsize=8)
-def burn_sprite(chart: BurnChart | None, colors: tuple, scale: float, planned: str = "") -> Image.Image:
+def burn_sprite(chart: BurnChart | None, colors: tuple, scale: float) -> Image.Image:
     """Burn-down chart: remaining % of every model, each in the colour of its
     header bar. The forecast is dashed, resets are faint markers."""
     px = lambda value: round(value * scale)  # noqa: E731
@@ -1751,10 +1814,8 @@ def burn_sprite(chart: BurnChart | None, colors: tuple, scale: float, planned: s
     first = min(exhausting, key=lambda item: item[0]) if exhausting else None
     row = px(CHART_LABEL / 2 + 1)
     tag_right = width - px(10)
-    # Only suppress the text already covered by the panel's quota plan.
-    # An unrelated source's forecast and all projection marks stay visible.
-    live = [s for s in chart.series if not s.idle]
-    lone = len(live) == 1 and not (planned and live[0].key.partition(":")[0] == planned)
+    # The shared overview keeps the same tag when switching tray icons.
+    lone = sum(not s.idle for s in chart.series) == 1
     if first is not None:
         # The earliest exhaustion is named in the label row, where no line runs;
         # the reset stays visible as its blue marker.
@@ -1867,7 +1928,7 @@ def hint_mark(kind: str, color: tuple, scale: float) -> Image.Image:
 
 
 def forecast_text(text: str, limit: float, face, probe) -> str:
-    """Fit the forecast line before the gear, ending with an ellipsis if cut."""
+    """Fit the line to its available width, ending with an ellipsis if cut."""
     if probe.textlength(text, font=face) <= limit:
         return text
     while text and probe.textlength(text + "…", font=face) > limit:
@@ -2139,7 +2200,7 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     model = _header_model(header)
     letter, title, status, tone, tokens, meters, (banner, alert, intel, note), _, daily, _padding, column_iq, show_tps, _hints = header
     top = field_top(model)
-    height = panel_height(model, field_h)
+    height = panel_height(model, field_h, scale)
     s = scale
     px = lambda value: round(value * s)  # noqa: E731
     content = Image.new("RGBA", (px(WIDTH), px(height)), (0, 0, 0, 0))
@@ -2148,44 +2209,35 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     right = WIDTH - PAD
     y = PAD + header_offset(model)
     draw.ellipse((px(PAD), px(y + 5), px(PAD + 8), px(y + 13)), fill=color)
-    draw.text((px(PAD + 16), px(y + 9)), title, font=ui_font(px(14), "bold"), fill=TEXT, anchor="lm")
     pill = ui_font(px(11))
     width = draw.textlength(status, font=pill) / s + 18
-    fill, ink = PILL_TONES.get(tone, (color, (31, 30, 28, 255)))
-    draw.rounded_rectangle((px(right - width), px(y), px(right), px(y + 18)), radius=px(9), fill=fill)
-    draw.text((px(right - width / 2), px(y + 9)), status, font=pill, fill=ink, anchor="mm")
+    pill_right = gear_center(model, field_h)[0] - GEAR_HIT - 3
+    token_right = pill_right - width - 8
+    token_face = ui_font(px(11), "bold")
+    title_face = ui_font(px(14), "bold")
+    room = px(token_right - PAD - 16)
+    if tokens and draw.textlength(title, font=title_face) + draw.textlength(tokens, font=token_face) + px(8) > room:
+        tokens = tokens.split(" · ")[0]
     if tokens:
-        draw.text((px(right - width - 8), px(y + 9)), tokens, font=ui_font(px(11), "bold"), fill=SECONDARY_TEXT, anchor="rm")
+        room -= draw.textlength(tokens, font=token_face) + px(8)
+    draw.text((px(PAD + 16), px(y + 9)), forecast_text(title, room, title_face, draw),
+              font=title_face, fill=TEXT, anchor="lm")
+    fill, ink = PILL_TONES.get(tone, (color, (31, 30, 28, 255)))
+    draw.rounded_rectangle((px(pill_right - width), px(y), px(pill_right), px(y + 18)), radius=px(9), fill=fill)
+    draw.text((px(pill_right - width / 2), px(y + 9)), status, font=pill, fill=ink, anchor="mm")
+    if tokens:
+        draw.text((px(token_right), px(y + 9)), tokens, font=token_face, fill=SECONDARY_TEXT, anchor="rm")
 
     y = METER_TOP + header_offset(model)
     label_font, small = ui_font(px(LABEL_FONT)), ui_font(px(SMALL_FONT))
     columns = meter_columns(len(meters) + bool(daily), bool(show_tps), bool(column_iq))
     labels = tuple(meters) + (((daily, "", ""),) if daily else ()) + (((show_tps, "", "tps"),) if show_tps else ())
     plan = model.quota_plan
-    if plan and plan.shared:
-        # One heading across both meters. The window names sit beside the
-        # corresponding percentages, so neither is mistaken for a reset time.
-        left_edge, right_edge = columns[0][0], columns[len(meters) - 1][1]
-        center = (left_edge + right_edge) / 2
-        draw.text((px(center), px(y)), plan.notice, font=label_font, fill=SECONDARY_TEXT, anchor="mt")
-        gap = draw.textlength(plan.notice, font=label_font) / (2 * s) + 8
-        mid = px(y + LABEL_FONT / 2)
-        for start, finish in ((left_edge, center - gap), (center + gap, right_edge)):
-            draw.line((px(start), mid, px(finish), mid), fill=TRACK, width=max(1, px(1)))
     for slot_index, ((x, end), (label, reset, column_tone)) in enumerate(zip(columns, labels)):
         if plan and slot_index < len(plan.rows):
             row = plan.rows[slot_index]
-            if len(plan.rows) == 1:
-                draw.text((px(x), px(y)), row.heading, font=label_font, fill=SECONDARY_TEXT, anchor="lt")
-                if row.compact:
-                    # Allow the animated figure to grow up to the widest
-                    # percentage without making its estimate jump sideways.
-                    width = max(figure(n, "%", TEXT, SECONDARY_TEXT, s)[0].width for n in ("<0.1", "100"))
-                    draw.text((px(x + 6) + width, px(y + FIGURE_Y - 1)), row.compact, font=small,
-                              fill=AMBER if plan.urgent == slot_index else MUTED_TEXT, anchor="ls")
-                continue
-            for value, pos, ink in (("" if plan.shared else row.heading, y, SECONDARY_TEXT),
-                                    (row.compact, y + RESET_Y, AMBER if slot_index == plan.urgent else MUTED_TEXT)):
+            for value, pos, ink in ((label, y, MUTED_TEXT),
+                                    (row.compact or reset, y + RESET_Y, AMBER if slot_index == plan.urgent else MUTED_TEXT)):
                 if value:
                     for size in (12, 11, 10, 9, 8):
                         face = ui_font(px(size))
@@ -2224,13 +2276,11 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     plate = {"fill": (255, 255, 255, 13)} if GLASS else {"outline": (240, 238, 230, 12), "width": max(1, round(s))}
     draw.rounded_rectangle((px(PAD - 6), px(chart_y - 4), px(right + 6), px(chart_y + CHART_H + chart_extra_for(model) + 2)), radius=px(12 if GLASS else 10),
                            **({"fill": (240, 238, 230, 6)} | plate))
-    if plan:
-        return _card(content, scale)
-    middle = footer_middle(model, field_h)
+    middle = footer_middle(model, field_h, scale)
     tint = FORECAST_TONES.get(model.forecast_tone, MUTED_TEXT)
     _trend(draw, px(PAD), px(middle), s, tint, max(1, round(s)))
     face = ui_font(px(11))
-    lines = forecast_lines(model.forecast or "正在积累用量，稍后给出预测", px(WIDTH - 2 * PAD - 48), face, draw)
+    lines = _forecast_rows(model.forecast, scale)
     for index, line in enumerate(lines):
-        draw.text((px(PAD + 18), px(middle + (index - (len(lines) - 1) / 2) * 17)), line, font=face, fill=tint, anchor="lm")
+        draw.text((px(PAD + 18), px(middle + (index - (len(lines) - 1) / 2) * FORECAST_LINE)), line, font=face, fill=tint, anchor="lm")
     return _card(content, scale)
