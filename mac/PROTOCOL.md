@@ -83,6 +83,8 @@ empty string, empty list and null.
   "intel": [{"name": "GPT-5.5", "score": "71", "color": "#…", "running": true}],
                                     // the two best coding scores among makers usable now, one per maker
   "intel_note": "",
+  "aa_intel": [{"name": "Model Max", "score": "61", "color": "#…", "running": false}],
+  "aa_note": "AA 智能",
   "columns": [                      // quota windows, at most 3, then TPS
     {"label": "2 小时 10 分", "name": "5 小时", "reset_at": 1764667800.0, "window_seconds": 18000,
      "value": "62", "unit": "%", "fraction": 0.62,
@@ -171,10 +173,13 @@ Sent only while the window is open. `page` echoes what the app asked for.
   },
   "iq": {
     "key_set": true,                                  // never the key itself
-    "info": "上次读取：… · 今日已用 3 / 20 次",
-    "pick": "空闲时横条：…",
+    "info": "LiveBench · …",
+    "pick": "面板编程分 · …",
+    "aa_key_set": true,
+    "aa_info": "本机已配置 · …",
+    "aa_models": [{"rank": "1", "name": "Model Max", "vendor": "…", "score": "— / 61"}],
     "models": [{"rank": "1", "name": "GPT-5.5", "vendor": "OpenAI", "score": "71"}],
-    "empty": "填写 API Key 后点“立即读取”…"
+    "empty": "正在等待读取编程榜…"
   },
   "tasks": {
     "herdr": true, "herdr_text": "状态：… · 3 个窗格 …",
@@ -213,7 +218,9 @@ Any command may carry `"id"`; the engine then answers with a `result`.
 | `set_summary`     | `enabled`, `url`, `model`, `key` (string; omitted or null = keep the saved key) | task naming |
 | `test_summary`    | — (`id` expected) | tests the saved task-naming endpoint; `result.text` says how it went |
 | `set_iq_key`      | `key` | the model-IQ API key |
-| `refresh_iq`      | — | read the IQ scores now |
+| `refresh_iq`      | optional `key` | save a new ASL key if supplied and refresh coding scores |
+| `set_aa_key`      | `key` | save in the login Keychain, empty string explicitly removes it |
+| `refresh_aa`      | optional `key` | save if supplied, read Artificial Analysis and reply asynchronously |
 | `mimo_login`      | — | opens the MiMo login browser window |
 | `mimo_logout`     | — | forgets the MiMo session |
 | `save_mimo_manual`| `total`, `end`, `used`, `name` | manual MiMo plan |

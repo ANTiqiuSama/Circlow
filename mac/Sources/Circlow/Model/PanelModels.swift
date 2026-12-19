@@ -13,6 +13,8 @@ struct PanelModel: Equatable, JSONModel {
     var bannerAlert: String
     var intel: [IntelScore]
     var intelNote: String
+    var aaIntel: [IntelScore]
+    var aaNote: String
     var columns: [QuotaColumn]
     var tps: QuotaColumn?
     var extra: QuotaColumn?
@@ -35,6 +37,8 @@ struct PanelModel: Equatable, JSONModel {
         bannerAlert = j["banner_alert"].string
         intel = j["intel"].list()
         intelNote = j["intel_note"].string
+        aaIntel = j["aa_intel"].list()
+        aaNote = j["aa_note"].string
         columns = j["columns"].list()
         tps = j["tps"].model()
         extra = j["extra"].model()

@@ -370,6 +370,15 @@ def make_settings_tray():
             send_command(MENU, "reload")
             return result
 
+        def save_aa_key(self, *args, **kwargs):
+            super().save_aa_key(*args, **kwargs)
+            send_command(MENU, "reload")
+
+        def refresh_aa(self, *args, **kwargs):
+            result = super().refresh_aa(*args, **kwargs)
+            send_command(MENU, "reload")
+            return result
+
         def save_mimo_manual(self, *args, **kwargs):
             result = super().save_mimo_manual(*args, **kwargs)
             send_command(MENU, "refresh", providers=["mimo"])
@@ -956,6 +965,12 @@ def handle_menu_command(tray, command: dict, now: float | None = None) -> str | 
             tray.iq_state = model_iq.load_state(tray_app.IQ_STATE_PATH)
             tray.grok_iq = grok_iq.load_state(tray_app.GROK_IQ_PATH)
         tray.iq_wake.set()
+        if hasattr(tray, "aa_wake"):
+            import aa_iq
+            with tray.aa_lock:
+                tray.aa_saved = None
+                tray.aa_state = aa_iq.load_state(tray_app.AA_STATE_PATH)
+            tray.aa_wake.set()
     elif name == "test-notify":
         tray.test_notification()                  # from the menu bar process: the path a real notice takes
     elif name in ("restart", "quit"):

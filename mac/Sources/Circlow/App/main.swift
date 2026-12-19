@@ -8,11 +8,39 @@ if CommandLine.arguments.contains("--smoke") {
     MainActor.assumeIsolated {
         NSApplication.shared.setActivationPolicy(.accessory)
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let ok = item.button != nil && engineStateSmoke() && chartSmoke() && menuSmoke()
+        let ok = item.button != nil && engineStateSmoke() && chartSmoke() && menuSmoke() && insightSmoke()
         NSStatusBar.system.removeStatusItem(item)
         print(ok ? "SwiftUI menu bar smoke passed" : "SwiftUI menu bar smoke failed")
         exit(ok ? 0 : 1)
     }
+}
+
+@MainActor
+private func insightSmoke() -> Bool {
+    var panel = PanelModel(JSON(any: [
+        "banner": "Codex 重置", "banner_alert": "官方预告", "forecast": "预计剩余 1%",
+        "hints": [["kind": "stuck", "text": "等待确认"]],
+        "intel_note": "LiveBench · 旧",
+        "aa_note": "AA 编程 · 旧", "aa_intel": [["name": "Opus", "score": "81"], ["name": "Astra", "score": "79"]],
+        "intel": [["name": "Astra", "score": "95"], ["name": "Opus", "score": "94"], ["name": "Gemini", "score": "93"]]
+    ]))
+    let rows = Insight.list(panel)
+    guard rows.count == 4, rows.first?.id == "banner", rows[1].urgent, rows[2].id == "iq", rows[3].id == "aa",
+          rows[2].badge == "LiveBench · 旧", rows[2].scores.map(\.score) == ["95", "94"],
+          rows[3].badge == "AA 编程 · 旧", rows[3].scores.map(\.score) == ["81", "79"] else { return false }
+    panel.aaIntel = []
+    panel.intelNote = ""
+    guard Insight.list(panel).last?.badge == "智商" else { return false }
+    panel.intel = []
+    guard Insight.list(panel).count == 2 else { return false }
+    let iq = IQModel(JSON(any: ["aa_key_set": true, "aa_info": "AA", "aa_models": [["name": "Astra", "score": "79 / 85"]]]))
+    guard iq.aaKeySet, !iq.keySet, iq.aaInfo == "AA", iq.aaModels.first?.score == "79 / 85", iq.models.isEmpty
+    else { return false }
+    let refresh = Cmd.refreshIQ(.aa, key: "example")
+    let clear = Cmd.setIQKey("", source: .aa)
+    return refresh["cmd"] as? String == "refresh_aa" && refresh["key"] as? String == "example"
+        && Cmd.refreshIQ(.aa)["key"] == nil && Cmd.refreshIQ(.asl)["cmd"] as? String == "refresh_iq"
+        && clear["cmd"] as? String == "set_aa_key" && clear["key"] as? String == ""
 }
 
 @MainActor

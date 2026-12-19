@@ -1087,13 +1087,13 @@ class ModelIqTrayTests(unittest.TestCase):
                 self.assertIn("已读取 5", tray.refresh_model_iq())
                 intel, note = tray.panel_intel(time.time())
                 self.assertEqual([item[0] for item in intel], ["GPT-5.6 Sol", "Opus 4.7", "Gemini 3 Pro"])
-                running = tray.panel_intel(time.time(), ["claude-sonnet-4-5"])[0]                # left: the model in use
+                running = tray.panel_intel(time.time(), ["claude-sonnet-4-5"])[0]
                 self.assertEqual([(item[0], item[3]) for item in running],
-                                 [("Sonnet 4.5", True), ("GPT-5.6 Sol", False), ("Gemini 3 Pro", False)])
-                intel, _ = tray.panel_intel(time.time(), ["claude-sonnet-4-5"])     # the TPS model leads
-                self.assertEqual(intel[0], ("Sonnet 4.5", "66", "ok", True))
+                                 [("GPT-5.6 Sol", False), ("Opus 4.7", False), ("Gemini 3 Pro", False)])
+                intel, _ = tray.panel_intel(time.time(), ["claude-opus-4-7"])
+                self.assertEqual(intel[1], ("Opus 4.7", "72", "ok", True))
                 tray.iq_state.blocked_day, tray.iq_state.error = model_iq.utc_day(time.time()), "今日免费额度已用完"
-                self.assertEqual(tray.panel_intel(time.time() + 40 * 3600)[1], "")     # last result, no quota note
+                self.assertEqual(tray.panel_intel(time.time() + 40 * 3600)[1], "ASL · 旧")
                 self.assertTrue(tray.panel_intel(time.time() + 40 * 3600)[0])
                 self.assertFalse(tray.iq_wake.is_set())          # same key: no extra call
                 self.assertEqual(tray.model_iq_status()["calls"], 1)

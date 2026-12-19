@@ -1,23 +1,26 @@
-"""How close Grok 4.7 is to the smartest model, for Grok's empty middle column.
+"""LiveBench's coding scores and Grok 4.7's share of the best overall.
 
 AI Stupid Level's 24 h board does not track xAI, so this column cannot use the
 banner's coding score. It reads LiveBench's latest public release instead,
 takes that board's weighted overall (0-100, the figure LiveBench leads with)
 for every model, and shows Grok's as a share of the best one, captioned
-"Grok 4.7/<best model>". A published release does not change, so a new bundle
-on the homepage is the only reason to download the table again.
+"Grok 4.7/<best model>". The same public table has a separate Coding column.
+Keep that column usable even if the Grok row or overall weights disappear.
 """
 from __future__ import annotations
 
 import csv
 import io
 import json
+import math
 import os
 import re
 import urllib.request
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+from datetime import date
+from urllib.parse import urljoin, urlsplit
 
-from model_iq import short_name
+from model_iq import short_name, valid_score
 import app_identity
 
 SITE = "https://livebench.ai/"
@@ -40,15 +43,23 @@ class GrokIq:
     attempted_at: float = 0.0
     error: str = ""
     synced_from: str = ""     # another device's label when its read is the one kept
+    coding: dict[str, float] = field(default_factory=dict)
+    coding_release: str = ""
+    coding_script: str = ""
+    coding_checked_at: float = 0.0
+    coding_attempted_at: float | None = None
+    coding_error: str = ""
 
 
 def due(state: GrokIq | None, now: float) -> bool:
-    """Every 3 h, and at once while the leader is unknown (a cache from
-    before the comparison) so the column does not wait hours for its base."""
-    if state is None or not state.top_score:
+    """Fetch a missing local board immediately, then throttle even failed
+    checks. A synced overall doesn't include the public coding board."""
+    if state is None:
         return True
-    # A fresh result synced from another device counts as a read here too.
-    return now - state.attempted_at >= READ_SECONDS and now - state.fetched_at >= READ_SECONDS
+    last = state.coding_attempted_at
+    if last is None and state.coding:
+        last = state.coding_checked_at
+    return last is None or now - last >= READ_SECONDS
 
 
 def score_text(score: float | None) -> str:
@@ -76,23 +87,48 @@ def column(state: GrokIq | None) -> tuple[str, str, str, str]:
 
 
 def script_path(html: str) -> str | None:
-    match = re.search(r'src="(\./static/js/main\.[A-Za-z0-9]+\.js)"', html or "")
-    return match.group(1) if match else None
+    """Accept either relative or absolute URLs for the site's own bundle."""
+    for path in re.findall(r"""<script\b[^>]*?\ssrc\s*=\s*["']([^"']+)["']""", html or "", re.I):
+        url = urljoin(SITE, path)
+        if url.startswith(SITE) and re.search(r"/(?:main|index)[.-][\w.-]+\.js$", urlsplit(url).path):
+            return path
+    return None
+
+
+def _release_id(value: str) -> str:
+    """Comparable date, including older caches with YYYY-MM-DD dates."""
+    try:
+        return date.fromisoformat(value).strftime("%Y%m%d")
+    except (TypeError, ValueError):
+        return ""
 
 
 def latest_release(script: str) -> str | None:
-    """The last id in the bundle's release list (Yt=["20261014","20261025"])."""
-    match = re.search(r'Yt=\[((?:"\d{8}",?)*)\]', script or "")
-    if not match:
-        return None
-    ids = re.findall(r'"(\d{8})"', match.group(1))
-    return ids[-1] if ids else None
+    """Read date arrays independent of minification names and sort order."""
+    arrays = re.findall(r"""\[\s*['"]20\d{6}['"](?:\s*,\s*['"]20\d{6}['"])*\s*,?\s*\]""", script or "")
+    return max((_release_id(day) for array in arrays for day in re.findall(r"\d{8}", array)), default="") or None
+
+
+def _rows(csv_text: str) -> csv.DictReader:
+    reader = csv.DictReader(io.StringIO((csv_text or "").lstrip("\ufeff")))
+    reader.fieldnames = [name.strip().lower() for name in reader.fieldnames or ()]
+    return reader
+
+
+def coding_scores(csv_text: str) -> dict[str, float]:
+    """Only the explicit Coding column, independent of the overall weights."""
+    scores = {}
+    for row in _rows(csv_text):
+        model = (row.get("model") or "").strip()
+        score = valid_score(row.get("coding"))
+        if model and score is not None:
+            scores[model] = score
+    return scores
 
 
 def parse_row(csv_text: str, model_id: str = MODEL_ID) -> dict[str, str] | None:
-    reader = csv.DictReader(io.StringIO(csv_text or ""))
     wanted = (model_id or "").strip().lower()
-    for row in reader:
+    for row in _rows(csv_text):
         if (row.get("model") or "").strip().lower() == wanted:
             return {key: (value or "") for key, value in row.items()}
     return None
@@ -101,7 +137,9 @@ def parse_row(csv_text: str, model_id: str = MODEL_ID) -> dict[str, str] | None:
 def leader(csv_text: str, categories: dict) -> tuple[str, float] | None:
     """(model id, overall) of the highest-scoring model on the board."""
     best = None
-    for row in csv.DictReader(io.StringIO(csv_text or "")):
+    for row in _rows(csv_text):
+        if not (row.get("model") or "").strip():
+            continue
         score = overall({key: (value or "") for key, value in row.items()}, categories)
         if score is not None and (best is None or score > best[1]):
             best = ((row.get("model") or "").strip(), score)
@@ -124,20 +162,22 @@ def overall(row: dict[str, str], categories: dict) -> float | None:
             continue
         values = []
         for name in columns:
-            raw = row.get(str(name), "")
+            raw = row.get(str(name), row.get(str(name).lower(), ""))
             if raw is None or str(raw).strip() == "":
                 continue
             try:
-                values.append(float(raw))
+                value = float(raw)
             except (TypeError, ValueError):
                 continue
+            if math.isfinite(value):
+                values.append(value)
         if not values:
             continue
         try:
             gain = float(weights.get(category, 1.0))
         except (TypeError, ValueError):
             gain = 1.0
-        if gain <= 0:
+        if not math.isfinite(gain) or gain <= 0:
             continue
         total += gain * (sum(values) / len(values))
         weight += gain
@@ -154,40 +194,60 @@ def _get(url: str, timeout: float = 15.0) -> str:
 
 
 def read(state: GrokIq, now: float, get=None) -> GrokIq:
-    """Refresh from the public site. A failure keeps the last score."""
+    """One public table, two independent last-good results. Never stamp a
+    cached release as current when discovery of the new bundle fails."""
     get = get or _get
-    state.attempted_at = now
-    previous = state.score
+    state.attempted_at = state.coding_attempted_at = now
+    same_board = False
     try:
-        html = get(ORIGIN + "/")
-        path = script_path(html) or ""
-        if path and path == state.script and state.score is not None and state.top_score and state.release:
-            state.error = ""
-            return state
-        release = state.release
-        if path:
-            found = latest_release(get(ORIGIN + "/" + path.lstrip("./")))
-            if found:
-                release = found
-        if not release:
-            raise ValueError("no release")
-        table = get(f"{ORIGIN}/data/{release}/table.csv")
-        categories = json.loads(get(f"{ORIGIN}/data/{release}/categories.json"))
+        path = script_path(get(SITE))
+        if not path:
+            raise ValueError("no bundle")
+        current = max(_release_id(state.release), _release_id(state.coding_release))
+        if path == state.coding_script and state.coding and state.coding_release == current and current:
+            same_board = True
+            state.coding_checked_at, state.coding_error = now, ""
+            if (path == state.script and _release_id(state.release) == current
+                    and state.score is not None and state.top_score):
+                state.error = ""
+                return state
+            release = current       # e.g. retry last time's missing overall weights
+        else:
+            release = latest_release(get(urljoin(SITE, path)))
+            if not release or release < current:
+                raise ValueError("missing or older release")
+        base = f"{ORIGIN}/data/{release}"
+        table = get(f"{base}/table.csv")
+        scores = coding_scores(table)
+    except Exception as error:
+        state.error = f"读取失败：{type(error).__name__}"
+        if not same_board:
+            state.coding_error = state.error
+        return state
+
+    if scores:
+        state.coding = scores
+        state.coding_release, state.coding_script = release, path
+        state.coding_checked_at, state.coding_error = now, ""
+    elif not same_board:
+        state.coding_error = "LiveBench 暂无可用的编程分"
+
+    try:
         row = parse_row(table)
         if row is None:
             raise ValueError("model missing")
+        categories = json.loads(get(f"{base}/categories.json"))
         score = overall(row, categories)
         top = leader(table, categories)
-        if score is None or top is None:
+        if score is None or top is None or top[1] <= 0:
             raise ValueError("no score")
     except Exception as error:
-        state.score = previous
         state.error = f"读取失败：{type(error).__name__}"
         return state
     state.score = score
     state.top_model, state.top_score = top
     state.release = release
-    state.script = path or state.script
+    state.script = path
     state.fetched_at = now
     state.error = state.synced_from = ""
     return state
@@ -204,7 +264,7 @@ def export(state: GrokIq | None) -> dict | None:
 
 
 def _number(value) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
     return float(value)
 
@@ -217,6 +277,8 @@ def adopt(state: GrokIq, shared, source: str) -> bool:
     fetched, score, top = (_number(shared.get(name)) for name in ("fetched_at", "score", "top_score"))
     if fetched is None or fetched <= state.fetched_at or score is None or not top or top <= 0:
         return False
+    if _release_id(shared.get("release")) < _release_id(state.release):
+        return False
     state.score, state.top_score, state.fetched_at = score, top, fetched
     state.top_model, state.release = str(shared.get("top_model") or ""), str(shared.get("release") or "")
     state.synced_from = source
@@ -228,7 +290,14 @@ def load_state(path) -> GrokIq:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             return GrokIq()
-        return GrokIq(**{key: value for key, value in data.items() if key in GrokIq.__dataclass_fields__})
+        state = GrokIq(**{key: value for key, value in data.items() if key in GrokIq.__dataclass_fields__})
+        cached = state.coding if isinstance(state.coding, dict) else {}
+        state.coding = {k.strip(): score for k, v in cached.items()
+                        if k.strip() and (score := valid_score(v)) is not None}
+        state.coding_release = _release_id(state.coding_release)
+        state.coding_checked_at = _number(state.coding_checked_at) or 0.0
+        state.coding_attempted_at = _number(state.coding_attempted_at)
+        return state
     except (OSError, ValueError, TypeError, AttributeError):
         return GrokIq()
 

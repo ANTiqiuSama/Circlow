@@ -37,5 +37,10 @@ mimo.json
 .env.*
 !.env.example
 auth.json
+aa_key.bin
+aa_iq.json
+model_iq_config.json
+model_iq.json
+grok_iq.json
 Thumbs.db
 Desktop.ini

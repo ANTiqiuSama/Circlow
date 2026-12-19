@@ -687,6 +687,23 @@ def run_mac() -> int:
 
 
 def main() -> int:
+    if len(sys.argv) == 2 and sys.argv[1] == "--set-aa-key":
+        import aa_key
+        import getpass
+        if not sys.stdin.isatty():
+            return 2
+        try:
+            key = getpass.getpass("AA API Key: ").strip()
+            if not key:
+                return 2
+            aa_key.save(DATA_DIR / "aa_key.bin", key)
+            if aa_key.load(DATA_DIR / "aa_key.bin") == key:
+                print("AA Key 已保存并验证")
+                return 0
+        except (OSError, ValueError, EOFError):
+            pass
+        print("未能保存 AA Key")
+        return 1
     if len(sys.argv) == 2 and sys.argv[1] == "--engine":
         import mac_engine                        # the readers behind the SwiftUI app (mac/PROTOCOL.md)
         return mac_engine.run_engine()

@@ -49,8 +49,7 @@ struct PanelView: View {
     }
 
     var body: some View {
-        // Two lines at most: the card stays short.
-        let insights = Array(Insight.list(model).prefix(2))
+        let insights = Insight.list(model)
         let stats = statLine
         let tasks = store.unread(model.bubbles)
         VStack(alignment: .leading, spacing: 0) {
@@ -71,7 +70,7 @@ struct PanelView: View {
             HStack(alignment: .bottom, spacing: 8) {
                 InsightList(insights: insights)
                     .padding(.leading, 2)
-                Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 GearButton {
                     Log.debug("gear pressed")
                     actions.openSettings(.overview)
@@ -274,10 +273,10 @@ struct Insight: Equatable, Identifiable {
     var text: String
     var badge = ""
     var urgent = false
+    var scores: [IntelScore] = []
 
-    /// At most three lines, the most pressing first: an announced reset, a
-    /// stuck session, the forecast, the other hints, a plain notice, the
-    /// model scores.
+    /// Keep the two most pressing messages. Each benchmark has its own row so a
+    /// forecast and a reset notice can never displace the scores.
     static func list(_ model: PanelModel) -> [Insight] {
         var out: [Insight] = []
         let alert = !model.bannerAlert.isEmpty
@@ -315,11 +314,19 @@ struct Insight: Equatable, Identifiable {
         if !alert, !model.banner.isEmpty {
             out.append(Insight(id: "banner", symbol: "info.circle.fill", color: Palette.text3, text: model.banner))
         }
-        if !model.intel.isEmpty {
-            let text = model.intel.prefix(2).map { "\($0.name) \($0.score)" }.joined(separator: " · ")
-            out.append(Insight(id: "iq", symbol: "brain.head.profile", color: Palette.text3, text: "智商 " + text))
+        var visible = Array(out.prefix(2))
+        func addScores(id: String, symbol: String, source: String, values: [IntelScore]) {
+            guard !values.isEmpty else { return }
+            let scores = Array(values.prefix(2))
+            let text = scores.map { "\($0.name) \($0.score)" }.joined(separator: " · ")
+            visible.append(Insight(id: id, symbol: symbol, color: Palette.text3,
+                                   text: source + " " + text, badge: source, scores: scores))
         }
-        return Array(out.prefix(3))
+        addScores(id: "iq", symbol: "brain.head.profile", source: model.intelNote.isEmpty ? "智商" : model.intelNote,
+                  values: model.intel)
+        addScores(id: "aa", symbol: "chart.bar.fill",
+                  source: model.aaNote.isEmpty ? "AA 智能" : model.aaNote, values: model.aaIntel)
+        return visible
     }
 }
 
@@ -331,25 +338,71 @@ struct InsightList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(insights.enumerated()), id: \.element.id) { index, item in
-                HStack(spacing: 8) {
-                    Image(systemName: item.symbol)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(item.color)
-                        .frame(width: 15)
-                    if !item.badge.isEmpty {
-                        TintCapsule(text: item.badge, color: Palette.warning, strong: true)
+                if !item.scores.isEmpty {
+                    ScoreRow(item: item)
+                } else {
+                    HStack(spacing: 8) {
+                        Image(systemName: item.symbol)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(item.color)
+                            .frame(width: 15)
+                        if !item.badge.isEmpty {
+                            TintCapsule(text: item.badge, color: Palette.warning, strong: true)
+                        }
+                        Text(item.text)
+                            .font(.system(size: 13))
+                            .foregroundStyle(item.urgent ? item.color : (index == 0 ? Palette.text : Palette.text2))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .contentTransition(.opacity)
                     }
-                    Text(item.text)
-                        .font(.system(size: 13))
-                        .foregroundStyle(item.urgent ? item.color : (index == 0 ? Palette.text : Palette.text2))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .contentTransition(.opacity)
+                    .frame(height: 24, alignment: .leading)
+                    .help(item.text)
                 }
-                .frame(height: 24, alignment: .leading)
-                .help(item.text)
             }
         }
         .animation(.smooth(duration: 0.3), value: insights)
+    }
+}
+
+/// Let long model names shrink independently and keep both scores readable.
+private struct ScoreRow: View {
+    let item: Insight
+    @Environment(\.appActions) private var actions
+    @LocalState private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: item.symbol)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(hovering ? Palette.text : item.color)
+                .frame(width: 15)
+            TintCapsule(text: item.badge, color: Palette.text2)
+            ForEach(item.scores) { model in
+                HStack(spacing: 4) {
+                    Text(model.name)
+                        .foregroundStyle(model.running ? Palette.positive : (hovering ? Palette.text : Palette.text2))
+                        .minimumScaleFactor(0.82)
+                        .truncationMode(.middle)
+                    Text(model.score)
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(Palette.text)
+                        .fixedSize()
+                }
+            }
+        }
+        .font(.system(size: 12))
+        .lineLimit(1)
+        .contentTransition(.opacity)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 24)
+        .overlay(FirstClickTarget(action: { actions.openSettings(.iq) }, hover: { hovering = $0 }))
+        .help(item.text + "\n点击查看模型智商")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.text)
+        .accessibilityHint("打开模型智商设置")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { actions.openSettings(.iq) }
     }
 }

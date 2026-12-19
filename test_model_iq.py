@@ -58,11 +58,11 @@ class ModelIqTests(unittest.TestCase):
                          ["gpt-5.6-sol", "claude-opus-4-7-20260101", "gemini-3-pro-preview"])
         self.assertEqual(model_iq.hover_models(None), [])
 
-    def test_running_model_leads_and_the_rest_are_other_makers_best(self):
+    def test_running_model_is_highlighted_only_if_it_won(self):
         state = model_iq.IqState(models=[m.__dict__ for m in model_iq.parse(PAYLOAD)], fetched_at=DAY)
         shown = model_iq.hover_models(state, ["claude-sonnet-4.5-20260301"])
-        self.assertEqual([(m.name, live) for m, live in shown],                         # Opus is Anthropic too: left out
-                         [("claude-sonnet-4-5", True), ("gpt-5.6-sol", False), ("gemini-3-pro-preview", False)])
+        self.assertEqual([(m.name, live) for m, live in shown],
+                         [("gpt-5.6-sol", False), ("claude-opus-4-7-20260101", False), ("gemini-3-pro-preview", False)])
         already = model_iq.hover_models(state, ["gpt-5.6-sol"])    # a top model running: not listed twice
         self.assertEqual([(m.name, live) for m, live in already],
                          [("gpt-5.6-sol", True), ("claude-opus-4-7-20260101", False), ("gemini-3-pro-preview", False)])
@@ -79,11 +79,31 @@ class ModelIqTests(unittest.TestCase):
                 ("kimi-k3.1-pro", "moonshot", 93), ("kimi-k3", "kimi", 92), ("grok-5", "", 91)]
         state = model_iq.IqState(models=[model_iq.ModelScore(n, n, p, s).__dict__ for n, p, s in rows], fetched_at=DAY)
         pick = lambda running: [m.short for m, _ in model_iq.hover_models(state, running)]
-        self.assertEqual(pick(["gpt-6.2-sol"]), ["GPT-6.2 Sol", "Opus 5.5", "Gemini 4 Argon"])          # no Astra beside Sol
-        self.assertEqual(pick(["claude-fable-5-2"]), ["Fable 5.2", "GPT-6.2 Astra", "Gemini 4 Argon"])  # no Opus beside Fable
+        self.assertEqual(pick(["gpt-6.2-sol"]), ["Opus 5.5", "GPT-6.2 Astra", "Gemini 4 Argon"])
+        self.assertEqual(pick(["claude-fable-5-2"]), ["Opus 5.5", "GPT-6.2 Astra", "Gemini 4 Argon"])
         self.assertEqual(pick([]), ["Opus 5.5", "GPT-6.2 Astra", "Gemini 4 Argon"])
         makers = [model_iq.maker(s) for s in model_iq.best_per_maker(state.scores())]
         self.assertEqual(makers, ["anthropic", "openai", "google", "kimi", "xai"])         # moonshot is Kimi; grok by name
+
+    def test_new_versions_compare_raw_scores_then_numeric_version_in_the_same_family(self):
+        old = model_iq.ModelScore("a", "gpt-6.3-astra", "openai", 96.41)
+        new = model_iq.ModelScore("gpt-6-10-astra", "GPT-6.10 Astra", " OpenAI ", 96.42)
+        for score, expected in ((96.42, new), (96.41, new), (96.40, old), (None, old)):
+            new.score = score
+            for pair in ([old, new], [new, old]):
+                self.assertEqual(model_iq.ranked(pair, [old.name]), [(expected, expected is old)])
+        self.assertIsNone(model_iq.match("gpt-6.4-astra", [model_iq.ModelScore("b", "gpt-6", "openai", 90)]))
+        self.assertEqual(model_iq.match("openai/gpt-6.10-astra-xhigh", [new]), new)
+
+    def test_invalid_or_unrelated_results_cannot_clear_or_relabel_the_last_board(self):
+        state = model_iq.read(model_iq.IqState(), "test", DAY, get=lambda _: PAYLOAD)
+        for bad in (None, float("inf"), float("nan"), True, -1, 101):
+            row = {"name": "test", "currentScore": 99, "codingScore": bad}
+            model_iq.read(state, "test", DAY + 900, get=lambda _: {"data": [row]})
+            self.assertFalse(model_iq.adopt(state, {"models": [{"name": "test", "score": bad}], "fetched_at": DAY+900}, "other"))
+            self.assertEqual(state.fetched_at, DAY)
+        with self.assertRaises(ValueError):
+            model_iq.parse(dict(PAYLOAD, sort_by="combined"))
 
     def test_daily_budget_is_kept_across_restarts_and_429_stops_for_the_day(self):
         with tempfile.TemporaryDirectory() as folder:

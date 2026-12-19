@@ -2169,27 +2169,43 @@ class SettingsWindow:
 
     # ----- 模型智商 -------------------------------------------------------------------------
     def _iq(self, page):
+        import aa_iq
         import grok_iq
         import model_iq
         tk, S = self.tk, self.S
-        self.heading(page, "模型智商", "面板横条左边是正在使用的模型，右边是其他厂商编程分最高的模型（每家一个）；"
-                                       "Grok 栏显示它相对最强模型的总分。")
-        self.section(page, "面板横条", "AI Stupid Level · 近 24 小时编程分（0–100）")
+        self.heading(page, "模型智商", "各榜单按原始分数独立排名，每家展示最高分模型。同系列同分时优先新版。")
+        self.section(page, "编程分来源", "AI Stupid Level · 近 24 小时编程分，或 LiveBench 公开榜")
         box = self.card(page)
         self.iq_key = tk.StringVar()
         self.iq_key.trace_add("write", lambda *_: self.update_footer())
         self.iq_built = None
-        self.form(box, ((self.iq_key, "API Key", "asl_live_…，仅保存在本机", True),))
+        self.form(box, ((self.iq_key, "ASL 订阅 Key", "可选，仅保存在本机", True),))
         line = tk.Frame(box, bg=view.SURFACE)
         line.pack(fill="x", pady=(S(10), 0))
-        self.button(line, "获取免费 Key", lambda: os.startfile(model_iq.SIGNUP)).pack(side="left")  # type: ignore[attr-defined]
+        self.button(line, "获取 ASL Key", lambda: os.startfile(model_iq.SIGNUP)).pack(side="left")  # type: ignore[attr-defined]
         self.button(line, "立即读取", self.iq_refresh, "primary").pack(side="left", padx=S(8))
         self.iq_message = tk.StringVar()
         self.label(line, "", 9, view.INK_2, textvariable=self.iq_message).pack(side="left", padx=S(8))
         self.iq_info = self.para(box, "", 9, view.INK_3)
         self.iq_info.pack(anchor="w", fill="x", pady=(S(8), 0))
-        self.para(box, "每 3 小时自动读取一次；免费 Key 每天 10 次，自动最多用 7 次，其余留给“立即读取”。", 9, view.INK_3).pack(
+        self.para(box, "每 3 小时自动检查。没有 24 小时内的 ASL 编程榜时自动使用 LiveBench 编程分。", 9, view.INK_3).pack(
             anchor="w", fill="x", pady=(S(2), 0))
+        self.section(page, "Artificial Analysis（可选）", "每 6 小时读取，面板单独显示 AA 智能指数")
+        aa = self.card(page)
+        self.aa_key = tk.StringVar()
+        self.form(aa, ((self.aa_key, "AA API Key", "留空不变，保存时使用系统加密", True),))
+        row = tk.Frame(aa, bg=view.SURFACE)
+        row.pack(fill="x", pady=(S(10), 0))
+        self.button(row, "获取免费 Key", lambda: os.startfile(aa_iq.SIGNUP)).pack(side="left")  # type: ignore[attr-defined]
+        self.button(row, "保存并立即读取", self.aa_refresh, "primary").pack(side="left", padx=S(8))
+        self.button(row, "清除", lambda: self.aa_refresh(clear=True)).pack(side="left")
+        self.aa_message = tk.StringVar()
+        self.label(row, "", 9, view.INK_2, textvariable=self.aa_message).pack(side="left", padx=S(8))
+        self.aa_info = self.para(aa, "", 9, view.INK_3)
+        self.aa_info.pack(anchor="w", fill="x", pady=(S(8), 0))
+        self.aa_lines = self.para(aa, "", 9, view.INK_2)
+        self.aa_lines.pack(anchor="w", fill="x", pady=(S(6), 0))
+        self.link(aa, "数据来源 · Artificial Analysis", lambda: os.startfile(aa_iq.SITE)).pack(anchor="w", pady=(S(6), 0))
         self.section(page, "Grok 智商栏", "LiveBench · 以榜上最高分为 100%")
         grok = self.card(page)
         top = tk.Frame(grok, bg=view.SURFACE)
@@ -2207,8 +2223,7 @@ class SettingsWindow:
         self.button(actions, "立即读取", self.grok_refresh).pack(side="right")
         self.grok_message = tk.StringVar()
         self.label(actions, "", 9, view.INK_2, textvariable=self.grok_message).pack(side="right", padx=S(8))
-        self.para(grok, "Grok 不在 AI Stupid Level 的榜单上，所以改用 LiveBench 最新公开榜单的加权总分；"
-                        "每 3 小时检查一次，只有出现新榜单时才重新下载。", 9, view.INK_3).pack(anchor="w", fill="x", pady=(S(10), 0))
+        self.para(grok, "此处使用 LiveBench 的加权总分。上方编程榜单独使用 Coding 一项。", 9, view.INK_3).pack(anchor="w", fill="x", pady=(S(10), 0))
         self.link(grok, "数据来源：livebench.ai", lambda: os.startfile(grok_iq.SITE)).pack(anchor="w", pady=(S(6), 0))  # type: ignore[attr-defined]
 
         pick = self.section(page, "全部模型的编程分")
@@ -2224,7 +2239,7 @@ class SettingsWindow:
         if not hasattr(self.app, "refresh_model_iq"):
             return
         try:
-            self.app.save_model_iq(self.iq_key.get(), None)
+            self.app.save_model_iq(self.iq_key.get(), None, wake=False)
         except (OSError, ValueError) as error:
             self.messagebox.showerror("未能保存", str(error), parent=self.root)
             return
@@ -2237,6 +2252,23 @@ class SettingsWindow:
                 text = "读取失败：" + type(error).__name__
             self.commands.put(("iq", text))
         threading.Thread(target=worker, name="model-iq-manual", daemon=True).start()
+
+    def aa_refresh(self, clear=False):
+        if clear and not self.messagebox.askyesno("移除 AA", "清除本机保存的 AA API Key 和分数缓存？", parent=self.root):
+            return
+        value = "" if clear else self.aa_key.get().strip()
+        self.aa_key.set("")
+        self.aa_message.set("处理中…")
+
+        def worker():
+            try:
+                if clear or value:
+                    self.app.save_aa_key(value, wake=False)
+                text = "已清除" if clear else self.app.refresh_aa()
+            except Exception:
+                text = "未能保存或读取，请检查本机配置"
+            self.commands.put(("aa", text))
+        threading.Thread(target=worker, name="aa-manual", daemon=True).start()
 
     def grok_refresh(self):
         if not hasattr(self.app, "refresh_grok_iq"):
@@ -2273,31 +2305,31 @@ class SettingsWindow:
         if not hasattr(self.app, "model_iq_status"):
             return
         status = self.app.model_iq_status()
-        fetched = status["fetched"] + (f"（{status['synced_from']} 读取后同步）" if status.get("synced_from") else "")
-        parts = [f"上次读取：{fetched}", f"今日已用 {status['calls']} / {model_iq.DAILY_LIMIT} 次（00:00 UTC 重置）"]
-        if status["env_key"]:
-            parts.append(f"已设置 {model_iq.ENV_KEY} 环境变量，优先于本页的 Key")
-        if status["error"]:
-            parts.append("⚠ " + status["error"])
-        self.set_text(self.iq_info, " · ".join(parts))
-        pick = "空闲时横条：" + ("、".join(model_iq.short_name(n) for n in status["default"]) or "—")
+        self.set_text(self.iq_info, status["info"])
+        if hasattr(self.app, "aa_status"):
+            aa = self.app.aa_status()
+            self.set_text(self.aa_info, aa["aa_info"])
+            rows = aa["aa_models"][:5]
+            text = "\n".join(f"{r['rank']}.  {r['name']}   {r['score']}" for r in rows)
+            self.set_text(self.aa_lines, ("编程 / 智能 · 前五名\n" + text) if rows else "")
+        pick = "面板 · " + ("、".join(model_iq.short_name(n) for n in status["default"]) or "—")
         if self.iq_pick.cget("text") != pick:
             self.iq_pick.configure(text=pick)
-        if rebuild and self.iq_built != status["fetched_at"]:
-            self.iq_built = status["fetched_at"]
+        signature = (status["fallback"], tuple((m.name, m.provider, m.score) for m in status["models"]))
+        if rebuild and self.iq_built != signature:
+            self.iq_built = signature
             for child in self.iq_table.winfo_children():
                 child.destroy()
             models = status["models"]
             if not models:
-                self.label(self.iq_table, "填写 API Key 后点“立即读取”，这里会列出所有模型的分数；"
-                           "开启同步时，也会显示其他设备读到的分数。", 10, view.INK_3).grid(row=0, column=0, sticky="w")
+                self.label(self.iq_table, "正在等待读取编程榜，也可点“立即读取”。", 10, view.INK_3).grid(row=0, column=0, sticky="w")
                 return
             for column, title in enumerate(("#", "模型", "厂商", "编程分")):
                 self.label(self.iq_table, title, 9, view.INK_3).grid(row=0, column=column, sticky="w", padx=(0, S(14)), pady=(0, S(4)))
             self.iq_table.columnconfigure(1, weight=1)
             for index, score in enumerate(models, 1):
                 cells = (str(index), f"{score.short}  ({score.name})" if score.short != score.name else score.name,
-                         model_iq.provider_label(score.provider), model_iq.score_text(score))
+                         model_iq.provider_label(score.provider), model_iq.score_text(score, decimal=status["fallback"]))
                 for column, value in enumerate(cells):
                     color = view.INK if column in (1, 3) else view.INK_2
                     self.label(self.iq_table, value, 10 if column in (1, 3) else 9, color,
@@ -2707,9 +2739,12 @@ class SettingsWindow:
                     self.iq_message.set(command[1])
                     self.iq_built = None
                     self._fill_iq()
+                elif command[0] == "aa":
+                    self.aa_message.set(command[1])
+                    self._fill_iq()
                 elif command[0] == "grok":
                     self.grok_message.set(command[1])
-                    self._fill_iq(rebuild=False)
+                    self._fill_iq()
                 elif command[0] == "account":
                     _, key, account, note = command
                     self.account_busy.discard(key)

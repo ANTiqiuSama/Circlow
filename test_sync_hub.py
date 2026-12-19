@@ -374,7 +374,7 @@ class AppMergeTests(unittest.TestCase):
         self.assertNotIn("calls", payload["iq"])                       # scores only: no key, no call count
         mac = tray_with(model_iq.IqState(), grok_iq.GrokIq())
         mac.sync = sync_hub.SyncLoop(FakeClient(), "mac-air", mac.sync_payload, mac.sync_merge)
-        self.assertEqual(mac.panel_intel(9600), ((), "未设置"))
+        self.assertEqual(mac.panel_intel(9600), ((), "读取中"))       # LiveBench works without a key
         with mock.patch.object(tray_app, "IQ_STATE_PATH", self.folder / "iq.json"), \
                 mock.patch.object(tray_app, "GROK_IQ_PATH", self.folder / "grok.json"):
             mac.sync_merge({"win-pc": record(payload)}, 9600)
@@ -386,7 +386,7 @@ class AppMergeTests(unittest.TestCase):
         self.assertEqual((mac.iq_state.synced_from, mac.iq_state.calls), ("Windows · pc", {}))
         self.assertEqual(grok_iq.column(mac.grok_iq)[1], "75")
         self.assertFalse(model_iq.due(mac.iq_state, 9600))                # a fresh synced read waits its turn
-        self.assertFalse(grok_iq.due(mac.grok_iq, 9600))
+        self.assertTrue(grok_iq.due(mac.grok_iq, 9600))              # synced overall does not include Coding
         mac.sync_merge({"win-pc": record(payload)}, 9700)                # the same round again: nothing new
         mac.update_ui.assert_called_once()
         echoed = mac.sync_payload(9800)                                  # passed on, but never newer

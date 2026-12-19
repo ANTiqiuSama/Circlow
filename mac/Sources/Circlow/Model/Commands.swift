@@ -62,13 +62,26 @@ enum Cmd {
 
     static func testSummary(id: String) -> Payload { ["cmd": "test_summary", "id": id] }
 
-    static func setIQKey(_ key: String) -> Payload { ["cmd": "set_iq_key", "key": key] }
+    enum ScoreSource: String {
+        case asl = "ASL"
+        case aa = "AA"
+    }
+
+    static func setIQKey(_ key: String, source: ScoreSource = .asl) -> Payload {
+        ["cmd": source == .aa ? "set_aa_key" : "set_iq_key", "key": key]
+    }
+
+    /// A read and an optional key change use one request. A blank field leaves the saved key intact.
+    static func refreshIQ(_ source: ScoreSource, key: String = "") -> Payload {
+        var payload: Payload = ["cmd": source == .aa ? "refresh_aa" : "refresh_iq"]
+        if !key.isEmpty { payload["key"] = key }
+        return payload
+    }
 
     static func saveMimoManual(total: String, end: String, used: String, name: String) -> Payload {
         ["cmd": "save_mimo_manual", "total": total, "end": end, "used": used, "name": name]
     }
 
-    static let refreshIQ: Payload = ["cmd": "refresh_iq"]
     static let mimoLogin: Payload = ["cmd": "mimo_login"]
     static let mimoLogout: Payload = ["cmd": "mimo_logout"]
     static let testNotify: Payload = ["cmd": "test_notify"]

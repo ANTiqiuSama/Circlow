@@ -201,18 +201,19 @@ def usable_makers(tray) -> set[str]:
     return makers
 
 
-def usable_intel(tray, model) -> list[dict] | None:
+def usable_intel(tray, model, now: float | None = None) -> list[dict] | None:
     """The IQ line: the best coding score of each maker the user can use now,
     the top INTEL_SHOWN. None leaves tray_app's line (no scores read yet)."""
     import model_iq
     import settings_view as view
     state = getattr(tray, "iq_state", None)
-    if state is None or not model.intel:
+    if not model.intel:
         return None
     running = {item[0] for item in model.intel if len(item) > 3 and item[3]}
     makers = usable_makers(tray)
-    best = [score for score in model_iq.best_per_maker(state.scores()) if model_iq.maker(score) in makers]
-    return [{"name": score.short, "score": model_iq.score_text(score),
+    scores, name, _ = model_iq.coding_board(state, getattr(tray, "grok_iq", None), now if now is not None else time.time())
+    best = [score for score in model_iq.best_per_maker(scores) if model_iq.maker(score) in makers]
+    return [{"name": score.short, "score": model_iq.score_text(score, decimal=name.startswith("LiveBench")),
              "color": view.GREEN if score.short in running else view.INK_2, "running": score.short in running}
             for score in best[:INTEL_SHOWN]]
 
@@ -272,6 +273,8 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
     return {"provider": model.provider, "title": model.title, "color": view.monitor_color(model.provider),
             "status": model.status, "tone": tone, "tone_color": STATUS_COLORS[tone], "tokens": model.tokens_text,
             "banner": banner, "banner_alert": banner_alert, "intel": intel, "intel_note": model.intel_note,
+            "aa_intel": [{"name": name, "score": score, "color": view.INK_2, "running": False}
+                         for name, score, *_ in model.aa_intel], "aa_note": model.aa_note,
             "columns": columns, "tps": tps, "extra": extra,
             "forecast": forecast, "forecast_tone": forecast_tone,
             "forecast_color": hex_rgb(view.TONE_COLORS[forecast_tone]),
@@ -481,19 +484,14 @@ def sources_view(tray, now: float, chosen, pinned=()) -> dict:
 def iq_view(tray) -> dict:
     import model_iq
     status = tray.model_iq_status()
-    fetched = status["fetched"] + (f"（{status['synced_from']} 读取后同步）" if status.get("synced_from") else "")
-    parts = [f"上次读取：{fetched}", f"今日已用 {status['calls']} / {model_iq.DAILY_LIMIT} 次（00:00 UTC 重置）"]
-    if status["env_key"]:
-        parts.append(f"已设置 {model_iq.ENV_KEY} 环境变量，优先于本页的 Key")
-    if status["error"]:
-        parts.append("⚠ " + status["error"])
+    picks = model_iq.ranked(status["models"], makers=usable_makers(tray), limit=INTEL_SHOWN)
     models = [{"rank": str(index), "name": f"{score.short}（{score.name}）" if score.short != score.name else score.name,
-               "vendor": model_iq.provider_label(score.provider), "score": model_iq.score_text(score)}
+               "vendor": model_iq.provider_label(score.provider), "score": model_iq.score_text(score, decimal=status["fallback"])}
               for index, score in enumerate(status["models"], 1)]
-    return {"key_set": bool(status["key"]), "info": " · ".join(parts),
-            "pick": "空闲时横条：" + ("、".join(model_iq.short_name(name) for name in status["default"]) or "—"),
-            "models": models,
-            "empty": "" if models else "填写 API Key 后点“立即读取”，这里会列出所有模型的分数。"}
+    return {"key_set": bool(status["key"]), "info": status["info"],
+            "pick": "面板编程分 · " + ("、".join(item.short for item, _ in picks) or "—"),
+            "models": models, **tray.aa_status(),
+            "empty": "" if models else "正在等待读取编程榜，也可点“立即读取”。"}
 
 
 def tasks_view(tray) -> dict:
@@ -729,11 +727,39 @@ class Engine:
             self.say("✓ 已保存 Key", now)
 
     def cmd_refresh_iq(self, command, now):
+        if key := str(command.get("key") or "").strip():
+            self.tray.save_model_iq(key, None, wake=False)
+        return self._read_scores(command, self.tray.refresh_model_iq)
+
+    def cmd_set_aa_key(self, command, now):
+        if not isinstance(command.get("key"), str):
+            raise ValueError("缺少 AA API Key 字段")
+
+        def save():
+            self.tray.save_aa_key(command["key"])
+            return "✓ 已保存 AA API Key" if command["key"].strip() else "✓ 已清除 AA API Key"
+        return self._read_scores(command, save)
+
+    def cmd_refresh_aa(self, command, now):
+        def refresh():
+            if key := str(command.get("key") or "").strip():
+                self.tray.save_aa_key(key, wake=False)
+            return self.tray.refresh_aa()
+        return self._read_scores(command, refresh)
+
+    def _read_scores(self, command, action):
+        ident = command.get("id")
         def worker():
-            text = self.tray.refresh_model_iq()
-            self.say(str(text or "已读取"), time.time())
+            try:
+                text = action()
+            except Exception:
+                text = "未能保存或读取，请检查本机配置"
+            self.say(text, time.time())
+            self.settings_cache = (None, 0.0, None)
+            if ident is not None:
+                self.output.send("result", id=ident, ok=text.startswith("✓"), text=text)
         threading.Thread(target=worker, name="model-iq-now", daemon=True).start()
-        return "正在读取…"
+        return LATER
 
     def cmd_open_session(self, command, now):
         key = str(command.get("key") or "")
@@ -815,7 +841,12 @@ class Engine:
         if self.panel is not None:
             try:                                  # a broken panel must not hold back the menu bar
                 model = self.tray.panel(self.panel)
-                panel = (panel_view(model, now, self.tray.snapshots.get(self.panel), usable_intel(self.tray, model))
+                if model and model.aa_intel:
+                    import aa_iq
+                    from dataclasses import replace
+                    aa, source = aa_iq.panel(self.tray.aa_state, now, usable_makers(self.tray), INTEL_SHOWN)
+                    model = replace(model, aa_intel=aa, aa_note=source)
+                panel = (panel_view(model, now, self.tray.snapshots.get(self.panel), usable_intel(self.tray, model, now))
                          if model is not None else None)
             except Exception:
                 log.exception("engine: the %s panel could not be built", self.panel)

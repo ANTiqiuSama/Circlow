@@ -123,7 +123,7 @@ class PanelModel:
     burn: BurnChart | None = None
     banner_alert: str = ""                      # e.g. "官方预告": the banner turns solid with this badge
     intel: tuple = ()                           # coding IQ on the banner's right: (name, score, tone, running)
-    intel_note: str = ""                        # shown there instead when there are no scores (e.g. "未设置")
+    intel_note: str = ""                        # source label, or status when there are no scores
     chart_padding: float = 0.0                   # static-background copy of wrapped legend space
     quota_tones: tuple[str, ...] = ()            # per column: "" | "active" (pool in use) | "paid" | "blocked"
     quota_figures: tuple = ()                    # per column: (number, unit) shown instead of the %, e.g. Codex credits
@@ -139,6 +139,8 @@ class PanelModel:
     quota_resets: tuple = ()                     # per column: Unix time of its next reset, None when unknown
     quota_minutes: tuple = ()                    # per column: the window's length, None when unknown
     plan_tokens: float | None = None             # MiMo: the account's tokens today, shown before its Credits; None when unknown
+    aa_intel: tuple = ()
+    aa_note: str = ""
 
     def figure_of(self, slot: int) -> tuple[str, str] | None:
         return self.quota_figures[slot] if slot < len(self.quota_figures) else None
@@ -186,7 +188,7 @@ class PanelModel:
         return (self.letter, self.title, self.status, self.status_tone, self.tokens_text,
                 tuple((title(item[0]), item[2] if len(item) > 2 else "", self.tone_of(slot))
                       for slot, item in enumerate(self.quota[:3])),
-                (self.banner, self.banner_alert, self.intel, self.intel_note),
+                (self.banner, self.banner_alert, self.intel, self.intel_note, self.aa_intel, self.aa_note),
                 (self.forecast, self.forecast_tone), self.today_label, chart_extra_for(self),
                 self.column_iq, self.tps_label, hint_height(self))
 
@@ -312,8 +314,19 @@ def gear_center(model, field_h: float) -> tuple[float, float]:
     return WIDTH - PAD - GEAR_RADIUS - 2, footer_middle(model, field_h)
 
 
+def _stack_scores(model: PanelModel) -> bool:
+    """A dated reset and badge leave too little room for a full model and score."""
+    return bool(model.intel and model.banner and (model.banner_alert or len(model.banner) > 16))
+
+
+def _banner_rows(model: PanelModel | None) -> int:
+    if not model:
+        return 0
+    return int(bool(model.banner or model.intel or model.intel_note)) + int(_stack_scores(model)) + int(bool(model.aa_intel))
+
+
 def header_offset(model: PanelModel | None) -> float:
-    return 32 if model and (model.banner or model.intel or model.intel_note) else 0
+    return (0, 32, 56, 80)[_banner_rows(model)]
 
 
 def banner_box() -> tuple[float, float, float, float]:
@@ -325,7 +338,7 @@ def over_banner(model: PanelModel | None, pointer) -> bool:
     if pointer is None or not header_offset(model):
         return False
     x0, y0, x1, y1 = banner_box()
-    return x0 <= pointer[0] <= x1 and y0 <= pointer[1] <= y1
+    return x0 <= pointer[0] <= x1 and y0 <= pointer[1] <= y1 + header_offset(model) - 32
 
 
 def field_top(model: PanelModel | None) -> float:
@@ -1970,10 +1983,10 @@ def background(header: tuple, field_px: int, scale: float) -> Image.Image:
 
 
 def _header_model(header: tuple) -> PanelModel:
-    letter, title, status, tone, _tokens, meters, (banner, alert, intel, note), forecast, daily, chart_padding, _iq, show_tps, hints = header
+    letter, title, status, tone, _tokens, meters, (banner, alert, intel, note, aa, source), forecast, daily, chart_padding, _iq, show_tps, hints = header
     return PanelModel("mimo" if daily else "" if show_tps else "gemini", letter, title, status, tuple((label, None, reset) for label, reset, _ in meters), None, (),
                       tone, banner, forecast[0], forecast[1], banner_alert=alert,
-                      intel=intel, intel_note=note, chart_padding=chart_padding,
+                      intel=intel, intel_note=note, aa_intel=aa, aa_note=source, chart_padding=chart_padding,
                       quota_tones=tuple(column_tone for _, _, column_tone in meters), hint_space=hints)
 
 
@@ -1990,13 +2003,13 @@ def empty_note(scale: float) -> Image.Image:
 INTEL_TONES = {"idle": MUTED_TEXT}         # stale scores fade
 
 
-def _banner(draw, px, s, banner: str, alert: str, intel: tuple, note: str, letter: str = "") -> None:
+def _banner(draw, px, s, banner: str, alert: str, intel: tuple, note: str, letter: str = "", dy: int = 0) -> None:
     """Two separate pills on one row: the Codex reset chance (short) on the
-    left, the models' coding scores on the right (the running model first, in
-    the source's colour). An official announcement tints only the reset pill
+    left, the models' scores on the right. An official announcement tints only the reset pill
     and adds a badge inside it."""
-    right, mid = WIDTH - PAD, PAD + 8
+    right, mid = WIDTH - PAD, PAD + 8 + dy
     x0, y0, x1, y1 = banner_box()
+    y0, y1 = y0 + dy, y1 + dy
     face, small, bold = ui_font(px(11), "bold"), ui_font(px(10)), ui_font(px(10), "bold")
     calm_fill, calm_edge, edge = (240, 238, 230, 8), (240, 238, 230, 22), max(1, round(s))
     x = PAD
@@ -2025,6 +2038,12 @@ def _banner(draw, px, s, banner: str, alert: str, intel: tuple, note: str, lette
         chosen, width = [], 0.0
         for name, value, tone, *live in intel:
             need = (draw.textlength(name + " ", font=small) + draw.textlength(value, font=bold)) / s
+            if not chosen and need > room:
+                name = name[:64]
+                while name and (draw.textlength(name + "… ", font=small) + draw.textlength(value, font=bold)) / s > room:
+                    name = name[:-1]
+                name += "…"
+                need = (draw.textlength(name + " ", font=small) + draw.textlength(value, font=bold)) / s
             if width + need + (gap if chosen else 0) > room:
                 break
             width += need + (gap if chosen else 0)
@@ -2032,22 +2051,23 @@ def _banner(draw, px, s, banner: str, alert: str, intel: tuple, note: str, lette
         return chosen, width
 
     space = right + 1 - (x + 6)                          # inside the right pill's padding
-    label_w = draw.textlength("智商", font=small) / s + 7
+    label = note if intel and note else "智商"
+    label_w = max(60 if not banner else 0, draw.textlength(label, font=small) / s + 7)
     pieces, total = fit(space - label_w)
     labelled = True
-    if len(pieces) < len(intel):
+    if not note and len(pieces) < len(intel):
         bare = fit(space)
         if len(bare[0]) > len(pieces):
             (pieces, total), labelled = bare, False
     if not pieces:
-        if not note or draw.textlength(note, font=small) / s > space - label_w:
+        if intel or not note or draw.textlength(note, font=small) / s > space - label_w:
             return
         total = draw.textlength(note, font=small) / s
-    start = right + 1 - total
+    start = right + 1 - total if banner else PAD + (label_w if labelled else 0)
     left_edge = start - (label_w if labelled or not pieces else 0) - 6
     draw.rounded_rectangle((px(left_edge), px(y0), px(x1), px(y1)), radius=px(7), fill=calm_fill, outline=calm_edge, width=edge)
     if labelled or not pieces:
-        draw.text((px(start - 7), px(mid)), "智商", font=small, fill=MUTED_TEXT, anchor="rm")
+        draw.text((px(start - 7 if banner else PAD), px(mid)), label, font=small, fill=MUTED_TEXT, anchor="rm" if banner else "lm")
     if not pieces:
         draw.text((px(start), px(mid)), note, font=small, fill=MUTED_TEXT, anchor="lm")
         return
@@ -2078,7 +2098,7 @@ def pace_sprite(width: int, height: int, middle: int, reach: int, color: tuple) 
 @lru_cache(maxsize=12)
 def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     model = _header_model(header)
-    letter, title, status, tone, tokens, meters, (banner, alert, intel, note), _, daily, _padding, column_iq, show_tps, _hints = header
+    letter, title, status, tone, tokens, meters, (banner, alert, intel, note, aa, source), _, daily, _padding, column_iq, show_tps, _hints = header
     top = field_top(model)
     height = panel_height(model, field_h)
     s = scale
@@ -2120,8 +2140,13 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
                 caption = forecast_text(caption, px(end - x), small, draw)
                 draw.text((px(x), px(y + BAR_MID)), caption, font=small, fill=MUTED_TEXT, anchor="lm")
             blit_at(content, figure(value or "—", unit, TEXT, TEXT, s), px(x), px(y + FIGURE_Y))
-    if header_offset(model):
+    if _stack_scores(model):
+        _banner(draw, px, s, banner, alert, (), "", letter)
+        _banner(draw, px, s, "", "", intel, note, letter, dy=24)
+    elif banner or intel or note:
         _banner(draw, px, s, banner, alert, intel, note, letter)
+    if aa:
+        _banner(draw, px, s, "", "", aa, source, letter, dy=24 * (_banner_rows(model) - 1))
     # On glass the sections are a faint lift with no outline (LumaCenter's
     # .primary.opacity(0.05)); on the drawn card, a hairline plate.
     plate = {"fill": (255, 255, 255, 13)} if GLASS else {"outline": (240, 238, 230, 14), "width": max(1, round(s))}

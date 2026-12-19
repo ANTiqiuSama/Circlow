@@ -116,7 +116,7 @@ def credits_text(value: float | None) -> str:
 
 # ----- DPAPI -------------------------------------------------------------------
 
-def _protect(data: bytes, decrypt: bool = False) -> bytes:
+def _protect(data: bytes, decrypt: bool = False, *, entropy_bytes: bytes = b"CodexQuotaTray/mimo") -> bytes:
     """Windows DPAPI (current user); never persist plaintext console credentials."""
     if os.name != "nt":
         raise OSError("MiMo 控制台登录凭据仅支持 Windows DPAPI；macOS 请使用手动套餐")
@@ -129,7 +129,7 @@ def _protect(data: bytes, decrypt: bool = False) -> bytes:
     crypt32, kernel32 = ctypes.windll.crypt32, ctypes.windll.kernel32
     buffer = ctypes.create_string_buffer(data, len(data))
     source, target = Blob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char))), Blob()
-    entropy_bytes = b"CodexQuotaTray/mimo"      # the old name stays: sessions saved before the rename must still open
+    # The default retains the old name for sessions saved before the rename.
     entropy_buffer = ctypes.create_string_buffer(entropy_bytes, len(entropy_bytes))
     entropy = Blob(len(entropy_bytes), ctypes.cast(entropy_buffer, ctypes.POINTER(ctypes.c_char)))
     call = crypt32.CryptUnprotectData if decrypt else crypt32.CryptProtectData
@@ -171,7 +171,8 @@ def _keychain_helper() -> Path | None:
     return helper if helper.is_file() else None
 
 
-def _helper_call(verb: str, account: str, data: bytes | None = None, *extra: str) -> bytes | None:
+def _helper_call(verb: str, account: str, data: bytes | None = None, *extra: str,
+                 service: str = KEYCHAIN_SERVICE) -> bytes | None:
     """Run the helper: its stdout, None for no such item. Raises LookupError
     when the helper cannot serve this build (unsigned or ad hoc: use the
     keychain directly) and OSError when the keychain refused."""
@@ -179,7 +180,7 @@ def _helper_call(verb: str, account: str, data: bytes | None = None, *extra: str
     if helper is None:
         raise LookupError("no keychain helper")
     try:
-        done = subprocess.run([str(helper), verb, KEYCHAIN_SERVICE, account, *extra], input=data or b"",
+        done = subprocess.run([str(helper), verb, service, account, *extra], input=data or b"",
                               capture_output=True, timeout=HELPER_TIMEOUT, close_fds=True)
     except (OSError, subprocess.SubprocessError) as error:
         raise OSError(f"钥匙串助手未能运行：{error}") from error
@@ -193,52 +194,58 @@ def _helper_call(verb: str, account: str, data: bytes | None = None, *extra: str
     raise OSError(f"钥匙串操作失败（{detail or done.returncode}）")
 
 
-def _keychain_query(account: str) -> dict:
+def _keychain_query(account: str, service: str = KEYCHAIN_SERVICE) -> dict:
     import Security
-    return {Security.kSecClass: Security.kSecClassGenericPassword, Security.kSecAttrService: KEYCHAIN_SERVICE,
+    return {Security.kSecClass: Security.kSecClassGenericPassword, Security.kSecAttrService: service,
             Security.kSecAttrAccount: account}
 
 
-def _keychain_store(account: str, data: bytes) -> None:
+def _keychain_store(account: str, data: bytes, *, service: str = KEYCHAIN_SERVICE, label: str = KEYCHAIN_LABEL) -> None:
     try:
-        _helper_call("set", account, data, KEYCHAIN_LABEL)
+        _helper_call("set", account, data, label, service=service)
         return
     except LookupError:
         pass
     import Security
     from Foundation import NSData
     value = NSData.dataWithBytes_length_(data, len(data))
-    query = _keychain_query(account)
+    query = _keychain_query(account, service)
     status = Security.SecItemUpdate(query, {Security.kSecValueData: value})
     if status == Security.errSecItemNotFound:
         status = Security.SecItemAdd({**query, Security.kSecValueData: value,
-                                      Security.kSecAttrLabel: KEYCHAIN_LABEL}, None)[0]
+                                      Security.kSecAttrLabel: label}, None)[0]
     if status != 0:
         raise OSError(f"无法写入钥匙串（{status}）")
 
 
-def _keychain_load(account: str) -> bytes | None:
+def _keychain_load(account: str, *, service: str = KEYCHAIN_SERVICE) -> bytes | None:
     try:
-        return _helper_call("get", account)
+        return _helper_call("get", account, service=service)
     except LookupError:
         pass
     except OSError:
+        if service != KEYCHAIN_SERVICE:
+            raise
         log.warning("keychain helper could not read the MiMo session", exc_info=True)
         return None
     import Security
     status, result = Security.SecItemCopyMatching(
-        {**_keychain_query(account), Security.kSecReturnData: True, Security.kSecMatchLimit: Security.kSecMatchLimitOne}, None)
+        {**_keychain_query(account, service), Security.kSecReturnData: True, Security.kSecMatchLimit: Security.kSecMatchLimitOne}, None)
+    if service != KEYCHAIN_SERVICE and status not in (0, Security.errSecItemNotFound):
+        raise OSError(f"无法读取钥匙串（{status}）")
     return bytes(result) if status == 0 and result is not None else None
 
 
-def _keychain_delete(account: str) -> None:
+def _keychain_delete(account: str, *, service: str = KEYCHAIN_SERVICE) -> None:
     try:
-        _helper_call("delete", account)
+        _helper_call("delete", account, service=service)
         return
     except LookupError:
         pass
     import Security
-    Security.SecItemDelete(_keychain_query(account))
+    status = Security.SecItemDelete(_keychain_query(account, service))
+    if service != KEYCHAIN_SERVICE and status not in (0, Security.errSecItemNotFound):
+        raise OSError(f"无法删除钥匙串项目（{status}）")
 
 
 def save_session(session: dict[str, Any], path: Path | None = None) -> None:

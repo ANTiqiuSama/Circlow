@@ -61,6 +61,8 @@ import mimo_usage
 import providers as provider_registry
 import model_iq
 import grok_iq
+import aa_iq
+import aa_key
 import power_source
 import reset_watch
 import reset_audit
@@ -187,6 +189,8 @@ RESET_AUDIT_PATH = DATA_DIR / "codex_reset_history.jsonl"
 IQ_STATE_PATH = DATA_DIR / "model_iq.json"
 IQ_CONFIG_PATH = DATA_DIR / "model_iq_config.json"     # AI Stupid Level key + chosen models
 GROK_IQ_PATH = DATA_DIR / "grok_iq.json"               # LiveBench overall for the Grok column
+AA_STATE_PATH = DATA_DIR / "aa_iq.json"                # local rankings only
+AA_KEY_PATH = DATA_DIR / "aa_key.bin"                  # DPAPI on Windows, Keychain on macOS
 # Providers whose quota resets raise a Windows notification.
 RESET_NOTIFY = {part.strip().lower() for part in (os.environ.get("CIRCLOW_RESET_NOTIFY") or "codex,grok,claude").split(",") if part.strip()}
 RESET_NOTIFY_MIN_GAIN = 10.0     # percentage points regained before it counts as a reset
@@ -290,6 +294,10 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         self.iq_state = model_iq.load_state(IQ_STATE_PATH)
         self.iq_config = model_iq.load_config(IQ_CONFIG_PATH)
         self.grok_iq = grok_iq.load_state(GROK_IQ_PATH)
+        self.aa_state = aa_iq.load_state(AA_STATE_PATH)
+        self.aa_lock = threading.Lock()
+        self.aa_wake = threading.Event()
+        self.aa_saved = None   # checked by the worker, never block panel drawing on Keychain
         self.iq_lock = threading.Lock()
         self.iq_wake = threading.Event()
         self.power = power_source.PowerWatch()
@@ -584,9 +592,10 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             outlook = getattr(self, "reset_outlook", None)
             banner = reset_watch.panel_line(outlook, now)
             alert = reset_watch.badge(outlook, now)
-        # The model behind the TPS figure leads the IQ line.
+        # Highlight the active model only if it wins its maker's slot.
         running = [data["display_model"]] if data.get("display_tps") is not None and data.get("display_model") else []
         intel, intel_note = self.panel_intel(now, running)
+        aa_intel, aa_note = aa_iq.panel(getattr(self, "aa_state", None), now)
         forecast, forecast_tone = self.headline_forecast(provider)
         hint_data = agent_hints.context(work)
         advisor = getattr(self, "hint_advisor", None)
@@ -616,7 +625,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                                       quota_names=tuple(window[0] for window in windows),
                                       quota_resets=tuple(window[2] for window in windows),
                                       quota_minutes=tuple(window[3] for window in windows),
-                                      plan_tokens=plan_tokens)
+                                      plan_tokens=plan_tokens, aa_intel=aa_intel, aa_note=aa_note)
 
     def open_session(self, key: str) -> None:
         """A click on a bubble: open its session where the user can answer
@@ -1196,17 +1205,15 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
 
     # ----- model IQ (AI Stupid Level) -------------------------------------------------
     def panel_intel(self, now: float, running: list[str] | None = None) -> tuple[tuple, str]:
-        """(models on the banner's right, note when there are none): coding
-        scores, the source's running model first, then the highest scores."""
+        """Rank only within the chosen board, with a visible source on fallback."""
         state, config = getattr(self, "iq_state", None), getattr(self, "iq_config", None) or {}
-        if not model_iq.effective_key(config) and not (state is not None and state.models):
-            return (), "未设置"             # no key here, and nothing synced from another device
-        models = model_iq.hover_models(state, running)
-        if not models:                 # nothing ever read: no quota or error wording on the panel
-            error = state.error if state else ""
-            return (), ("Key 无效" if "Key" in error else "读取中")
-        # Always the last result as it is, however old or whatever the last call returned.
-        return tuple((m.short, model_iq.score_text(m), "ok", live) for m, live in models), ""
+        live = getattr(self, "grok_iq", None)
+        scores, name, _ = model_iq.coding_board(state, live, now)
+        if scores:
+            return model_iq.hover_line(scores, running, decimal=name.startswith("LiveBench")), name
+        if getattr(live, "coding_error", ""):
+            return (), "暂无读数"
+        return (), "读取中" if live or model_iq.effective_key(config) else "未设置"
 
     def refresh_grok_iq(self, now: float | None = None) -> str:
         """Read LiveBench for the Grok column now (the IQ loop, or the settings button)."""
@@ -1222,39 +1229,63 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
     def model_iq_status(self) -> dict:
         now = time.time()
         state, config = self.iq_state, self.iq_config
+        live = getattr(self, "grok_iq", None)
+        models, name, checked = model_iq.coding_board(state, live, now)
+        fallback = name.startswith("LiveBench")
+        info = [f"{name} · {live.coding_release}" if fallback else name or "AI Stupid Level",
+                model_iq.elapsed_text(checked, now) + ("检查" if checked else "")]
+        if not fallback and state.synced_from:
+            info.append(state.synced_from + " 同步")
+        if model_iq.effective_key(config):
+            info.append(f"ASL 今日请求 {model_iq.calls_today(state, now)} / {model_iq.DAILY_LIMIT}")
+            if os.environ.get(model_iq.ENV_KEY):
+                info.append(f"已使用 {model_iq.ENV_KEY}")
+            if state.error:
+                info.append(state.error)
+        if (fallback or not models) and getattr(live, "coding_error", ""):
+            info.append("LiveBench " + live.coding_error)
         return {"key": config.get("key", ""), "env_key": bool(os.environ.get(model_iq.ENV_KEY)),
-                "shown": config.get("shown"), "models": state.scores(), "fetched": model_iq.age_text(state, now),
-                "fetched_at": state.fetched_at, "remaining": model_iq.remaining_today(state, now),
+                "shown": config.get("shown"), "models": models, "fetched": model_iq.elapsed_text(checked, now),
+                "fetched_at": checked, "remaining": model_iq.remaining_today(state, now), "fallback": fallback,
                 "calls": model_iq.calls_today(state, now), "error": state.error,
-                "default": model_iq.default_selection(state.scores()), "synced_from": state.synced_from}
+                "info": " · ".join(info), "default": model_iq.default_selection(models),
+                "synced_from": "" if fallback else state.synced_from}
 
-    def save_model_iq(self, key: str, shown: list[str] | None) -> None:
+    def save_model_iq(self, key: str, shown: list[str] | None, *, wake: bool = True) -> None:
         model_iq.save_config(IQ_CONFIG_PATH, key, shown)
         changed = (key or "").strip() != self.iq_config.get("key")
         self.iq_config = model_iq.load_config(IQ_CONFIG_PATH)
         if changed:
             self.iq_state.attempted_at = 0.0  # try the new key on the next pass (still within the daily budget)
-            self.iq_wake.set()             # a new key: read now if a read is due (it is, before the first one)
+            if wake:
+                self.iq_wake.set()
         self.update_ui()
 
     def refresh_model_iq(self) -> str:
         """Manual read from the settings page; spends one of the day's calls."""
         key = model_iq.effective_key(self.iq_config)
-        if not key:
-            return "请先填写 API Key"
         now = time.time()
-        with self.iq_lock:
-            if model_iq.remaining_today(self.iq_state, now) <= 0:
-                return "今日 10 次已用完（00:00 UTC 重置）"
-            model_iq.read(self.iq_state, key, now)
-            model_iq.save_state(IQ_STATE_PATH, self.iq_state)
+        error = ""
+        if key:
+            with self.iq_lock:
+                if model_iq.remaining_today(self.iq_state, now) <= 0:
+                    error = "ASL 今日读取额度已用完"
+                else:
+                    if not self.iq_state.attempted_at or now - self.iq_state.attempted_at >= 30:
+                        model_iq.read(self.iq_state, key, now)
+                        model_iq.save_state(IQ_STATE_PATH, self.iq_state)
+                    error = self.iq_state.error
+        if (error or not key) and (not self.iq_state.models or now - self.iq_state.fetched_at >= model_iq.STALE_SECONDS):
+            self.refresh_grok_iq()
+            return error or self.grok_iq.coding_error or f"✓ LiveBench · {len(self.grok_iq.coding)} 个模型"
         self.update_ui()
-        return self.iq_state.error or f"✓ 已读取 {len(self.iq_state.models)} 个模型"
+        return error or f"✓ 已读取 {len(self.iq_state.models)} 个模型"
 
     def iq_loop(self) -> None:
         """Automatic reads: every 3 h, at most 7 a day; the count is kept on disk
         so restarts spend no extra calls."""
         while not self.stop_event.is_set():
+            self.iq_wake.clear()
             key = model_iq.effective_key(self.iq_config)
             now = time.time()
             if key:
@@ -1267,10 +1298,69 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                         self.update_ui()
             if grok_iq.due(getattr(self, "grok_iq", None), now):
                 self.refresh_grok_iq(now)
-            self.iq_wake.clear()
             self.iq_wake.wait(600)
             if self.stop_event.is_set():
                 break
+
+    def aa_status(self) -> dict:
+        """Safe for the settings channel: never return the credential."""
+        state = getattr(self, "aa_state", None) or aa_iq.AAState()
+        saved = bool(getattr(self, "aa_saved", False))
+        info = ["已使用 " + aa_iq.ENV_KEY if os.environ.get(aa_iq.ENV_KEY) else "本机已配置" if saved else "可选"]
+        if state.fetched_at:
+            info += [time.strftime("%m-%d %H:%M", time.localtime(state.fetched_at)) + " 读取",
+                     f"{len(state.rows)} 个模型", f"智能 {len(state.scores('intelligence'))} 个",
+                     f"编程 {len(state.scores('coding'))} 个"]
+        if state.error:
+            info.append(state.error)
+        return {"aa_key_set": saved, "aa_info": " · ".join(info), "aa_models": aa_iq.table(state)}
+
+    def save_aa_key(self, key: str, *, wake: bool = True) -> None:
+        key = key.strip()
+        with self.aa_lock:
+            same = bool(key) and self.aa_saved and key == aa_key.load(AA_KEY_PATH)
+            if same:
+                return
+            aa_key.save(AA_KEY_PATH, key)
+            self.aa_saved = bool(key)
+            if not os.environ.get(aa_iq.ENV_KEY):
+                if not key:
+                    self.aa_state = aa_iq.AAState(calls=self.aa_state.calls)
+                self.aa_state.attempted_at = self.aa_state.retry_at = 0
+                self.aa_state.error = ""
+                aa_iq.save_state(AA_STATE_PATH, self.aa_state)
+        if key and wake:
+            self.aa_wake.set()
+        self.update_ui()
+
+    def refresh_aa(self, *, automatic: bool = False) -> str:
+        with self.aa_lock:
+            now = time.time()
+            state = self.aa_state
+            if automatic and self.aa_saved is not None and not aa_iq.due(state, now):
+                return ""
+            key = os.environ.get(aa_iq.ENV_KEY, "").strip()
+            if not key and (not automatic or self.aa_saved is not False):
+                try:
+                    key = aa_key.load(AA_KEY_PATH)
+                    self.aa_saved = bool(key)
+                except (OSError, ValueError, ImportError):
+                    state.error = "本机未能读取 AA API Key"
+                    return state.error
+            if not key:
+                return "请先保存 AA API Key"
+            if automatic and not aa_iq.due(state, now):
+                return ""
+            aa_iq.read(state, key, now)
+            aa_iq.save_state(AA_STATE_PATH, state)
+        self.update_ui()
+        return state.error or f"✓ AA 已读取 {len(state.rows)} 个模型"
+
+    def aa_loop(self) -> None:
+        while not self.stop_event.is_set():
+            self.aa_wake.clear()
+            self.refresh_aa(automatic=True)
+            self.aa_wake.wait(600)
 
     def open_reset_page(self, _icon=None, _item=None) -> None:
         outlook = getattr(self, "reset_outlook", None)
@@ -1640,6 +1730,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if reset_watch.ENABLED and "codex" in PROVIDERS:
             threading.Thread(target=self.reset_loop, name="codex-reset-watch", daemon=True).start()
         threading.Thread(target=self.iq_loop, name="model-iq", daemon=True).start()
+        threading.Thread(target=self.aa_loop, name="aa-iq", daemon=True).start()
         threading.Thread(target=self.ledger_loop, name="usage-ledger", daemon=True).start()
         self.start_sync()
 

@@ -108,7 +108,8 @@ final class EngineSupervisor {
         }
         guard JSONSerialization.isValidJSONObject(command),
               var data = try? JSONSerialization.data(withJSONObject: command, options: [.withoutEscapingSlashes]) else {
-            Log.info("could not encode command \(command)")
+            // Payloads can include subscription keys. Log only the operation name.
+            Log.info("could not encode command \(command["cmd"] as? String ?? "?")")
             return
         }
         data.append(0x0A)
