@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import time
+from datetime import datetime
 
 import agent_panel
 import forecast as forecast_module
@@ -93,6 +94,49 @@ def panel_windows(snapshot, now=None, history=None) -> list[tuple]:
     if rows and rows[0][0] == "额度":
         rows[0] = ("当前", *rows[0][1:])
     return rows
+
+
+def _clock(stamp, now):
+    """Local calendar time, including the day across midnight (also across DST)."""
+    at = datetime.fromtimestamp(stamp)
+    days = (at.date() - datetime.fromtimestamp(now).date()).days
+    prefix = "" if days == 0 else "明天 " if days == 1 else at.strftime("%m/%d ")
+    return prefix + at.strftime("%H:%M")
+
+
+def reset_plan(snapshot, windows, deadline, now, history, state):
+    """A single notice under the affected quota columns. The window list has
+    already been filtered and clamped. The history still uses the real cycle."""
+    if (not deadline or deadline <= now or not windows or not snapshot or snapshot.provider != "codex"
+            or snapshot.stale or snapshot.held or snapshot.error or snapshot.pools
+            or state not in (None, "near", "near_working")):
+        return None
+    names = {300: "5h 限额", 10080: "周额度"}
+    if any(minutes not in names or left is None or left <= 0 or not reset or reset <= now
+           for _, left, reset, minutes, _ in windows):
+        return None
+    affected = [names[minutes] for _, _, reset, minutes, _ in windows if reset == deadline]
+    if not affected:
+        return None
+    scope = "、".join(affected) + " · " if len(affected) < len(windows) else ""
+    rows = []
+    for _, left, reset, minutes, series in windows:
+        label = names[minutes]
+        if reset != deadline:
+            label += " · " + _clock(reset, now) + " 重置"
+        estimate, tone = "", "unknown"
+        if history is not None:
+            secondary = series[0] == snapshot.provider + ":secondary"
+            projection = history.forecast_for(snapshot, now, secondary=secondary, deadline=deadline)
+            end = projection.exhausts_at
+            if projection.before_reset and end and now < end < reset:
+                estimate = "即将用完" if end - now < 60 else "预计" + _clock(end, now) + " 用完"
+                tone = projection.tone
+            elif (balance := forecast_module.left_at_reset(projection, now, left, reset)) is not None:
+                estimate = "重置时约剩 " + percent_number(balance) + "%"
+                tone = "warn" if balance <= forecast_module.LOW_SPARE_PERCENT else "ok"
+        rows.append((label, estimate, tone))
+    return agent_panel.QuotaPlan(scope + _clock(deadline, now) + " 前重置", tuple(rows))
 
 
 def menu_summary(snapshot, now: float, history=None) -> str:

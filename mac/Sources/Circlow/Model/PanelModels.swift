@@ -15,6 +15,7 @@ struct PanelModel: Equatable, JSONModel {
     var intelNote: String
     var aaIntel: [IntelScore]
     var aaNote: String
+    var quotaReset: String
     var columns: [QuotaColumn]
     var tps: QuotaColumn?
     var extra: QuotaColumn?
@@ -39,6 +40,7 @@ struct PanelModel: Equatable, JSONModel {
         intelNote = j["intel_note"].string
         aaIntel = j["aa_intel"].list()
         aaNote = j["aa_note"].string
+        quotaReset = j["quota_reset"].string
         columns = j["columns"].list()
         tps = j["tps"].model()
         extra = j["extra"].model()
@@ -72,6 +74,10 @@ struct QuotaColumn: Equatable, ListModel {
     var label: String
     /// The window's own name ("5 小时", "每周"); the label is its countdown.
     var name: String
+    /// Per-window details for an announced reset. Empty on older engines.
+    var planLabel = ""
+    var estimate = ""
+    var estimateTone = ""
     /// When the window resets (Unix seconds), nil when unknown.
     var resetAt: Double?
     /// How long the window is, nil when unknown (its bar compares the quota with the time left).
@@ -86,6 +92,9 @@ struct QuotaColumn: Equatable, ListModel {
     init(_ j: JSON) {
         label = j["label"].string
         name = j["name"].string
+        planLabel = j["plan_label"].string
+        estimate = j["estimate"].string
+        estimateTone = j["estimate_tone"].string
         resetAt = j["reset_at"].double
         windowSeconds = j["window_seconds"].double
         value = j["value"].string
@@ -96,7 +105,8 @@ struct QuotaColumn: Equatable, ListModel {
         tone = j["tone"].string
     }
 
-    var isEmpty: Bool { label.isEmpty && value.isEmpty && note.isEmpty }
+    var isEmpty: Bool { label.isEmpty && value.isEmpty && note.isEmpty && planLabel.isEmpty && estimate.isEmpty }
+    var hasPlan: Bool { !planLabel.isEmpty || !estimate.isEmpty }
 
     /// A column made on this side (the overview's quota rows drawn as rings).
     init(label: String, name: String = "", resetAt: Double? = nil, value: String, unit: String = "",

@@ -85,9 +85,11 @@ empty string, empty list and null.
   "intel_note": "",
   "aa_intel": [{"name": "Model Max", "score": "61", "color": "#…", "running": false}],
   "aa_note": "AA 智能",
+  "quota_reset": "明天 08:00 前重置",  // optional shared deadline under the readings, replaces the generic notice
   "columns": [                      // quota windows, at most 3, then TPS
     {"label": "2 小时 10 分", "name": "5 小时", "reset_at": 1764667800.0, "window_seconds": 18000,
      "value": "62", "unit": "%", "fraction": 0.62,
+     "plan_label": "5h 限额", "estimate": "重置时约剩 24%", "estimate_tone": "ok", // optional, per window
      "note": "", "color": "#…", "tone": ""}   // tone: "" | active | paid | blocked | warning | low | muted | scheduled
     // label: the countdown to the reset (or the window's name when none is known);
     // name: the window's own name, omitted when it equals label;

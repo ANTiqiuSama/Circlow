@@ -174,7 +174,7 @@ def panel_forecast(model, snapshot) -> tuple[str, str]:
     error = (getattr(snapshot, "error", None) or "") if snapshot is not None else ""
     if signed_out(error):
         return ERROR_PREFIX_RE.sub("", error).strip(), "warn"
-    if (snapshot is not None and snapshot.stale) or STALE_FORECAST_RE.match(model.forecast or ""):
+    if model.quota_plan or (snapshot is not None and snapshot.stale) or STALE_FORECAST_RE.match(model.forecast or ""):
         return "", "unknown"
     return model.forecast, model.forecast_tone
 
@@ -247,6 +247,9 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
                         "value": value, "unit": unit, "fraction": fraction, "note": note,
                         "color": hex_rgb(window_shade(model.letter, slot, remaining, pooled)),
                         "tone": model.tone_of(slot)})
+        if model.quota_plan and slot < len(model.quota_plan.rows):
+            title, estimate, tone = model.quota_plan.rows[slot]
+            columns[-1].update(plan_label=title, estimate=estimate, estimate_tone=tone)
     tps = None
     if model.tps_label:
         tps = {"label": model.tps_label, "value": f"{float(model.tps or 0.0):.1f}", "unit": "tok/s",
@@ -276,6 +279,7 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
             "aa_intel": [{"name": name, "score": score, "color": view.INK_2, "running": False}
                          for name, score, *_ in model.aa_intel], "aa_note": model.aa_note,
             "columns": columns, "tps": tps, "extra": extra,
+            "quota_reset": model.quota_plan.notice if model.quota_plan else "",
             "forecast": forecast, "forecast_tone": forecast_tone,
             "forecast_color": hex_rgb(view.TONE_COLORS[forecast_tone]),
             "hints": hints, "bubbles": bubbles, "chart": chart_view(model.burn, now)}

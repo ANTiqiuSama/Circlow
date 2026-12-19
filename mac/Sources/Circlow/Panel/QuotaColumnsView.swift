@@ -11,25 +11,38 @@ struct PanelTop: View {
     /// LumaCenter's card: a 70 pt ring in a 74 pt row (PanelRings, PanelAppsBlock).
     static let ring: CGFloat = 70
     static let height: CGFloat = 74
+    private static let gap: CGFloat = 14
 
     var body: some View {
         let readings = PanelTop.readings(model)
-        HStack(alignment: .top, spacing: 14) {
-            QuotaRing(columns: model.columns, grown: grown, size: Self.ring)
-            if !readings.isEmpty {
-                // LumaCenter's readings: caption, the 36 pt figure under it, the bar level with the ring's bottom.
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(readings) { reading in
-                        ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
-                                      size: readings.count >= 3 ? 30 : 36, grown: grown,
-                                      singleQuota: model.columns.count == 1 && !reading.auxiliary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: Self.gap) {
+                QuotaRing(columns: model.columns, grown: grown, size: Self.ring)
+                ForEach(readings) { reading in
+                    ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
+                                  size: readings.count >= 3 ? 30 : 36, grown: grown,
+                                  singleQuota: model.columns.count == 1 && !reading.auxiliary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 1)
                 }
-                .padding(.top, 1)
+            }
+            .frame(minHeight: Self.height, alignment: .top)
+
+            if !model.quotaReset.isEmpty {
+                HStack(spacing: Self.gap) {
+                    TintCapsule(text: "官方预告", color: Palette.warning)
+                        .frame(width: Self.ring, alignment: .leading)
+                    Text(model.quotaReset)
+                        .font(.system(size: 13, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Palette.warning)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .contentTransition(.opacity)
+                }
+                .accessibilityElement(children: .combine)
             }
         }
-        .frame(height: Self.height, alignment: .top)
     }
 
     struct Reading: Identifiable {
@@ -215,13 +228,39 @@ struct ReadingColumn: View {
     static let barTop: CGFloat = PanelTop.ring - BarTrack.line - 1
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            reading
+            if !auxiliary, !column.estimate.isEmpty {
+                Text(column.estimate)
+                    .font(.system(size: 12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(estimateColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(height: 16, alignment: .leading)
+                    .contentTransition(.opacity)
+                    .help(column.estimate)
+            }
+        }
+    }
+
+    private var estimateColor: Color {
+        switch column.estimateTone {
+        case "danger": Palette.danger
+        case "warn": Palette.warning
+        case "ok": Palette.positive
+        default: Palette.text2
+        }
+    }
+
+    private var reading: some View {
         let muted = column.tone == "muted"
         let low = column.tone == "low"
-        let balanceOnly = muted || low || column.tone == "scheduled"
+        let balanceOnly = muted || low || column.tone == "scheduled" || column.hasPlan
         let color = muted ? Palette.text3 : low ? Palette.warning : Color.hex(column.color, Palette.text2)
         let blocked = column.tone == "blocked"
         let active = column.tone == "active"
-        ZStack(alignment: .topLeading) {
+        return ZStack(alignment: .topLeading) {
             TimelineView(.periodic(from: .now, by: 10)) { context in
                 HStack(spacing: 5) {
                     Circle().fill(auxiliary ? Palette.text3 : color).frame(width: 6, height: 6)
@@ -270,6 +309,7 @@ struct ReadingColumn: View {
     /// then a note from the engine (bought credit); without a reset time,
     /// the window's name.
     private func caption(now: Double) -> Text {
+        if !column.planLabel.isEmpty { return Text(column.planLabel) }
         let countdown = column.resetAt.flatMap { ResetText.distance($0 - now) }
         let name = column.name.isEmpty ? column.label : column.name
         if column.tone == "muted" { return Text("\(name) · 受周额度限制") }

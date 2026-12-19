@@ -126,6 +126,12 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.assertEqual(model.quota_resets, (due,))
         self.assertIn("预计剩 48%", model.forecast)
         self.assertNotIn("可多用", model.forecast)
+        self.assertEqual(model.quota_plan.rows, (("周额度", "重置时约剩 48%", "ok"),))
+        self.assertEqual((model.banner, model.banner_alert), ("", ""))
+        wire = mac_engine.panel_view(model, NOW)
+        self.assertEqual((wire["forecast"], wire["banner"], wire["columns"][0]["estimate"]),
+                         ("", "", "重置时约剩 48%"))
+        self.assertIn("前重置", wire["quota_reset"])
         self.assertEqual(model.burn.series[0].reset_at, due)
         self.assertEqual(mac_engine.panel_view(model, NOW)["columns"][0]["reset_at"], due)
         self.assertIn("预告", self.tray.menu_reset("codex"))
@@ -144,7 +150,9 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
             with self.subTest(attrs=attrs):
                 self.tray.reset_outlook = replace(reset_watch.ResetOutlook("s", "p", 99, 99, fetched_at=NOW,
                                                                           signal_at=NOW-120, deadline=due), **attrs)
-                self.assertEqual(self.tray.panel("codex").quota_resets, (regular,))
+                card = self.tray.panel("codex")
+                self.assertEqual(card.quota_resets, (regular,))
+                self.assertIsNone(card.quota_plan)
                 self.assertEqual(self.tray.window_outlooks("codex", NOW)[0][1], normal)
 
     @patch("time.time", return_value=NOW)
@@ -156,6 +164,10 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.chart(replace(item, provider="claude"))
         model = self.tray.panel("codex")
         self.assertEqual(model.quota_resets, (NOW+600, NOW+900))
+        self.assertIn("5h 限额 · ", model.quota_plan.rows[0][0])
+        self.assertIn("周额度 · ", model.quota_plan.notice)
+        self.assertEqual([row[1] for row in model.quota_plan.rows], ["", ""])   # no history
+        self.assertIsNone(self.tray.panel("claude").quota_plan)
         self.assertEqual(self.tray.panel("claude").quota_resets, (NOW+600, NOW+86000))
         self.assertEqual([s.reset_at for s in model.burn.options if s.key.startswith("codex")], [NOW+600, NOW+900])
         self.tray.reset_outlook.deadline = NOW+300
@@ -164,6 +176,45 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.assertEqual((low.quota_names, low.quota_minutes, low.quota_resets), (("每周",), (10080,), (NOW+300,)))
         self.assertEqual(low.tone_of(0), "low")
         self.assertIn("5分钟", low.forecast)
+        self.assertEqual(low.quota_plan.rows[0][0], "周额度")
+
+    @patch("time.time", return_value=NOW)
+    def test_announcement_is_shared_once_and_each_window_has_its_own_projection(self, _clock):
+        self.tray.reset_outlook = reset_watch.ResetOutlook("s", "p", 50, 50, fetched_at=NOW,
+                                                         signal_at=NOW-100, deadline=NOW+2700)
+        item = replace(codex(9, 24), resets_at=NOW+7200)
+        for i in range(7):
+            self.history.add("codex", NOW-3600+i*600, 71+i*20/6, item.resets_at)
+            self.history.add("codex:secondary", NOW-3600+i*600, 56+i*20/6, item.secondary_resets_at)
+        self.chart(item)
+        card = self.tray.panel("codex")
+        rows = card.quota_plan.rows
+        self.assertEqual([r[0] for r in rows], ["5h 限额", "周额度"])
+        self.assertIn(time.strftime("%H:%M", time.localtime(NOW+27*60)), rows[0][1])
+        self.assertIn("用完", rows[0][1])
+        self.assertEqual(rows[1][1], "重置时约剩 9%")
+        self.assertNotIn("周额度", card.quota_plan.notice)
+        scene = panel.Scene()
+        scene.set_model(card, 0)
+        for scale in (1, 1.25, 1.5, 2):
+            words = []
+            draw_text = panel.ImageDraw.ImageDraw.text
+            def record(draw, xy, text, *args, **kw):
+                words.append(text)
+                return draw_text(draw, xy, text, *args, **kw)
+            with patch.object(panel.ImageDraw.ImageDraw, "text", record):
+                scene.render(scale)
+            for expected in ("官方预告", card.quota_plan.notice, rows[0][1], rows[1][1]):
+                self.assertEqual(words.count(expected), 1)
+            self.assertNotIn(card.forecast, words)
+            self.assertNotIn("超前", "".join(words))
+        gear = panel.gear_center(card, scene.field.value)
+        scene.step(1, gear, True, False)
+        self.assertIn(("settings",), scene.step(1.1, gear, False, False))
+        for bad in (replace(item, stale=True), replace(item, held=True), replace(item, error="offline"),
+                    replace(item, used_percent=100, remaining_percent=0, credits_balance=100)):
+            self.chart(bad)
+            self.assertIsNone(self.tray.panel("codex").quota_plan)
 
     @patch("time.time", return_value=NOW)
     def test_low_week_only_affects_the_same_models_short_window(self, _clock):

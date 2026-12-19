@@ -54,7 +54,8 @@ import launchers
 import sync_hub
 import codex_upkeep
 from local_sync import LocalSync, PERFORMANCE_SAVE_SECONDS  # noqa: F401
-from quota_charts import ChartData, detail_windows, menu_summary, panel_windows, provider_letter, weekly_series_name, window_label  # noqa: F401
+from quota_charts import (ChartData, detail_windows, menu_summary, panel_windows, provider_letter, reset_plan,
+                          weekly_series_name, window_label)  # noqa: F401
 from quota_windows import percent_number, planned_reset, quota_depleted, quota_low, window_series, window_tones
 from tray_slots import IconSlots, REORDER_MIN_SECONDS  # noqa: F401
 import mimo_usage
@@ -586,9 +587,11 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             status, tone = "读取失败", "error"
         else:
             status, tone = "空闲", "idle"
-        # The Codex reset notice is shown on every panel (same size everywhere).
+        plan = reset_plan(snapshot, windows, deadline, now, self.history, state)
+        # Attach dated notices to Codex's actual quota. Other cards retain
+        # the separately identified Codex notice, never their own deadline.
         banner, alert, codex = "", "", self.snapshots.get("codex")
-        if reset_watch.ENABLED and codex is not None:
+        if plan is None and reset_watch.ENABLED and codex is not None:
             outlook = getattr(self, "reset_outlook", None)
             banner = reset_watch.panel_line(outlook, now)
             alert = reset_watch.badge(outlook, now)
@@ -625,7 +628,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                                       quota_names=tuple(window[0] for window in windows),
                                       quota_resets=tuple(window[2] for window in windows),
                                       quota_minutes=tuple(window[3] for window in windows),
-                                      plan_tokens=plan_tokens, aa_intel=aa_intel, aa_note=aa_note)
+                                      plan_tokens=plan_tokens, aa_intel=aa_intel, aa_note=aa_note, quota_plan=plan)
 
     def open_session(self, key: str) -> None:
         """A click on a bubble: open its session where the user can answer

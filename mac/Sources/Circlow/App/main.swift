@@ -8,11 +8,28 @@ if CommandLine.arguments.contains("--smoke") {
     MainActor.assumeIsolated {
         NSApplication.shared.setActivationPolicy(.accessory)
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let ok = item.button != nil && engineStateSmoke() && chartSmoke() && menuSmoke() && insightSmoke()
+        let ok = item.button != nil && engineStateSmoke() && chartSmoke() && menuSmoke() && insightSmoke() && quotaPlanSmoke()
         NSStatusBar.system.removeStatusItem(item)
         print(ok ? "SwiftUI menu bar smoke passed" : "SwiftUI menu bar smoke failed")
         exit(ok ? 0 : 1)
     }
+}
+
+@MainActor
+private func quotaPlanSmoke() -> Bool {
+    let short: [String: Any] = ["name": "5 小时", "value": "23", "fraction": 0.23, "reset_at": 1500,
+                                "plan_label": "5h 限额 · 23:50 重置", "estimate": "预计 23:41 用完", "estimate_tone": "danger"]
+    let week: [String: Any] = ["name": "每周", "value": "60", "fraction": 0.6, "reset_at": 2000,
+                               "plan_label": "周额度", "estimate": "重置时约剩 35%", "estimate_tone": "ok"]
+    let panel = PanelModel(JSON(any: ["columns": [short, week], "quota_reset": "明天 08:00 前重置",
+                                      "tps": ["label": "TPS", "value": "70"]]))
+    let columns = PanelTop.readings(panel).map(\.column)
+    guard panel.quotaReset == "明天 08:00 前重置", columns.map(\.planLabel) == ["5h 限额 · 23:50 重置", "周额度"],
+          columns.map(\.estimate) == ["预计 23:41 用完", "重置时约剩 35%"],
+          columns.map(\.estimateTone) == ["danger", "ok"], PanelTop.spareTPS(panel) != nil,
+          QuotaRing.focus(columns, now: 1000)?.resetAt == 1500 else { return false }
+    let legacy = PanelModel(JSON(any: ["columns": [["label": "3小时", "value": "48"]]]))
+    return legacy.quotaReset.isEmpty && PanelTop.readings(legacy).first?.column.hasPlan == false
 }
 
 @MainActor

@@ -40,18 +40,27 @@ def data_dir() -> Path:
 
 # ----- commands between the two processes -------------------------------------------
 
+_command_lock = threading.Lock()
+_last_command_tick = -1
+
+
 def commands_dir(target: str) -> Path:
     return data_dir() / "mac-commands" / target
 
 
 def send_command(target: str, name: str, **values) -> None:
+    global _last_command_tick
     folder = commands_dir(target)
     folder.mkdir(parents=True, exist_ok=True)
     payload = json.dumps({"name": name, **values}, ensure_ascii=False)
-    stem = f"{time.time():.6f}-{uuid.uuid4().hex[:8]}"
-    temporary = folder / f"{stem}.tmp"
-    temporary.write_text(payload, encoding="utf-8")
-    os.replace(temporary, folder / f"{stem}.json")      # readers only pick up complete files
+    # Keep the wall-time prefix for existing queues. Even monotonic clocks can
+    # repeat, so advance one tick and publish in order across sender threads.
+    with _command_lock:
+        _last_command_tick = max(time.monotonic_ns(), _last_command_tick + 1)
+        stem = f"{time.time():.6f}-{_last_command_tick:020d}-{uuid.uuid4().hex[:8]}"
+        temporary = folder / f"{stem}.tmp"
+        temporary.write_text(payload, encoding="utf-8")
+        os.replace(temporary, folder / f"{stem}.json")  # readers only pick up complete files
 
 
 def take_commands(target: str) -> list[dict]:

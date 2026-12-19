@@ -41,7 +41,7 @@ class CommandChannelTest(TempData):
         self.assertEqual(feed.read(5.0 + feed.MAX_AGE)[0], {})
 
     def test_commands_arrive_once_in_order_and_partial_files_are_ignored(self):
-        # Set apart: two sent within one tick of Windows' clock have no order.
+        # Separate clock ticks, including a repeated command with a different payload.
         with patch.object(settings_mac.time, "time", side_effect=[1001.0, 1002.0]):
             settings_mac.send_command(settings_mac.MENU, "refresh")
             settings_mac.send_command(settings_mac.MENU, "refresh", providers=["mimo"])
@@ -50,6 +50,20 @@ class CommandChannelTest(TempData):
         self.assertEqual(taken, [{"name": "refresh"}, {"name": "refresh", "providers": ["mimo"]}])
         self.assertEqual(settings_mac.take_commands(settings_mac.MENU), [])
         self.assertEqual(settings_mac.take_commands(settings_mac.SETTINGS), [])
+
+    def test_commands_sent_in_one_clock_tick_keep_send_order(self):
+        # Coarse Windows clocks can repeat. Reverse the UUIDs to expose any
+        # accidental reliance on random filename suffixes for ordering.
+        suffixes = [SimpleNamespace(hex=char * 32) for char in "f80"]
+        with patch.object(settings_mac.time, "time", return_value=1001.0), \
+                patch.object(settings_mac.time, "monotonic_ns", return_value=12345), \
+                patch.object(settings_mac.uuid, "uuid4", side_effect=suffixes):
+            settings_mac.send_command(settings_mac.MENU, "reload")
+            settings_mac.send_command(settings_mac.MENU, "refresh", providers=["codex"])
+            settings_mac.send_command(settings_mac.MENU, "quit")
+        self.assertEqual(settings_mac.take_commands(settings_mac.MENU), [
+            {"name": "reload"}, {"name": "refresh", "providers": ["codex"]}, {"name": "quit"}])
+        self.assertEqual(settings_mac.take_commands(settings_mac.MENU), [])
 
     def test_open_settings_raises_a_running_window_or_starts_one(self):
         popen = Mock()

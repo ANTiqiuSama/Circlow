@@ -107,6 +107,12 @@ def pooled(model: "PanelModel") -> bool:
 
 
 @dataclass(frozen=True)
+class QuotaPlan:
+    notice: str
+    rows: tuple[tuple[str, str, str], ...]  # title, projection, projection tone
+
+
+@dataclass(frozen=True)
 class PanelModel:
     provider: str
     letter: str
@@ -141,6 +147,7 @@ class PanelModel:
     plan_tokens: float | None = None             # MiMo: the account's tokens today, shown before its Credits; None when unknown
     aa_intel: tuple = ()
     aa_note: str = ""
+    quota_plan: QuotaPlan | None = None
 
     def figure_of(self, slot: int) -> tuple[str, str] | None:
         return self.quota_figures[slot] if slot < len(self.quota_figures) else None
@@ -189,7 +196,7 @@ class PanelModel:
                 tuple((title(item[0]), item[2] if len(item) > 2 else "", self.tone_of(slot))
                       for slot, item in enumerate(self.quota[:3])),
                 (self.banner, self.banner_alert, self.intel, self.intel_note, self.aa_intel, self.aa_note),
-                (self.forecast, self.forecast_tone), self.today_label, chart_extra_for(self),
+                (self.forecast, self.forecast_tone, self.quota_plan), self.today_label, chart_extra_for(self),
                 self.column_iq, self.tps_label, hint_height(self))
 
     @property
@@ -311,6 +318,8 @@ def footer_middle(model, field_h: float) -> float:
 
 
 def gear_center(model, field_h: float) -> tuple[float, float]:
+    if model and model.quota_plan:
+        return WIDTH - PAD - GEAR_RADIUS - 2, field_top(model) - 24
     return WIDTH - PAD - GEAR_RADIUS - 2, footer_middle(model, field_h)
 
 
@@ -345,7 +354,7 @@ def field_top(model: PanelModel | None) -> float:
     if model is None:
         return FIELD_TOP
     # Reserve the subtitle row (e.g. MiMo Credits) to keep every source the same height.
-    return FIELD_TOP + 6 + header_offset(model)
+    return FIELD_TOP + 6 + header_offset(model) + (30 if model.quota_plan else 0)
 
 
 def pack(bubbles, top: float = FIELD_TOP) -> tuple[dict[str, tuple[float, float]], float]:
@@ -375,7 +384,8 @@ def field_height(bubbles) -> float:
 
 
 def panel_height(model: PanelModel, field: float) -> float:
-    return field_top(model) + field + CHART + chart_extra_for(model) + hint_height(model) + FOOTER + 8
+    footer = 12 if model.quota_plan else FOOTER
+    return field_top(model) + field + CHART + chart_extra_for(model) + hint_height(model) + footer + 8
 
 
 # ----- motion helpers ------------------------------------------------------------
@@ -942,7 +952,7 @@ class Scene:
                 thick, rise = max(2, round(1.5 * scale)), round((BAR_MARK - BAR_H) / 2 * scale)
                 tick = left_px + middle - thick // 2
                 draw.rectangle((tick, top - rise, tick + thick - 1, top + height - 1 + rise), fill=TEXT)
-            note = "" if tone in ("blocked", "warning", "low") else pace_text(value, left)
+            note = "" if model.quota_plan or tone in ("blocked", "warning", "low") else pace_text(value, left)
             if note:         # under the bar, after the pool's name when there is one
                 face = ui_font(max(1, round(SMALL_FONT * scale)))
                 name = item[2] if len(item) > 2 else ""
@@ -1985,7 +1995,7 @@ def background(header: tuple, field_px: int, scale: float) -> Image.Image:
 def _header_model(header: tuple) -> PanelModel:
     letter, title, status, tone, _tokens, meters, (banner, alert, intel, note, aa, source), forecast, daily, chart_padding, _iq, show_tps, hints = header
     return PanelModel("mimo" if daily else "" if show_tps else "gemini", letter, title, status, tuple((label, None, reset) for label, reset, _ in meters), None, (),
-                      tone, banner, forecast[0], forecast[1], banner_alert=alert,
+                      tone, banner, forecast[0], forecast[1], banner_alert=alert, quota_plan=forecast[2],
                       intel=intel, intel_note=note, aa_intel=aa, aa_note=source, chart_padding=chart_padding,
                       quota_tones=tuple(column_tone for _, _, column_tone in meters), hint_space=hints)
 
@@ -2122,7 +2132,19 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     label_font, small = ui_font(px(LABEL_FONT)), ui_font(px(SMALL_FONT))
     columns = meter_columns(len(meters) + bool(daily), bool(show_tps), bool(column_iq))
     labels = tuple(meters) + (((daily, "", ""),) if daily else ()) + (((show_tps, "", "tps"),) if show_tps else ())
-    for (x, end), (label, reset, column_tone) in zip(columns, labels):
+    for slot_index, ((x, end), (label, reset, column_tone)) in enumerate(zip(columns, labels)):
+        if model.quota_plan and slot_index < len(model.quota_plan.rows):
+            title, estimate, estimate_tone = model.quota_plan.rows[slot_index]
+            for value, pos, ink in ((title, y, SECONDARY_TEXT),
+                                    (estimate, y + RESET_Y, FORECAST_TONES.get(estimate_tone, MUTED_TEXT))):
+                if value:
+                    face = small
+                    for size in (12, 11, 10, 9):
+                        face = ui_font(px(size))
+                        if draw.textlength(value, font=face) <= px(end - x + 8):
+                            break
+                    draw.text((px(x), px(pos)), value, font=face, fill=ink, anchor="lt")
+            continue
         draw.text((px(x), px(y)), label, font=label_font, fill=MUTED_TEXT, anchor="lt")
         if column_tone != "tps":
             if reset:
@@ -2156,6 +2178,16 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     plate = {"fill": (255, 255, 255, 13)} if GLASS else {"outline": (240, 238, 230, 12), "width": max(1, round(s))}
     draw.rounded_rectangle((px(PAD - 6), px(chart_y - 4), px(right + 6), px(chart_y + CHART_H + chart_extra_for(model) + 2)), radius=px(12 if GLASS else 10),
                            **({"fill": (240, 238, 230, 6)} | plate))
+    if model.quota_plan:
+        mid = field_top(model) - 24
+        font = ui_font(px(10), "bold")
+        width = draw.textlength("官方预告", font=font) / s + 14
+        draw.rounded_rectangle((px(PAD), px(mid - 8), px(PAD + width), px(mid + 8)),
+                               radius=px(8), fill=_with_alpha(AMBER, 42))
+        draw.text((px(PAD + width/2), px(mid)), "官方预告", font=font, fill=AMBER, anchor="mm")
+        draw.text((px(PAD + width + 8), px(mid)), model.quota_plan.notice, font=ui_font(px(12)),
+                  fill=SECONDARY_TEXT, anchor="lm")
+        return _card(content, scale)
     middle = footer_middle(model, field_h)
     tint = FORECAST_TONES.get(model.forecast_tone, MUTED_TEXT)
     _trend(draw, px(PAD), px(middle), s, tint, max(1, round(s)))
