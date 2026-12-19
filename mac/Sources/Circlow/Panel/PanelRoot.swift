@@ -24,8 +24,9 @@ struct PanelRoot: View {
         let ready = key.flatMap { store.panels[$0] } != nil
         ZStack(alignment: .top) {
             content
-                .id(store.openPanelKey ?? "")
-                .transition(.opacity.combined(with: .offset(y: -4)))
+                .compositingGroup()
+                .id((key ?? "") + (ready ? "/ready" : "/pending"))
+                .transition(.opacity)
         }
         .padding(.horizontal, 18)
         .padding(.top, 15)

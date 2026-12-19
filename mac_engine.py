@@ -25,6 +25,8 @@ import time
 
 import app_identity
 from providers import tray_positions
+from quota_windows import percent_number, window_tones, planned_reset
+from reset_watch import planning_deadline
 
 PROTOCOL = 1
 EXIT_RUNNING = 3                     # another copy of 环流 holds the instance lock
@@ -32,7 +34,7 @@ SETTINGS_EVERY = 2.0                 # seconds between settings rebuilds while n
 DAILY_EVERY = 30.0                   # the daily board reads the usage store at most this often
 log = logging.getLogger(app_identity.APP_NAME)
 
-STATUS_COLORS = {"live": "#6fd3a0", "idle": "#8c9eb8", "stale": "#ffcb80", "error": "#ef8a7f",
+STATUS_COLORS = {"low": "#ffbf70", "live": "#6fd3a0", "idle": "#8c9eb8", "stale": "#ffcb80", "error": "#ef8a7f",
                  "paid": "#9fd6a8", "blocked": "#ef8a7f"}
 HINT_COLORS = {"wait": "#ffcb80", "stuck": "#ef8a7f", "spare": "#6fd3a0"}
 RANGES = (30, 120, 360, 1440, 10080)
@@ -118,7 +120,8 @@ def item_view(tray, key: str, shown: bool, now: float, sync: str = "") -> dict:
     import tray_app
     snapshot = tray.snapshots[key]
     performance = dict(tray.performance.get("providers", {}).get(key, {}))
-    model = mac_menu.menu_model(key, snapshot, performance, tray.scheduler.describe(key, now), now)
+    model = mac_menu.menu_model(key, snapshot, performance, tray.scheduler.describe(key, now), now,
+                                planning_deadline(tray, key, now), getattr(tray, "history", None))
     panel = bool(tray_app.has_panel(key, snapshot))
     tip = "" if panel else "\n".join(part for part in (model["summary"], model["speed"]) if part)
     spec = providers.BY_KEY.get(key)
@@ -156,7 +159,9 @@ STALE_FORECAST_RE = re.compile(r"^显示 [\d:\- ]+ 的读数；")
 
 
 def panel_banner(banner: str, alert: str) -> tuple[str, str]:
-    """The Codex reset notice only once its 24 h chance reaches RESET_FLOOR."""
+    """Apply the probability floor only to ordinary community forecasts."""
+    if banner and alert:
+        return banner, alert
     match = RESET_PERCENT_RE.search(banner or "")
     return (banner, alert) if match and int(match.group(1)) >= RESET_FLOOR else ("", "")
 
@@ -232,7 +237,7 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
         elif remaining is None:
             value, unit = "—", ""
         else:
-            value, unit = f"{max(0.0, float(remaining)):.0f}", "%"
+            value, unit = percent_number(remaining), "%"
         fraction = None if remaining is None else max(0.0, min(1.0, float(remaining) / 100))
         name = model.quota_names[slot] if slot < len(model.quota_names) else ""
         reset_at = future_time(model.quota_resets[slot] if slot < len(model.quota_resets) else None, now)
@@ -280,8 +285,9 @@ def chart_view(chart, now: float) -> dict | None:
     import settings_view as view
     from icon_art import window_shade
     keys = letter_keys()
-    series = []
-    for line in chart.series:
+    series, alternatives = [], []
+    visible = {s.key for s in chart.series}
+    for line in chart.options or chart.series:
         points = [[round(float(at), 1), round(float(value), 2)] for at, value in line.points if value is not None]
         if not points:
             continue
@@ -294,31 +300,38 @@ def chart_view(chart, now: float) -> dict | None:
         color = (hex_rgb(window_shade(line.letter, line.slot, 50.0, line.pooled)) if line.letter
                  else view.monitor_color(keys.get(line.letter, "")))
         # The pace and reset let the app draw the forecast again as a hover widens the view.
-        series.append({"label": line.label, "color": color, "idle": line.idle, "points": points, "forecast": forecast,
+        target = series if line.key in visible else alternatives
+        target.append({"key": line.key, "group": line.group, "period": line.period, "stale": line.stale,
+                       "window_minutes": line.window_minutes,
+                       "label": line.label, "color": color, "idle": line.idle, "points": points, "forecast": forecast,
                        "rate": None if line.idle or not line.rate or line.rate <= 0 else round(float(line.rate), 3),
                        "reset_at": round(float(line.reset_at), 1) if line.reset_at else None})
     if not series:
         return None
-    return {"start": chart.start, "end": chart.end, "now": chart.now or now, "series": series}
+    return {"start": chart.start, "end": chart.end, "now": chart.now or now, "series": series,
+            "alternatives": alternatives, "order": [s.key for s in chart.options]}
 
 
 # ----- the settings window -------------------------------------------------------------------
 
 def overview_view(tray, now: float, minutes: int, events, daily) -> dict:
     import settings_view as view
-    from quota_charts import detail_windows
+    from quota_charts import summary_windows
     keys = tray_positions(tray.snapshots)
-    names, active, metrics = view.overview_summary(tray.snapshots, getattr(tray, "history", None), events, now, keys)
+    deadline = planning_deadline(tray, "codex", now)
+    names, active, metrics = view.overview_summary(tray.snapshots, getattr(tray, "history", None), events, now, keys, deadline)
     sources = []
     for key in keys:
         snapshot = tray.snapshots[key]
         working = key in active
-        note, warning = view.overview_source_note(snapshot, working)
+        note, warning = view.overview_source_note(snapshot, working, now)
+        tones = window_tones(snapshot, now, getattr(tray, "history", None))
+        due = deadline if key == "codex" else None
         rows = [{"label": label, "value": "—" if remaining is None else view.percent(remaining),
                  "fraction": None if remaining is None else max(0.0, min(1.0, remaining / 100)),
-                 "warn": remaining is not None and remaining <= 25,
-                 "reset_at": future_time(reset_at, now), "window_seconds": window_seconds(minutes)}
-                for label, remaining, reset_at, minutes, *_ in detail_windows(snapshot)]
+                 "warn": remaining is not None and remaining <= 25, "tone": tones.get(series[0], "scheduled" if due else ""),
+                 "reset_at": future_time(planned_reset(reset_at, due), now), "window_seconds": window_seconds(minutes)}
+                for label, remaining, reset_at, minutes, series in summary_windows(snapshot, now, getattr(tray, "history", None))]
         sources.append({"key": key, "name": names[key], "color": view.monitor_color(key), "working": working,
                         "note": note, "warn": warning, "rows": rows})
     chart_events = events
@@ -395,10 +408,13 @@ def detail_view(tray, provider: str, now: float) -> dict | None:
     facts += [row for row in groups.get("速度", []) if row[0] == "来源"]
     if snapshot.error and snapshot.error != "正在读取…":
         facts.append(("读取结果", snapshot.error, True))
-    windows = [{"title": str(title), "value": "—" if remaining is None else view.percent(remaining),
+    tones = window_tones(snapshot, now, getattr(tray, "history", None))
+    deadline = planning_deadline(tray, provider, now)
+    window_rows = view.detail_windows(snapshot, now)
+    windows = [{"title": str(title), "tone": tones.get(row[4][0], ""), "value": "—" if remaining is None else view.percent(remaining),
                 "fraction": None if remaining is None else max(0.0, min(1.0, remaining / 100)),
                 "reset": reset, "warn": remaining is not None and remaining <= 25}
-               for title, remaining, reset, _ in view.detail_quota_rows(snapshot, now)]
+               for row, (title, remaining, reset, _) in zip(window_rows, view.detail_quota_rows(snapshot, now, deadline, getattr(tray, "history", None)))]
     as_rows = lambda rows: [{"label": label, "value": value, "warn": bool(warn)} for label, value, warn in rows]  # noqa: E731
     return {"key": provider, "name": view.PROVIDER_NAMES.get(provider, provider), "color": view.monitor_color(provider),
             "status": status, "status_color": hex_rgb(shade),
@@ -417,19 +433,21 @@ def sources_view(tray, now: float, chosen, pinned=()) -> dict:
     import providers
     import settings_view as view
     from settings_window import bar_note
-    from tray_icons import used_up_until
+    from mac_menu import bar_shown
     states = providers.provider_states()
     enabled = [state["key"] for state in states if state["enabled"]]
     switches = [{"key": state["key"], "name": view.PROVIDER_NAMES.get(state["key"], state["label"]),
                  "color": view.monitor_color(state["key"]), "enabled": state["enabled"],
                  "state": state["reason"]} for state in states]
     menu_bar = []
-    for key in item_order(enabled):
+    ordered = item_order(enabled)
+    _, waiting = bar_shown([key for key in ordered if chosen is None or key in chosen], tray.snapshots, now, pinned)
+    for key in ordered:
         on = chosen is None or key in chosen
         menu_bar.append({"key": key, "name": view.PROVIDER_NAMES.get(key, key), "on": on,
                          "pinned": key in pinned,
                          "note": "已固定，额度用完仍显示" if on and key in pinned else
-                         bar_note(True, on, used_up_until(tray.snapshots.get(key), now), now)})
+                         bar_note(True, on, waiting.get(key), now)})
     info = tray.mimo_status()
     manual = {}
     try:
@@ -565,7 +583,7 @@ class Engine:
         self.prefs = tray_app.load_preferences()
         self.panel = None                      # the source whose panel is open
         self.settings = None                   # {"page", "detail", "range"} while the window is open
-        self.sent_icons = {}                   # source -> (image id, digest)
+        self.sent_icons = {}                   # source -> (image, digest)
         self.last_state = None
         self.settings_cache = (None, 0.0, None)    # (request, when, data)
         self.daily_cache = (0.0, None)
@@ -778,14 +796,14 @@ class Engine:
                 performance = dict(self.tray.performance.get("providers", {}).get(key, {}))
                 image = mac_menu.status_image(snapshot, providers.get(key).letter, performance)
             sent = self.sent_icons.get(key)
-            if sent is not None and sent[0] == id(image):
+            if sent is not None and sent[0] is image:
                 continue
             data = png_base64(image)
             digest = hashlib.sha1(data.encode("ascii")).hexdigest()
             if sent is None or sent[1] != digest:
                 self.output.send("icon", key=key, png=data, scale=image.size[1] / mac_menu.ICON_POINTS,
                                  template=os.environ.get("CIRCLOW_MENU_ICONS", "mono").strip().lower() != "color")
-            self.sent_icons[key] = (id(image), digest)
+            self.sent_icons[key] = (image, digest)
 
     def state(self, now: float) -> dict:
         import mac_menu

@@ -111,6 +111,7 @@ class SettingsViewTests(unittest.TestCase):
     def test_paragraph_width_request_does_not_follow_its_text(self):
         # Requesting the wrapped text's width made each wrap narrow the column
         # by S(8) and wrap again: ~70 relayouts per paragraph on first open.
+        import gc
         import tkinter as tk
         import tkinter.font as tkfont
         import settings_window
@@ -118,6 +119,10 @@ class SettingsViewTests(unittest.TestCase):
             root = tk.Tk()
         except tk.TclError:
             self.skipTest("no display")
+        # The measurement callbacks capture win, keeping a cycle containing
+        # the Tcl interpreter. Collect it on its owner thread after this test
+        # returns, before a later worker can trigger collection.
+        self.addCleanup(gc.collect)
         root.withdraw()
         try:
             win = SimpleNamespace(tk=tk, tkfont=tkfont, root=root, measures={}, family="Microsoft YaHei UI", S=lambda v: v)

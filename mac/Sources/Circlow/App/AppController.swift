@@ -86,6 +86,7 @@ final class AppController {
             if let key { statusBar.iconChanged(key) }
         case "state":
             let itemsChanged = store.applyState(message)
+            panel.panelArrived(message["panel"]["provider"].string)
             Log.debug("recv state items=\(store.items.count) panel=\(message["panel"]["provider"].string.isEmpty ? "-" : message["panel"]["provider"].string) settings=\(message["settings"]["page"].string.isEmpty ? "-" : message["settings"]["page"].string)")
             if itemsChanged {
                 statusBar.apply(store.items)

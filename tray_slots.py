@@ -16,6 +16,7 @@ except ImportError:   # macOS: the menu bar places its own items; nothing to reo
 import providers as provider_registry
 from quota_sources import save_cached_snapshots
 from tray_icons import make_display_icon
+from reset_watch import planning_deadline
 
 log = logging.getLogger("Circlow")
 # Tray order is fixed (providers.TRAY_POSITIONS): Claude Code, Codex (GPT),
@@ -127,7 +128,8 @@ class IconSlots:
             # its panel was open left it on a ring or an old countdown while
             # the panel showed live TPS.
             image = make_display_icon(self.snapshots[provider], letter, self.performance["providers"][provider],
-                                      reset_hint=provider == "codex" and self.reset_level() == "high")
+                                      reset_hint=provider == "codex" and self.reset_level() == "high",
+                                      deadline=planning_deadline(self, provider, time.time()))
             # Icon assignment always sends NIM_MODIFY, even for identical pixels.
             # Avoid needless Shell redraws; hover detail updates use a separate HWND.
             # A picture the Shell refused is sent again even when unchanged.

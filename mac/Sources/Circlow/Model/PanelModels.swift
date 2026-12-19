@@ -170,6 +170,14 @@ struct ChartPoint: Equatable, Identifiable {
 
 struct ChartSeries: Equatable, ListModel {
     var id = 0
+    var key: String
+    var group: String
+    var period: String
+    var stale: Bool
+    var companion = false
+    var background = false
+    var windowMinutes: Double?
+    var comparisonColor: String { windowMinutes == 10080 ? "#68D2E8" : "#FABD71" }
     var label: String
     var color: String
     var idle: Bool
@@ -182,6 +190,11 @@ struct ChartSeries: Equatable, ListModel {
 
     init(_ j: JSON) {
         label = j["label"].string
+        key = j["key"].string.isEmpty ? label : j["key"].string
+        group = j["group"].string
+        period = j["period"].string
+        windowMinutes = j["window_minutes"].double
+        stale = j["stale"].bool
         color = j["color"].string
         idle = j["idle"].bool
         points = ChartSeries.points(j["points"])
@@ -206,13 +219,65 @@ struct PanelChart: Equatable, JSONModel {
     var end: Double
     var now: Double
     var series: [ChartSeries]
+    var options: [ChartSeries]
 
     init(_ j: JSON) {
         start = j["start"].double ?? 0
         end = j["end"].double ?? 0
         now = j["now"].double ?? 0
         series = j["series"].list()
+        let all = series + j["alternatives"].list(ChartSeries.self)
+        let byKey = Dictionary(all.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        options = j["order"].strings.compactMap { byKey[$0] }.filter { !$0.group.isEmpty && !$0.points.isEmpty }
     }
 
     var hasData: Bool { series.contains { !$0.points.isEmpty || !$0.forecast.isEmpty } }
+
+    /// Keep an explicit choice across updates. The automatic series is
+    /// just the initial choice for that model, never an index into a list.
+    func choices(selected: String) -> [ChartSeries] {
+        var groups = Set<String>()
+        return options.filter { groups.insert($0.group).inserted }.map { first in
+            options.first { $0.group == first.group && $0.key == selected }
+                ?? series.first { $0.group == first.group } ?? first
+        }
+    }
+
+    func preferred(_ provider: String) -> String {
+        let matches = series.filter { $0.key == provider || $0.key.hasPrefix(provider + ":") }
+        let active = matches.filter { !$0.idle }
+        let candidates = active.isEmpty ? matches : active
+        return candidates.first(where: { $0.key.contains(":pool:\(provider):") })?.key ?? candidates.first?.key ?? ""
+    }
+
+    /// The focused period drives the cursor. Its peers and the other
+    /// models share the same axes, without competing forecasts.
+    func comparison(_ selected: ChartSeries) -> [ChartSeries] {
+        var first = selected
+        let peers = options.filter { $0.group == selected.group && $0.key != selected.key }
+        if !peers.isEmpty { first.color = selected.comparisonColor }
+        var lines = [first]
+        for var peer in peers {
+            peer.idle = true
+            peer.rate = nil
+            peer.companion = true
+            peer.color = peer.comparisonColor
+            lines.append(peer)
+        }
+        for var other in series where other.group != selected.group {
+            other.idle = true
+            other.rate = nil
+            other.background = true
+            lines.append(other)
+        }
+        return lines
+    }
+
+    func inspected(_ key: String) -> ChartSeries? {
+        guard var line = options.first(where: { $0.key == key }) else { return nil }
+        // An idle line is readable on its own, without a made-up forecast.
+        if line.idle { line.rate = nil }
+        line.idle = false
+        return line
+    }
 }

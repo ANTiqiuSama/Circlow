@@ -32,9 +32,10 @@ from urllib.parse import urlsplit
 import accounts
 import agent_tasks
 from forecast import PACE_EVEN, pace_bar
+from reset_watch import planning_deadline
 from icon_art import SPARE
 from providers import tray_positions
-from quota_charts import detail_windows, provider_letter
+from quota_charts import provider_letter, summary_windows
 import settings_view as view
 import ui_motion
 
@@ -1490,7 +1491,8 @@ class SettingsWindow:
         now = time.time()
         keys = tray_positions(self.app.snapshots)
         names, active, metrics = view.overview_summary(
-            self.app.snapshots, getattr(self.app, "history", None), self._events(), now, keys)
+            self.app.snapshots, getattr(self.app, "history", None), self._events(), now, keys,
+            planning_deadline(self.app, "codex", now))
         self._set_metrics(self.overview_metrics, metrics)
         hidden = int(getattr(self.app, "hidden_slots", 0) or 0)
         if hidden:
@@ -1542,8 +1544,10 @@ class SettingsWindow:
             readings, widgets, status, inner, bar = self.overview_rows[key]
             working = key in active
             color = view.monitor_color(key)
-            descriptions = detail_windows(snapshot)
-            note, warning = view.overview_source_note(snapshot, working)
+            now = time.time()
+            descriptions = summary_windows(snapshot, now, getattr(self.app, "history", None))
+            tones = view.window_tones(snapshot, now, getattr(self.app, "history", None))
+            note, warning = view.overview_source_note(snapshot, working, now)
             self.set_text(status, note, fg=view.WARN if warning else color)
             if note and not status.winfo_manager():
                 status.pack(anchor="w")
@@ -1551,7 +1555,7 @@ class SettingsWindow:
                 status.pack_forget()
             while len(widgets) > len(descriptions):
                 widgets.pop()[0].destroy()
-            for index, (label, remaining, _, _, _) in enumerate(descriptions):
+            for index, (label, remaining, _, _, series) in enumerate(descriptions):
                 if index == len(widgets):
                     line = tk.Frame(readings, bg=view.SURFACE)
                     line.pack(fill="x")
@@ -1563,8 +1567,9 @@ class SettingsWindow:
                         widget.bind("<ButtonRelease-1>", lambda _, provider=key: self.show_detail(provider))
                     widgets.append((line, caption, figure))
                 _, caption, figure = widgets[index]
-                self.set_text(caption, label)
-                tone = view.INK_3 if remaining is None else view.WARN if remaining <= 25 else view.INK
+                muted = tones.get(series[0]) == "muted"
+                self.set_text(caption, label, fg=view.INK_3 if muted else view.INK_2)
+                tone = view.INK_3 if muted or remaining is None else view.WARN if remaining <= 25 else view.INK
                 self.set_text(figure, "—" if remaining is None else view.percent(remaining), fg=tone)
             self._repaint(inner, ui_motion.blend(view.SURFACE, color, .13) if working else view.SURFACE, skip=bar)
             if str(bar.cget("bg")) != (color if working else str(inner.cget("bg"))):
@@ -1748,7 +1753,7 @@ class SettingsWindow:
             box.pack_forget()
         self.set_text(control, ("⌄" if opened else "›") + " " + label)
 
-    def _fill_detail_quota(self, windows, provider):
+    def _fill_detail_quota(self, windows, provider, tones=()):
         tk, S = self.tk, self.S
         rows = self.detail_quota_rows
         while len(rows) > len(windows):
@@ -1774,9 +1779,10 @@ class SettingsWindow:
                 rows.append((frame, label, date, figure, fill, base, spare, tick))
             _, label, date, figure, fill, base, spare, tick = rows[index]
             filled = pace_bar(remaining, share)                  # None: nothing to compare with, no bar
-            self.set_text(label, str(title))
+            muted = index < len(tones) and tones[index] == "muted"
+            self.set_text(label, str(title), fg=view.INK_3 if muted else view.INK)
             self.set_text(date, reset)
-            shade = view.INK_3 if remaining is None else view.WARN if remaining <= 25 else view.monitor_color(provider)
+            shade = view.INK_3 if muted or remaining is None else view.WARN if remaining <= 25 else view.monitor_color(provider)
             self.set_text(figure, "—" if remaining is None else view.percent(remaining), fg=shade)
             fill.configure(bg=shade)
             for part, shown, place in (
@@ -1834,7 +1840,10 @@ class SettingsWindow:
             status, shade = ("正在刷新" if running else "刷新已排队"), view.GREEN
         self.set_text(self.detail_status, status, fg=shade)
         self.detail_button.set_enabled(not (running or pending))
-        self._fill_detail_quota(view.detail_quota_rows(snapshot, now), provider)
+        tones = view.window_tones(snapshot, now, getattr(self.app, "history", None))
+        deadline = planning_deadline(self.app, provider, now)
+        self._fill_detail_quota(view.detail_quota_rows(snapshot, now, deadline, getattr(self.app, "history", None)), provider,
+                                [tones.get(row[4][0]) for row in view.detail_windows(snapshot, now)])
 
         forecast, tone = ("", "unknown")
         if snapshot.display_remaining is not None and not (snapshot.stale or snapshot.error or snapshot.held):

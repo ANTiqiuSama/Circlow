@@ -14,8 +14,8 @@ A Windows system-tray and macOS menu bar monitor for local AI quota and token-us
 
 - **独立来源图标**：默认显示 Codex、Grok、Gemini，Claude Code 为可选来源。
 - **额度圆环**：沿用深色圆盘和来源字母。有两个窗口时外圈分为左右两段，左侧为短窗口、右侧为长窗口；Gemini 有三个模型池时外圈均分为 120°/120°/120° 三段（Argon 左上、Claude/GPT 底部、Gemini 右上，每段从自身中点向两侧填充），只有两个池时分为左右两段。单窗口仍为完整圆环；生成时显示 TPS 数字。
-- **用不上的窗口不显示**：每周额度已用完、且比 5 小时窗口的重置更晚恢复时，5 小时剩余再多也用不了，面板、菜单、设置页和曲线都只保留每周，其重置也不再通知；Gemini 的每个模型池各自判断；
-- **接近用尽与重置**：Claude Code、Codex、Grok 的小时或周额度，以及 Gemini 自己的模型池（不含 Argon 和 Claude/GPT），剩余低于 15% 时按耗尽处理；其他来源与额度池（Argon、Claude/GPT、MiMo）剩余不超过 5% 时按耗尽处理。已知重置时间时托盘把额度圆环换成红色倒计时（下次重置还有多久），右上角 `d`、`h`、`m` 分别表示天、小时、分钟。Claude Code、Codex、Grok 达到阈值后倒计时优先于 TPS 显示，其他来源有生成速率时优先显示 TPS；Gemini 不在界面显示 TPS。面板保留真实百分比并标注接近用尽，旧数据会在面板中提示。Gemini 模型池低于 15% 时直接显示它的重置倒计时，其他模型池仅在全部已知池均达到阈值时显示等待时间。Codex 折线图在 5 小时额度剩余不超过 10% 且仍在工作时才改画每周额度。
+- **用不上的窗口不显示**：每周额度已用完、且比 5 小时窗口的重置更晚恢复时，5 小时剩余再多也用不了，面板额度栏、菜单、设置页和总览曲线都只保留每周，其重置也不再通知；Gemini 的每个模型池各自判断；
+- **接近用尽与重置**：Claude Code、Codex、Grok 的小时或周额度，以及 Gemini 自己的模型池（不含 Argon 和 Claude/GPT），剩余低于 15% 时预警；其他来源与额度池（Argon、Claude/GPT、MiMo）剩余不超过 5% 时预警。已知重置时间时托盘把额度圆环换成红色倒计时（下次重置还有多久），右上角 `d`、`h`、`m` 分别表示天、小时、分钟。Claude Code、Codex、Grok 达到阈值后倒计时优先于 TPS 显示，其他来源有生成速率时优先显示 TPS；Gemini 不在界面显示 TPS。面板保留真实百分比并标注接近用尽，旧数据会在面板中提示。Gemini 模型池低于 15% 时直接显示它的重置倒计时，其他模型池仅在全部已知池均达到阈值时显示等待时间。预警不会把仍有余额的窗口视作用尽。
 - **生成速率显示**：取得可核验样本且来源处于活动状态时，圆盘点亮并显示最近样本；缺少样本时继续显示额度。
 - **Agent 任务气泡**：悬停任一额度图标都会打开任务面板（没有任务时也显示）：顶部保留各额度窗口与 TPS，每列标题直接写距下次重置的时间（如 4小时32分钟、3天7小时、323天；尚未开始计时的窗口仍写窗口名），下方每个气泡是一项任务及其当前动作；把气泡拖到一起即告诉程序它们是同一任务的并行部分，合并为大气泡并重新识别。
 - **快慢条**：额度条的中线是匀速使用。彩色从最左边开始填，代表剩余额度；剩余额度比剩余时间（剩余时间 ÷ 窗口长度）多时，左半边填满，过中线的部分为绿色，越长越宽裕（多出 30% 就到头）；用得比时间快时，彩色只填到额度跟得上的位置（剩余额度 ÷ 剩余时间），到中线之间的缺口留灰。旁边直接写“宽裕 7%”或“超前 23%”，数字是占整个额度的百分比。额度用完时只剩灰条；重置时间未知或窗口还没开始计时时不画条。Windows 和 macOS 的面板与设置窗口都一样，只在绘制时算一次，不增加额度读取。
@@ -27,7 +27,10 @@ A Windows system-tray and macOS menu bar monitor for local AI quota and token-us
 - **正在使用与空闲**：图中画出每个有读数的额度；正在工作或最近 30 分钟有输出的来源（Gemini 按实际用到的模型池）是实线、带填充和预测虚线，纵轴比例也只按它们取；其余来源只画一条细而淡的线作参照，没有填充、预测、重置标记或用完提示。图例先列正在使用的来源（全名），空闲来源用简称排在后面，只占第一行剩下的位置，不会挤出第二行；只有一个来源在使用时，第一行右端照常显示它“约 X 用完”或下次重置的时间。
 - **一次性异常读数**：同一重置窗口内，前后两个读数一致、夹在中间的至多 3 个读数却回升 5 个百分点以上或属于另一个重置窗口（例如空闲 Claude 会话报出的 100%，或 Grok 一次读到别的窗口），或单个读数比两侧都高出 5 个百分点，视为读数故障，不画进曲线也不参与预测；旧版本存下的这类读数在启动时清掉。真正的重置之后读数停留在新窗口，不受影响；最新一个读数要等下一个读数到来才判断。
 - **趋势窗口选择**：Codex、Claude Code 有 5 小时窗口时优先绘制该窗口。Codex 的 5 小时额度耗尽但会话仍在工作时，曲线改用每周窗口并标注“5 小时已用完”；5 小时额度恢复后自动切回。
-- **自适应趋势刻度**：纵轴底部固定为 0%（用完线），顶部取不低于当前最高读数的整数档位；中间按距顶部的深度做类似 matplotlib `asinh`/`symlog` 的变换（靠近顶部近似线性、往下渐变为对数），过渡宽度按各条曲线的变化幅度自动选取，让变化最小的曲线也能占到足够高度，平稳的读数不被放大。刻度标注剩余百分比，不再显示“log”标记。横轴只画最近 30 分钟的折线及按这段长度延伸的近期预测，避免较长周期将当前变化挤到边缘。实线和预测虚线共用同一刻度，原始额度与耗尽时间计算保持不变。
+- **只显示周额度**。5 小时额度还剩至少 50%、周额度剩余不超过 15% 时，程序根据同一账号、模型和本周已有的消耗记录，判断当前 5 小时余额能否覆盖周余额。至少有三个可比较的已结束周期时，取每个周期两种额度消耗比例的下四分位数进行估计。样本不足时，只在周额度不超过 5% 时收起。两个窗口都紧张时仍同时显示。单个额度条自动填满到 TPS 栏前的空间，保留有实际读数的附加栏。
+- **低额度**。剩余大于 0 且不超过 5% 时标为低额度。收起 5 小时读数时，面板和趋势图仅突出该模型的周额度，暂停对应短窗口的节奏建议和重置提醒，仍记录两个周期。条件解除后自动恢复。只有 Mac 在确实用完且知道恢复时间时才暂时隐藏图标，固定的图标与最后一个入口保留。Windows 托盘始终保留图标。
+- **同时对照额度曲线**。打开图标时突出该来源，点折线图上方的模型可切换。该模型的 5 小时、每周额度同时显示，其他模型的总览线保留在背景中。点周期可切换高亮和预测。横轴固定显示最近 5 小时，移动指针会显示选中时刻及各周期截至该时刻的读数，点「全部」恢复自动视图。每个模型池的周期分别记录。受周额度锁定的短窗口会收起，旧数据不外推。只返回周额度的 Codex 套餐单独记录，不与 5 小时额度连接。
+- **自适应趋势刻度**：纵轴底部固定为 0%（用完线），顶部取不低于当前最高读数的整数档位；中间按距顶部的深度做类似 matplotlib `asinh`/`symlog` 的变换（靠近顶部近似线性、往下渐变为对数），过渡宽度按各条曲线的变化幅度自动选取，让变化最小的曲线也能占到足够高度，平稳的读数不被放大。刻度标注剩余百分比，不再显示“log”标记。实线和预测虚线共用同一刻度，原始额度与耗尽时间计算保持不变。
 - **缓存与诊断**：失败时保留最后有效数值并标记旧数据，运行日志自动轮转。
 
 ### 品牌标志 (Brand Identity)
@@ -66,7 +69,7 @@ A 来源面向 **Claude Code 的 CLI 和本地会话记录**。Claude 桌面应�
 
 在设置 → **来源**打开 **A · Claude Code**，或在托盘菜单勾选“Claude Code 额度与 TPS”。免费桌面端和 API Key 计费环境没有 Pro/Max 的订阅额度窗口。进程列表分别统计 Claude Code 和 Claude 桌面客户端。
 
-Windows 运行 `CodexQuotaTray.exe --install-claude-statusline` 接入 Claude 官方 status line 数据。它保留其他 Claude 设置，只在没有已有自定义 status line 时安装；当前会话会自动重载，随后把原生 `rate_limits` 同步到本机托盘，不读取 OAuth 凭据、不发送模型请求。脚本只保存会话 ID、采样时间与数值额度，不保存聊天内容。已安装实时接入时不再启动 `/usage` 终端；旧版或未接入环境保留有超时的 `/usage` 兼容读取。macOS 运行 `/Applications/Circlow.app/Contents/MacOS/Circlow --install-claude-statusline`：接收脚本 `circlow-statusline.py` 由系统自带的 `/usr/bin/python3`（Xcode 命令行工具）以 `-I -S` 运行，只用标准库，每次刷新约 60 毫秒，写入同一个 `claude-status.json`。`CODEX_QUOTA_PROVIDERS` 和设置页的来源开关仍然有效。
+Windows 运行 `Circlow.exe --install-claude-statusline` 接入 Claude 官方 status line 数据。它保留其他 Claude 设置，只在没有已有自定义 status line 时安装；当前会话会自动重载，随后把原生 `rate_limits` 同步到本机托盘，不读取 OAuth 凭据、不发送模型请求。脚本只保存会话 ID、采样时间与数值额度，不保存聊天内容。已安装实时接入时不再启动 `/usage` 终端；旧版或未接入环境保留有超时的 `/usage` 兼容读取。macOS 运行 `/Applications/Circlow.app/Contents/MacOS/Circlow --install-claude-statusline`：接收脚本 `circlow-statusline.py` 由系统自带的 `/usr/bin/python3`（Xcode 命令行工具）以 `-I -S` 运行，只用标准库，每次刷新约 60 毫秒，写入同一个 `claude-status.json`。`CODEX_QUOTA_PROVIDERS` 和设置页的来源开关仍然有效。
 
 macOS 菜单栏图标是黑白的模板图像（template image）：由系统按菜单栏自身的文字颜色绘制，深色菜单栏上为白色、浅色上为黑色，点击高亮时自动反色，对比度最高。没有圆盘：额度圆弧与字母实心，环的空余部分是三成透明的刻度；正在生成时整颗图标变成实心圆盘，TPS 数字从中镂空；倒计时数字、单位和角标同样只有黑白。设置环境变量 `CIRCLOW_MENU_ICONS=color` 恢复 Windows 托盘那样的彩色圆盘。悬停面板的 Liquid Glass 不受影响（`CIRCLOW_GLASS=0` 关闭）。
 
@@ -78,7 +81,7 @@ MiMo 面板顶部将套餐额度、今日 token 和 TPS 并排显示，自动使
 
 数据来源（按优先级）：
 
-1. **控制台（精确，包含所有设备）**：只读 `mimo.mi.com/platform` 套餐页（2026 年 12 月前在 `platform.xiaomimimo.com`）使用的 `GET /api/v1/tokenPlan/usage` 与 `/api/v1/tokenPlan/detail`。打开设置 → **来源**，在 MiMo 一行下方点“登录小米 MiMo”（或右键 M 图标选“登录小米 MiMo…”，或运行 `CodexQuotaTray.exe --mimo-login`），会在应用自有的 Edge/Chrome 配置 `mimo-edge-profile` 中打开控制台窗口；登录后程序在控制台页面内读取套餐（与网页本身的登录方式无关），成功后窗口自动关闭并弹出结果。程序只保留 `platform.xiaomimimo.com` 的 cookie 和控制台接口请求自带的令牌请求头（如有），用 Windows DPAPI（当前用户）加密为 `mimo-session.bin`，不接触小米账号密码或 `account.xiaomi.com` 的 cookie；之后直接读取接口；被拒绝（过期或需要更多凭据）时用同一配置无窗口地在页面内读取一次并更新会话，仍失败才提示重新登录（6 小时内不重复尝试）。“退出 MiMo 登录”删除保存的会话。
+1. **控制台（精确，包含所有设备）**：只读 `mimo.mi.com/platform` 套餐页（2026 年 12 月前在 `platform.xiaomimimo.com`）使用的 `GET /api/v1/tokenPlan/usage` 与 `/api/v1/tokenPlan/detail`。打开设置 → **来源**，在 MiMo 一行下方点“登录小米 MiMo”（或右键 M 图标选“登录小米 MiMo…”，或运行 `Circlow.exe --mimo-login`），会在应用自有的 Edge/Chrome 配置 `mimo-edge-profile` 中打开控制台窗口；登录后程序在控制台页面内读取套餐（与网页本身的登录方式无关），成功后窗口自动关闭并弹出结果。程序只保留 `platform.xiaomimimo.com` 的 cookie 和控制台接口请求自带的令牌请求头（如有），用 Windows DPAPI（当前用户）加密为 `mimo-session.bin`，不接触小米账号密码或 `account.xiaomi.com` 的 cookie；之后直接读取接口；被拒绝（过期或需要更多凭据）时用同一配置无窗口地在页面内读取一次并更新会话，仍失败才提示重新登录（6 小时内不重复尝试）。“退出 MiMo 登录”删除保存的会话。
 2. **本机记录（实时，仅本机）**：把 Codex、Claude Code、MiMo Code（`mimocode.db`）中 `mimo-*` 请求的缓存命中 / 未命中输入和输出 token 按官方价格表换算为 Credits（v2.6-pro / v2.5-pro：2.5 / 300 / 600；v2.6-flash / v2.5：2 / 100 / 200；北京时间 0:00–8:00 ×0.8；未收录型号按 pro 估算并注明），记入 `mimo-ledger.json`。两次控制台读取之间，显示值 = 最近一次控制台“已用” + 本机此后增量，下次读取时校准。
 3. **手动配置（不登录）**：在设置 → **来源** 的 MiMo 一行展开“手动填写套餐”，填写套餐总量（如 `49.2B`、`492亿`）、到期日期，可选已用 Credits 与套餐名，填好总量与到期日期后自动保存；等价于在 `%LOCALAPPDATA%\CodexQuotaTray\mimo.json` 写入 `{"total_credits": 49200000000, "period_end": "2027-06-01"}`，可选 `period_start`、`used_credits`、`used_at`、`plan_name`（未给 `period_start` 时按到期日前一年计算）；用量只来自本机记录。
 
@@ -91,15 +94,17 @@ Claude Code 通过 `ANTHROPIC_BASE_URL`（环境变量或 `~/.claude/settings.js
 ### 1. 准备
 
 - Windows 10/11 交互式桌面。
-- 二选一：直接使用别人构建好的 `CodexQuotaTray.exe`（便携版，见[构建 EXE](#构建-exe)），或安装 64 位 **Python 3.12** 与 **Git** 从源码运行/构建。
+- 二选一：直接使用别人构建好的 `Circlow.exe`（便携版，见[构建 EXE](#构建-exe)），或安装 64 位 **Python 3.12** 与 **Git** 从源码运行/构建。
 - 想看哪个来源，就先装好并登录对应客户端（见下表）。没装的来源不会出错，只是保持关闭。
 - 小米 MiMo 登录需要本机有 **Microsoft Edge 或 Google Chrome**（Windows 自带 Edge 即可）。
 
 ### 2. 安装与首次启动
 
+可以[下载 main 分支的 ZIP](https://github.com/ANTiqiuSama/Circlow/archive/refs/heads/main.zip)，解压后在含有 `tray_app.py` 的目录打开 PowerShell，从下方 `python -m venv` 那行执行。也可以用 Git 克隆仓库，完整命令如下。
+
 ```powershell
-git clone https://github.com/ANTiqiuSama/CodexQuotaTray.git
-Set-Location CodexQuotaTray
+git clone https://github.com/ANTiqiuSama/Circlow.git
+Set-Location Circlow
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -X utf8 tray_app.py        # 直接运行
@@ -193,8 +198,8 @@ Windows 悬停面板依赖 Win32 与通知区域；macOS 使用独立的 AppKit 
 ### 从源码运行
 
 ```powershell
-git clone https://github.com/ANTiqiuSama/CodexQuotaTray.git
-Set-Location CodexQuotaTray
+git clone https://github.com/ANTiqiuSama/Circlow.git
+Set-Location Circlow
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
@@ -203,7 +208,7 @@ $env:CODEX_QUOTA_PROVIDERS = 'codex,grok,gemini'
 .\.venv\Scripts\python.exe -X utf8 tray_app.py
 ```
 
-仓库提供源码与构建入口。自行构建的程序位于指定输出目录，可直接运行 `CodexQuotaTray.exe`。正常托盘实例使用单实例锁，重复启动不会增加一套图标。
+仓库提供源码与构建入口。自行构建的程序位于指定输出目录，可直接运行 `Circlow.exe`。正常托盘实例使用单实例锁，重复启动不会增加一套图标。
 
 ### 日常操作
 
@@ -346,20 +351,21 @@ Grok 的 `/usage` 在每次新建的独立进程中读取，包含隐藏终端�
 
 ## Codex 全局重置预测
 
-OpenAI 的 Codex 团队有时会提前重置所有用户的 Codex 用量（通常由 @thsottiaux 在 X 上宣布）。社区追踪站点会据此给出未来 24 / 48 小时内发生全局重置的概率。托盘按顺序读取以下公开、无需密钥的接口，取第一个可用的结果：
+Circlow 并行读取下列公开接口。没有有效预告时，分别计算各可用来源对未来 24 小时和 48 小时的平均概率。
 
-| 顺序 | 来源 | 接口 |
+| 编号 | 来源 | 接口 |
 | --- | --- | --- |
 | 1 | willreset.com | `GET /api/notify`（约 0.3 KB，官方文档列出的提醒用接口） |
 | 2 | codex-reset.com | `GET /api/forecast` |
-| 3 | willcodexreset.com | `GET /api/reset-radar`（约 1 MB，仅作后备） |
+| 3 | willcodexreset.com | `GET /api/reset-radar`（约 1 MB） |
 
-- 每 30 分钟读取一次；概率较高时改为每 10 分钟。结果缓存在 `codex_reset.json`。
-- 24 小时概率达到阈值（默认 60%）时：C 图标左上角出现天蓝色圆点，悬停提示首行与任务面板顶部显示柔和钢蓝色提示条（有官方预告时带“官方预告”标签），并弹出一次系统通知；Codex 剩余不足 30% 时，提示中会建议等重置后再大量使用。
-- 社区确认新的全局重置后，弹出通知并立即重新读取 Codex 额度。
-- 右键“额度详情”显示来源、24 / 48 小时概率、上次全局重置时间和 @thsottiaux 最新信号；右键 C 图标的“全局重置预测”可打开来源网站。
-
-这些是社区估计，不是 OpenAI 的官方时间表。请求只发送普通 HTTP GET，不包含任何账户信息。
+- 通常每 30 分钟刷新一次，概率较高或有预告时每 10 分钟刷新。结果保存在本机的 `codex_reset.json`。
+- 追踪站明确标记了 @thsottiaux 的重置预告时，面板优先显示预告和按本机时区换算的截止时间。截止后最多一小时显示等待确认。普通帖子、暗示和识别置信度都不能单独证明重置已发生。
+- 社区报告新的重置后，程序会主动读取本机 Codex 额度。账户余额恢复的通知依据本机实际读数。相同的预告只提醒一次。
+- 当自动重置有明确预告时间时，Codex 取各自窗口的常规时间与预告时间中更早的一个，更新倒计时、预测曲线和耗尽估算。额度条直接显示余额，暂停「超前」「宽裕」提示。需手动领取的重置卡不改变周期。原始额度历史与重置计划照常保存。
+- 本机的 `codex_reset_history.jsonl` 按次保存各站公开概率、预告及重置时间，不写入个人用量。用 `python reset_audit.py 路径` 读取累计报告。按每批预告和每日 UTC 首小时分别取各站首个共同观测，对 24 和 48 小时分别比较原始概率及算术平均的 Brier 分数，越低越好。缺少结果的批次不计分。公告识别分数不参与平均。
+- 仅有社区预测时，24 小时概率达到默认 60% 提醒线会触发通知。Mac 面板只显示 50% 及以上的普通预测。预告与近期重置记录不受该门槛限制。
+- 请求不包含账户信息。社区概率仅供参考，实际可用量以账户读数为准。
 
 ## Codex 跟随新模型更新（codex_upkeep.py）
 
@@ -558,14 +564,14 @@ $env:Path = (Join-Path $PWD '.venv\Scripts') + ';' + $env:Path
 .\build.ps1 -DistPath .\outputs
 ```
 
-脚本先运行测试，再生成单文件、无控制台的 `outputs\CodexQuotaTray.exe`。不指定 `-DistPath` 时，默认将 EXE 放在仓库父目录，沿用本机维护部署约定。
+脚本先运行测试，再生成单文件、无控制台的 `outputs\Circlow.exe`。不指定 `-DistPath` 时，默认将 EXE 放在仓库父目录，沿用本机维护部署约定。
 
 **维护脚本会将构建时仓库父目录下的 `runtime-temp` 写入 EXE，作为依赖解包位置。** 单文件 EXE 每次启动在这里解压约 78 MB，只有正常退出才会自己删掉；被强制结束、崩溃或关机留下的 `_MEI*` 目录由下一次启动在后台清理（只删能改名、即没有被运行中的副本占用，且创建超过 1 小时的目录）。 这适合固定位置的本机部署。若要把 EXE 分发到其他电脑，可使用默认系统临时目录进行构建：
 
 ```powershell
 python -m PyInstaller --noconfirm --onefile --windowed `
   --collect-binaries winpty --collect-data winpty --collect-data tzdata `
-  --name CodexQuotaTray --distpath outputs `
+  --name Circlow --distpath outputs `
   --workpath work/pyinstaller --specpath work tray_app.py
 ```
 
@@ -577,15 +583,15 @@ python -m PyInstaller --noconfirm --onefile --windowed `
 
 ```powershell
 New-Item -ItemType Directory -Path work/checks -Force | Out-Null
-.\outputs\CodexQuotaTray.exe --check-tps work/checks/tps.json
-.\outputs\CodexQuotaTray.exe --check-codex work/checks/codex.json
-.\outputs\CodexQuotaTray.exe --check-gemini-tps work/checks/gemini-tps.json
-.\outputs\CodexQuotaTray.exe --check-reset work/checks/reset.json
-.\outputs\CodexQuotaTray.exe --check-grok work/checks/grok.json
-.\outputs\CodexQuotaTray.exe --check-claude work/checks/claude.json
-.\outputs\CodexQuotaTray.exe --check-mimo work/checks/mimo.json
-.\outputs\CodexQuotaTray.exe --check-hover work/checks/hover.json
-.\outputs\CodexQuotaTray.exe --check-agents work/checks/agents.json   # 另存 agents.png 面板预览
+.\outputs\Circlow.exe --check-tps work/checks/tps.json
+.\outputs\Circlow.exe --check-codex work/checks/codex.json
+.\outputs\Circlow.exe --check-gemini-tps work/checks/gemini-tps.json
+.\outputs\Circlow.exe --check-reset work/checks/reset.json
+.\outputs\Circlow.exe --check-grok work/checks/grok.json
+.\outputs\Circlow.exe --check-claude work/checks/claude.json
+.\outputs\Circlow.exe --check-mimo work/checks/mimo.json
+.\outputs\Circlow.exe --check-hover work/checks/hover.json
+.\outputs\Circlow.exe --check-agents work/checks/agents.json   # 另存 agents.png 面板预览
 ```
 
 `--check-tps` 读取两次本地统计；`--check-reset` 读取全局重置预测，并列出各来源的错误；`--check-gemini-tps` 输出最新几个 Antigravity 数据库的结构（字段编号、数值、时间，不含提示词和回复文本）以及当前 Gemini TPS；`--check-codex` 读取 App Server 额度，加 `--raw` 时另存 `codex.raw.json`，包含 App Server 原始响应、最近一条会话记录中的 `rate_limits` 和额度用尽错误时间；`--check-grok`、`--check-claude`、`--check-mimo` 检查对应真实额度链路。每次定时刷新的结果（剩余、重置时间、是否旧数据、错误）都会写入 `app.log`，便于排查图标未更新。额度读取失败时返回非零退出码，并保留结果中的错误说明。
@@ -595,7 +601,7 @@ New-Item -ItemType Directory -Path work/checks -Force | Out-Null
 需要核对 Claude CLI 新版本的界面格式时，可显式使用：
 
 ```powershell
-.\outputs\CodexQuotaTray.exe --check-claude work/checks/claude.json --raw
+.\outputs\Circlow.exe --check-claude work/checks/claude.json --raw
 ```
 
 | 现象 | 检查方向 |

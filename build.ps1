@@ -11,7 +11,11 @@ $appIcon = Join-Path $root 'assets\circlow-fox-tray-mascot.ico'
 # The build's date and commit, shown in the settings sidebar and diagnostics.
 New-Item -ItemType Directory -Force (Join-Path $root 'work') | Out-Null
 $buildInfo = Join-Path $root 'work\build_info.json'
-$commit = (git -C $root rev-parse --short HEAD 2>$null); if (-not $commit) { $commit = 'unknown' }
+$commit = 'local'
+if ((Test-Path -LiteralPath (Join-Path $root '.git')) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    $revision = git -C $root rev-parse --short HEAD 2>$null
+    if ($revision) { $commit = $revision }
+}
 @{ commit = $commit; date = (Get-Date -Format 'yyyy-MM-dd HH:mm') } | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 $buildInfo
 python -m PyInstaller --noconfirm --onefile --windowed `
   --collect-binaries winpty --collect-data winpty --collect-data tzdata `

@@ -21,7 +21,8 @@ struct PanelTop: View {
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(readings) { reading in
                         ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
-                                      size: readings.count >= 3 ? 30 : 36, grown: grown)
+                                      size: readings.count >= 3 ? 30 : 36, grown: grown,
+                                      singleQuota: model.columns.count == 1 && !reading.auxiliary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -34,7 +35,10 @@ struct PanelTop: View {
     struct Reading: Identifiable {
         var column: QuotaColumn
         var auxiliary: Bool
-        var id: String { "\(auxiliary ? "a" : "q")\(column.id)\(column.label)" }
+        var id: String {
+            let name = column.name.isEmpty ? column.label : column.name
+            return "\(auxiliary ? "a" : "q")|\(name)|\(column.windowSeconds ?? 0)|\(column.unit)"
+        }
     }
 
     /// Every quota window (at most three), then the extra figure and TPS
@@ -89,6 +93,7 @@ struct QuotaRing: View {
                     .padding(line / 2)
                     .animation(.spring(duration: 0.9, bounce: 0.12), value: grown)
                     .animation(.smooth(duration: 0.4), value: fraction)
+                    .id([focus.name.isEmpty ? focus.label : focus.name, String(focus.windowSeconds ?? 0)])
                 } else {
                     Circle().stroke(Color.white.opacity(0.08), lineWidth: line).padding(line / 2)
                 }
@@ -102,13 +107,16 @@ struct QuotaRing: View {
 
     /// The window the ring shows.
     static func focus(_ columns: [QuotaColumn], now: Double) -> QuotaColumn? {
-        let rated = columns.filter { $0.fraction != nil }
+        let rated = columns.filter { $0.fraction != nil && $0.tone != "muted" }
         let upcoming = { (column: QuotaColumn) -> Double? in
             column.resetAt.flatMap { $0 > now ? $0 : nil }
         }
-        let empty = rated.filter { ($0.fraction ?? 1) <= 0.005 || $0.tone == "blocked" }
+        let empty = rated.filter { $0.fraction == 0 }
         if !empty.isEmpty {
             return empty.max { (upcoming($0) ?? 0) < (upcoming($1) ?? 0) }
+        }
+        if let warning = rated.filter({ ["low", "warning", "blocked"].contains($0.tone) }).min(by: { ($0.fraction ?? 1) < ($1.fraction ?? 1) }) {
+            return warning
         }
         if let soonest = rated.filter({ upcoming($0) != nil }).min(by: { upcoming($0)! < upcoming($1)! }) {
             return soonest
@@ -118,13 +126,15 @@ struct QuotaRing: View {
 
     private func ringColor(_ column: QuotaColumn) -> Color {
         let color = Color.hex(column.color, Palette.text2)
+        if column.tone == "low" { return Palette.warning }
         return column.tone == "blocked" ? color.opacity(0.45) : color
     }
 
     private func help(_ focus: QuotaColumn?) -> String {
         guard let focus else { return "" }
         let name = focus.name.isEmpty ? focus.label : focus.name
-        return "\(name) 剩余 \(focus.value)\(focus.unit)" + (focus.name.isEmpty ? "" : " · \(focus.label)后重置")
+        let countdown = focus.resetAt.flatMap { ResetText.distance($0 - Date().timeIntervalSince1970) }
+        return "\(name) 剩余 \(focus.value)\(focus.unit)" + (countdown.map { " · \($0)后重置" } ?? "")
     }
 }
 
@@ -144,7 +154,7 @@ private struct CenterReading: View {
                     .foregroundStyle(Palette.text)
                     .contentTransition(.numericText())
             } else if let fraction = column?.fraction {
-                (Text("\(Int((fraction * 100).rounded()))").font(.digits(30 * scale))
+                (Text(fraction > 0 && fraction < 0.01 ? "<1" : "\(Int((fraction * 100).rounded()))").font(.digits(30 * scale))
                     + Text("%").font(.system(size: 15 * scale, weight: .semibold)))
                     .foregroundStyle(Palette.text)
             } else {
@@ -198,13 +208,17 @@ struct ReadingColumn: View {
     let auxiliary: Bool
     let size: CGFloat
     let grown: Bool
+    let singleQuota: Bool
 
     /// Where the bar sits, as LumaCenter's: its lower edge level with the
     /// ring's (the readings sit 1 pt lower).
     static let barTop: CGFloat = PanelTop.ring - BarTrack.line - 1
 
     var body: some View {
-        let color = Color.hex(column.color, Palette.text2)
+        let muted = column.tone == "muted"
+        let low = column.tone == "low"
+        let balanceOnly = muted || low || column.tone == "scheduled"
+        let color = muted ? Palette.text3 : low ? Palette.warning : Color.hex(column.color, Palette.text2)
         let blocked = column.tone == "blocked"
         let active = column.tone == "active"
         ZStack(alignment: .topLeading) {
@@ -213,7 +227,7 @@ struct ReadingColumn: View {
                     Circle().fill(auxiliary ? Palette.text3 : color).frame(width: 6, height: 6)
                     caption(now: context.date.timeIntervalSince1970)
                         .font(.system(size: 12, weight: active ? .semibold : .regular))
-                        .foregroundStyle(active ? Palette.text : Palette.text2)
+                        .foregroundStyle(muted ? Palette.text3 : active ? Palette.text : Palette.text2)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                         .contentTransition(.numericText())
@@ -224,14 +238,14 @@ struct ReadingColumn: View {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(column.value.isEmpty ? "—" : column.value)
                     .font(.digits(size))
-                    .foregroundStyle(blocked ? Palette.text3 : Palette.text)
+                    .foregroundStyle(blocked || muted ? Palette.text3 : low ? Palette.warning : Palette.text)
                     .contentTransition(.numericText())
                 if !column.unit.isEmpty {
                     Text(column.unit)
                         .font(.system(size: size >= 36 ? 15 : 13))
-                        .foregroundStyle(Palette.text2)
+                        .foregroundStyle(muted ? Palette.text3 : Palette.text2)
                 }
-                if !auxiliary, !blocked, column.tone != "paid" {
+                if !auxiliary, !blocked, !balanceOnly, column.tone != "warning", column.tone != "paid" {
                     PaceNote(value: column.fraction, resetAt: column.resetAt, windowSeconds: column.windowSeconds,
                              size: size >= 36 ? 12 : 11)
                         .padding(.leading, 3)
@@ -243,7 +257,8 @@ struct ReadingColumn: View {
             .padding(.top, 17)
             if let fraction = column.fraction, !auxiliary {
                 BarTrack(value: grown ? fraction : 0, color: blocked ? color.opacity(0.45) : color,
-                         resetAt: column.resetAt, windowSeconds: column.windowSeconds)
+                         resetAt: column.resetAt, windowSeconds: column.windowSeconds, balanceOnly: balanceOnly)
+                    .opacity(muted ? 0.55 : 1)
                     .animation(.spring(duration: 0.9, bounce: 0.12), value: grown)
                     .padding(.top, Self.barTop)
             }
@@ -257,7 +272,10 @@ struct ReadingColumn: View {
     private func caption(now: Double) -> Text {
         let countdown = column.resetAt.flatMap { ResetText.distance($0 - now) }
         let name = column.name.isEmpty ? column.label : column.name
-        let head = countdown ?? name
+        if column.tone == "muted" { return Text("\(name) · 受周额度限制") }
+        if column.tone == "low" || column.tone == "scheduled" { return Text(countdown.map { "\(name) · \($0)" } ?? name) }
+        let showName = (singleQuota && column.windowSeconds == 7 * 86400) || (column.note == column.name && !column.name.isEmpty)
+        let head = countdown.map { showName ? "\(name) · \($0)" : $0 } ?? name
         let note = column.note == column.name || column.note == column.label ? "" : column.note
         guard !note.isEmpty else { return Text(head) }
         let tail = Text(note).foregroundStyle(column.tone == "paid" ? Palette.positive : Palette.text3)
@@ -305,13 +323,22 @@ struct BarTrack: View {
     var resetAt: Double?
     var windowSeconds: Double?
 
+    var balanceOnly = false
+
     static let line: CGFloat = 4
     static let mark: CGFloat = 8
 
     var body: some View {
         // Once a minute: the shortest window (5 hours) moves a third of a percent in that time.
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            if let share = Pace.timeLeft(resetAt, windowSeconds, now: context.date.timeIntervalSince1970) {
+            if balanceOnly {
+                ZStack {
+                    Color.white.opacity(0.13)
+                    BarSpan(from: 0, reach: min(1, max(value, 0)), to: 1).fill(color)
+                }
+                .frame(height: Self.line)
+                .clipShape(Capsule())
+            } else if let share = Pace.timeLeft(resetAt, windowSeconds, now: context.date.timeIntervalSince1970) {
                 let reach = Pace.reach(value, share)
                 ZStack {
                     ZStack {

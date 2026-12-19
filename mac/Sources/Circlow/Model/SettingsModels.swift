@@ -103,6 +103,7 @@ struct QuotaRow: Equatable, ListModel {
     var value: String
     var fraction: Double?
     var warn: Bool
+    var tone: String
     /// When the window resets (Unix seconds), nil when unknown.
     var resetAt: Double?
     /// How long the window is, nil when unknown (its bar compares the quota with the time left).
@@ -113,6 +114,7 @@ struct QuotaRow: Equatable, ListModel {
         value = j["value"].string
         fraction = j["fraction"].double.map { min(max($0, 0), 1) }
         warn = j["warn"].bool
+        tone = j["tone"].string
         resetAt = j["reset_at"].double
         windowSeconds = j["window_seconds"].double
     }
@@ -248,6 +250,7 @@ struct DetailWindow: Equatable, ListModel {
     var fraction: Double?
     var reset: String
     var warn: Bool
+    var tone: String
 
     init(_ j: JSON) {
         title = j["title"].string
@@ -255,6 +258,7 @@ struct DetailWindow: Equatable, ListModel {
         fraction = j["fraction"].double.map { min(max($0, 0), 1) }
         reset = j["reset"].string
         warn = j["warn"].bool
+        tone = j["tone"].string
     }
 }
 

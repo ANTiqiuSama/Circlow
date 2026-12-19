@@ -64,7 +64,7 @@ struct PanelView: View {
 
             if model.chart?.hasData == true || !stats.isEmpty {
                 PanelChartView(chart: model.chart, stats: stats, opened: opened, wellHeight: Self.chartHeight,
-                               glow: true, panelFill: true, well: Self.well)
+                               glow: true, panelFill: true, well: Self.well, provider: model.provider)
                     .padding(.top, 12)
             }
 
@@ -218,7 +218,7 @@ private struct GearButton: View {
 
 /// A click target that takes the first click even in a window that is not
 /// key or active, and reports the pointer coming and going.
-private struct FirstClickTarget: NSViewRepresentable {
+struct FirstClickTarget: NSViewRepresentable {
     var action: () -> Void
     var hover: (Bool) -> Void
 

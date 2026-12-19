@@ -55,6 +55,7 @@ import sync_hub
 import codex_upkeep
 from local_sync import LocalSync, PERFORMANCE_SAVE_SECONDS  # noqa: F401
 from quota_charts import ChartData, detail_windows, panel_windows, provider_letter, weekly_series_name, window_label  # noqa: F401
+from quota_windows import percent_number, planned_reset, quota_depleted, quota_low, window_series, window_tones
 from tray_slots import IconSlots, REORDER_MIN_SECONDS  # noqa: F401
 import mimo_usage
 import providers as provider_registry
@@ -62,6 +63,7 @@ import model_iq
 import grok_iq
 import power_source
 import reset_watch
+import reset_audit
 from refresh_scheduler import RefreshScheduler
 from tray_icons import (  # noqa: F401  (re-exported for callers and tests)
     EXHAUSTED_REMAINING, ERROR_PREFIX_RE, PACED_PROVIDERS, _rounded, countdown_value, exhaustion_text, exhaustion_threshold,
@@ -102,7 +104,7 @@ def pool_lines(snapshot: QuotaSnapshot) -> list[str]:
     lines = []
     for pool in snapshot.pools or []:
         left = pool.get("remaining_percent")
-        value = "未知" if left is None else f"剩余 {left:.0f}%"
+        value = "未知" if left is None else f"剩余 {percent_number(left)}%"
         reset = f" · {reset_text(pool['resets_at'])} 重置" if pool.get("resets_at") else ""
         lines.append(f"  {pool.get('label') or pool.get('key')}：{value}{reset}")
     return lines
@@ -136,24 +138,28 @@ def reset_countdown(timestamp: int | None) -> str:
     return f"{hours} 小时 {minutes} 分"
 
 
-def quota_line(snapshot: QuotaSnapshot) -> str:
+def quota_line(snapshot: QuotaSnapshot, history=None) -> str:
     second = window_label(snapshot.secondary_window_minutes) or "第二窗口"
     if snapshot.remaining_percent is None and snapshot.secondary_remaining_percent is None:
         status = "未知/获取失败"
+    elif window_tones(snapshot, time.time(), history).get(snapshot.provider) == "muted":
+        status = f"{second}剩余 {percent_number(snapshot.secondary_remaining_percent, 1)}%"
+        if quota_low(snapshot.secondary_remaining_percent):
+            status += " · 低额度"
     elif 0 in locked_slots(snapshot):
-        status = f"{second}剩余 {snapshot.secondary_remaining_percent:.0f}%"
+        status = f"{second}剩余 {percent_number(snapshot.secondary_remaining_percent)}%"
     elif snapshot.remaining_percent is None:
         # One window known is still worth showing (e.g. Claude weekly without its 5 h reading).
         first = window_label(snapshot.window_minutes) or "当前窗口"
-        status = f"{first}未知 · {second}剩余 {snapshot.secondary_remaining_percent:.0f}%"
+        status = f"{first}未知 · {second}剩余 {percent_number(snapshot.secondary_remaining_percent)}%"
     else:
         used = 100.0 - snapshot.remaining_percent if snapshot.used_percent is None else snapshot.used_percent
-        status = f"剩余 {snapshot.remaining_percent:.0f}% · 已用 {used:.0f}%"
+        status = f"剩余 {percent_number(snapshot.remaining_percent)}% · 已用 {used:.0f}%"
         if snapshot.secondary_remaining_percent is not None:
-            status += f" · {second}剩余 {snapshot.secondary_remaining_percent:.0f}%"
+            status += f" · {second}剩余 {percent_number(snapshot.secondary_remaining_percent)}%"
         for pool in (snapshot.pools or [])[1:]:
             if pool.get("remaining_percent") is not None:
-                status += f" · {pool.get('label') or pool.get('key')} {pool['remaining_percent']:.0f}%"
+                status += f" · {pool.get('label') or pool.get('key')} {percent_number(pool['remaining_percent'])}%"
     stale = " · 旧数据" if snapshot.stale else ""
     return f"{snapshot.label}: {status}{stale}"
 
@@ -177,6 +183,7 @@ def load_preferences() -> dict:
     except (OSError, ValueError):
         return {}
 RESET_PATH = DATA_DIR / "codex_reset.json"
+RESET_AUDIT_PATH = DATA_DIR / "codex_reset_history.jsonl"
 IQ_STATE_PATH = DATA_DIR / "model_iq.json"
 IQ_CONFIG_PATH = DATA_DIR / "model_iq_config.json"     # AI Stupid Level key + chosen models
 GROK_IQ_PATH = DATA_DIR / "grok_iq.json"               # LiveBench overall for the Grok column
@@ -185,16 +192,20 @@ RESET_NOTIFY = {part.strip().lower() for part in (os.environ.get("CIRCLOW_RESET_
 RESET_NOTIFY_MIN_GAIN = 10.0     # percentage points regained before it counts as a reset
 
 
-def reset_changes(old: QuotaSnapshot | None, new: QuotaSnapshot | None, now: float) -> list[str]:
+def reset_changes(old: QuotaSnapshot | None, new: QuotaSnapshot | None, now: float, history=None) -> list[str]:
     """Windows whose quota came back between two reads, as short lines."""
     if old is None or new is None or new.error or new.stale:
         return []
     lines, locked = [], locked_slots(new, now)
+    tones = window_tones(new, now, history)
     for slot, (minutes, before, after, old_reset, new_reset) in enumerate((
             (new.window_minutes, old.remaining_percent, new.remaining_percent, old.resets_at, new.resets_at),
             (new.secondary_window_minutes, old.secondary_remaining_percent, new.secondary_remaining_percent,
              old.secondary_resets_at, new.secondary_resets_at))):
-        if slot in locked:          # back, but of no use until the longer window is
+        old_minutes = old.secondary_window_minutes if slot else old.window_minutes
+        if old_minutes != minutes or quota_sources.switched(new, old):
+            continue  # a plan/account change is not a reset
+        if slot in locked or tones.get(window_series(new.provider, minutes, bool(slot))) == "muted":
             continue
         if before is None or after is None or after - before < RESET_NOTIFY_MIN_GAIN:
             continue
@@ -320,15 +331,22 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if self.history is None or snapshot.stale or snapshot.held or snapshot.error:
             return []
         now = now or time.time()
-        result = [(window_label(snapshot.window_minutes), self.history.forecast_for(snapshot, now),
-                   snapshot.remaining_percent, snapshot.resets_at, snapshot.window_minutes)]
+        tones = window_tones(snapshot, now, getattr(self, "history", None))
+        if snapshot.pools:
+            return [(label, forecast_module.forecast(self.history.samples(names[0]), now, left, reset, minutes),
+                     left, reset, minutes) for label, left, reset, minutes, names in detail_windows(snapshot, now)
+                    if tones.get(names[0]) != "muted"]
+        deadline = reset_watch.planning_deadline(self, provider, now)
+        result = [(window_label(snapshot.window_minutes), self.history.forecast_for(snapshot, now, deadline=deadline),
+                   snapshot.remaining_percent, planned_reset(snapshot.resets_at, deadline), snapshot.window_minutes)]
         if snapshot.secondary_remaining_percent is not None:
             result.append((window_label(snapshot.secondary_window_minutes) or "第二窗口",
-                           self.history.forecast_for(snapshot, now, secondary=True),
-                           snapshot.secondary_remaining_percent, snapshot.secondary_resets_at,
+                           self.history.forecast_for(snapshot, now, secondary=True, deadline=deadline),
+                           snapshot.secondary_remaining_percent, planned_reset(snapshot.secondary_resets_at, deadline),
                            snapshot.secondary_window_minutes))
         locked = locked_slots(snapshot, now)
-        return [item for slot, item in enumerate(result) if slot not in locked]
+        return [item for slot, item in enumerate(result) if slot not in locked
+                and tones.get(window_series(provider, item[-1], bool(slot))) != "muted"]
 
     def headline_forecast(self, provider: str) -> tuple[str, str]:
         """The most urgent forecast, prefixed with its window when there are two."""
@@ -337,22 +355,28 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         snapshot = self.snapshots.get(provider)
         if snapshot is not None and (snapshot.stale or snapshot.held or snapshot.error):
             return stale_note(snapshot, time.time()), "warn"
-        if snapshot is not None and snapshot.pools and len(snapshot.pools) > 1:
+        if snapshot is not None and snapshot.pools:
             return self.pool_forecast(provider)
         state, empty = self.exhausted_state(provider)
         if state:
             now = time.time()
             minutes = (snapshot.window_minutes, snapshot.secondary_window_minutes)
             names = "、".join(window_label(minutes[slot]) or "当前" for slot in empty)
-            resets = (snapshot.resets_at, snapshot.secondary_resets_at)
+            deadline = reset_watch.planning_deadline(self, provider, now)
+            resets = tuple(planned_reset(t, deadline) for t in (snapshot.resets_at, snapshot.secondary_resets_at))
             stamps = [resets[slot] for slot in empty]
             until = max(stamps) if all(stamp and stamp > now for stamp in stamps) else None
             back = f"{reset_distance(until, now)}后恢复" if until else "恢复时间未知"
             if state in ("near", "near_working"):
                 values = (snapshot.remaining_percent, snapshot.secondary_remaining_percent)
-                low = "、".join(f"{window_label(minutes[slot]) or '当前'}剩余{values[slot]:g}%" for slot in empty)
+                tones = window_tones(snapshot, now, getattr(self, "history", None))
+                low_slots = [i for i in empty if tones.get(window_series(provider, minutes[i], bool(i))) == "low"]
+                shown = low_slots or empty
+                low = "、".join(f"{window_label(minutes[i]) or '当前'}剩余 {percent_number(values[i], 1)}%" for i in shown)
+                stamps = [resets[i] for i in shown]
+                until = max(stamps) if all(stamp and stamp > now for stamp in stamps) else None
                 reset = f"{reset_distance(until, now)}后重置" if until else "重置时间未知"
-                return f"{low}，接近用尽；{reset}", "warn"
+                return f"{low}，{'低额度' if low_slots else '接近用尽'}，{reset}", "warn"
             if state == "paid":
                 using = "正在用购买的额度" if self.source_working(provider) else "可用购买的额度继续"
                 return f"{names}额度已用完，{using}；{back}", "warn"
@@ -368,7 +392,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             return "", "unknown"
         if provider == "codex" and self.codex_quota_mode():
             items = [item for item in items if item[0] == "每周"] or items
-        return forecast_module.outlook(items, now)
+        return forecast_module.outlook(items, now, deadline=reset_watch.planning_deadline(self, provider, now))
 
     POOL_FORECAST_FLOOR = 10.0   # % left: below this a pool's own run-out time is not announced
 
@@ -381,10 +405,17 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         running_out = []
         snapshot = self.snapshots[provider]
         complete = any(pool.get("windows") for pool in snapshot.pools or [])
-        windows = detail_windows(snapshot) if complete else panel_windows(snapshot)
+        windows = detail_windows(snapshot, now) if complete else panel_windows(snapshot, now, self.history)
+        tones = window_tones(snapshot, now, getattr(self, "history", None))
         for label, remaining, resets_at, _minutes, names in windows:
-            if complete and remaining is not None and remaining < self.POOL_FORECAST_FLOOR:
-                running_out.append((now, label, "danger" if remaining <= .5 else "warn", "已用完" if remaining <= .5 else "接近用尽"))
+            if tones.get(names[0]) == "muted":
+                continue
+            if tones.get(names[0]) == "low":
+                running_out.append((now, label, "warn", f"低额度，剩余 {percent_number(remaining, 1)}%"))
+                continue
+            if (complete or quota_depleted(remaining)) and remaining is not None and remaining < self.POOL_FORECAST_FLOOR:
+                running_out.append((now, label, "danger" if quota_depleted(remaining) else "warn",
+                                    "已用完" if quota_depleted(remaining) else "接近用尽"))
                 continue
             if remaining is None or remaining < self.POOL_FORECAST_FLOOR:
                 continue
@@ -406,7 +437,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
     def hover_text(self, provider: str) -> str:
         snapshot = self.snapshots[provider]
         data = self.performance["providers"][provider]
-        lines = [data["label"], quota_line(snapshot)]
+        lines = [data["label"], quota_line(snapshot, getattr(self, 'history', None))]
         if provider == "mimo":
             view = mimo_tracker().view()
             lines.append(f"已用 {mimo_usage.credits_text(view.used)} / 共 {mimo_usage.credits_text(view.total)}"
@@ -476,32 +507,51 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         # Window columns are titled by the time left until their reset; the
         # window name stays as a fallback when no reset is scheduled. Model
         # pools follow suit and name the model under the bar.
-        windows = panel_windows(snapshot)
+        windows = panel_windows(snapshot, now, getattr(self, "history", None))
+        deadline = reset_watch.planning_deadline(self, provider, now)
+        if deadline:
+            windows = [(name, left, planned_reset(reset, deadline), minutes, keys)
+                       for name, left, reset, minutes, keys in windows]
         pools = snapshot.pools if snapshot is not None and provider != "mimo" else ()
-        pooled = len(pools or ()) > 1
+        pooled = bool(pools)
         in_use = self.pool_keys(self.live_models(provider)) if pooled and self.source_working(provider) else set()
         quota, tones = [], []
         for index, (name, remaining, reset, _, _) in enumerate(windows):
             countdown = reset_distance(reset, now)
             quota.append((countdown or name, remaining, name if pooled and countdown else ""))
             if pooled:
-                tones.append("active" if countdown and pools[index].get("key") in in_use else "")
+                tones.append("active" if pools[index].get("key") in in_use else "")
         state, empty = self.exhausted_state(provider)
         figures: list = [None] * len(quota)
         if state:
             balance = snapshot.credits_balance
             tones = [""] * len(quota)
-            locked = locked_slots(snapshot, now)
-            for slot in empty:
-                slot -= sum(other < slot for other in locked)      # its column, once the locked ones are out
-                if slot < len(quota):
+            positions = {row[4][0]: i for i, row in enumerate(windows)}
+            for original in empty:
+                key = window_series(provider, snapshot.window_minutes, bool(original))
+                slot = positions.get(key)
+                if slot is not None:
                     note = ("购买额度" if state == "paid" else "可能额外额度" if state == "inferred"
                             else "接近用尽" if state in ("near", "near_working") else "已用完")
                     if state == "paid" and balance is not None:
                         # The credits left replace the "0 %" figure itself.
                         figures[slot] = ("∞", "") if balance == float("inf") else agent_panel.compact_usage(balance)
                     quota[slot] = quota[slot][:2] + (note,)
-                    tones[slot] = "paid" if state in ("paid", "inferred") else "blocked"
+                    tones[slot] = ("paid" if state in ("paid", "inferred") else
+                                   "warning" if state in ("near", "near_working") else "blocked")
+        if deadline:
+            tones = ["scheduled" if tone in ("", "warning") else tone for tone in (tones or [""] * len(windows))]
+        display = window_tones(snapshot, now, getattr(self, "history", None))
+        if display:
+            if not tones:
+                tones = [""] * len(windows)
+            for i, (name, _, _, _, keys) in enumerate(windows):
+                effect = display.get(keys[0])
+                if not effect or tones[i] == "paid":
+                    continue
+                tones[i] = effect
+                caption = "受周额度限制" if effect == "muted" else "低额度"
+                quota[i] = quota[i][:2] + (name if pooled else caption,)
         data = self.performance["providers"].get(provider, {})
         if snapshot is not None and (snapshot.stale or snapshot.held):
             status, tone = "待核对" if snapshot.held else "旧数据", "stale"
@@ -511,6 +561,10 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             status, tone = "可能使用额外额度", "paid"
         elif state == "working":
             status, tone = "额度模式工作", "live"
+        elif "low" in tones and state != "blocked":
+            busy = working or self.source_working(provider)
+            label = "部分低额度" if pooled and any(t != "low" for t in tones) else "低额度"
+            status, tone = ("在工作 · " if busy else "") + label, "low"
         elif state == "near":
             status, tone = "接近用尽", "blocked"
         elif state == "blocked":
@@ -529,7 +583,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if reset_watch.ENABLED and codex is not None:
             outlook = getattr(self, "reset_outlook", None)
             banner = reset_watch.panel_line(outlook, now)
-            alert = "官方预告" if reset_watch.announced(outlook, now) else ""
+            alert = reset_watch.badge(outlook, now)
         # The model behind the TPS figure leads the IQ line.
         running = [data["display_model"]] if data.get("display_tps") is not None and data.get("display_model") else []
         intel, intel_note = self.panel_intel(now, running)
@@ -616,11 +670,18 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         performance = self.performance["providers"][provider]
         value = performance.get("generation_tps")
         generation = "暂无完整计数" if value is None else f"{value:.1f}"
-        hint = f"可能即将全局重置（24h {self.reset_outlook.prob_24}%）\n" if provider == "codex" and self.reset_level() == "high" else ""
+        hint = ""
+        if provider == "codex":
+            now = time.time()
+            outlook = getattr(self, "reset_outlook", None)
+            if reset_watch.ENABLED and reset_watch.badge(outlook, now):
+                hint = f"{reset_watch.badge(outlook, now)} · {reset_watch.panel_line(outlook, now)}\n"
+            elif self.reset_level(now) == "high":
+                hint = f"可能即将全局重置（24h {outlook.prob_24}%）\n"
         if provider == "gemini":
-            return f"{quota_line(snapshot)}\n{self.menu_reset(provider)}"[:127]
+            return f"{quota_line(snapshot, getattr(self, 'history', None))}\n{self.menu_reset(provider)}"[:127]
         mine = f" · 本机 {performance.get('local_tps') or 0:.0f}" if performance.get("devices") else ""
-        return f"{hint}{quota_line(snapshot)}\n最近TPS {generation}{mine} · 60秒 {performance['output_tps_60']:.1f} tok/s\n{self.menu_reset(provider)}"[:127]
+        return f"{hint}{quota_line(snapshot, getattr(self, 'history', None))}\n最近TPS {generation}{mine} · 60秒 {performance['output_tps_60']:.1f} tok/s\n{self.menu_reset(provider)}"[:127]
 
     def build_menu(self, provider: str) -> pystray.Menu:
         return pystray.Menu(
@@ -654,21 +715,29 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         )
 
     def menu_quota(self, provider: str) -> str:
-        return quota_line(self.snapshots[provider])
+        return quota_line(self.snapshots[provider], getattr(self, "history", None))
+
+    def _menu_time(self, provider: str) -> tuple[float | None, bool]:
+        snapshot = self.snapshots[provider]
+        now = time.time()
+        secondary = 0 in locked_slots(snapshot, now) or window_tones(snapshot, now, getattr(self, "history", None)).get(provider) == "muted"
+        regular = snapshot.secondary_resets_at if secondary else snapshot.resets_at
+        due = planned_reset(regular, reset_watch.planning_deadline(self, provider, now))
+        return due, due != regular
 
     def menu_reset(self, provider: str) -> str:
-        snapshot = self.snapshots[provider]
-        if 0 in locked_slots(snapshot):
-            return f"重置时间：{reset_text(snapshot.secondary_resets_at)}"
-        if window_idle(snapshot):
+        due, announced = self._menu_time(provider)
+        if announced:
+            return f"预告重置：{reset_text(due)} 前"
+        if not due and window_idle(self.snapshots[provider]):
             return "重置时间：窗口未开始（下次使用时开始计时）"
-        return f"重置时间：{reset_text(snapshot.resets_at)}"
+        return f"重置时间：{reset_text(due)}"
 
     def menu_countdown(self, provider: str) -> str:
-        snapshot = self.snapshots[provider]
-        if 0 in locked_slots(snapshot):
-            return f"距离重置：{reset_countdown(snapshot.secondary_resets_at)}"
-        return f"距离重置：{'未开始' if window_idle(snapshot) else reset_countdown(snapshot.resets_at)}"
+        due, announced = self._menu_time(provider)
+        if announced:
+            return f"距预告时间：{reset_countdown(due)}"
+        return f"距离重置：{'未开始' if not due and window_idle(self.snapshots[provider]) else reset_countdown(due)}"
 
     def menu_updated(self, provider: str) -> str:
         updated = self.snapshots[provider].updated_at
@@ -680,21 +749,30 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         """The quota details as (group title, "标题：内容" lines): one tile
         each on the settings window's detail page, and the tray's 额度详情 box."""
         snapshot = self.snapshots[provider]
-        quota = [quota_line(snapshot)] + (pool_lines(snapshot) if snapshot.pools and len(snapshot.pools) > 1 else [])
+        quota = [quota_line(snapshot, getattr(self, 'history', None))] + (pool_lines(snapshot) if snapshot.pools and len(snapshot.pools) > 1 else [])
         for label, item in self.forecasts(provider):
             quota.append(f"预测{f'（{label}）' if label else ''}：{item.text}")
         sections = [("额度", quota)]
         if provider != "gemini":
             sections.append(("速度", [*self.performance_line(provider).split("\n"), self.output_rate_line(provider)]))
         resets = [self.menu_reset(provider), self.menu_countdown(provider)]
-        if snapshot.secondary_resets_at and 0 not in locked_slots(snapshot):
-            resets.append(f"{window_label(snapshot.secondary_window_minutes)}重置：{reset_text(snapshot.secondary_resets_at)}")
+        if (snapshot.secondary_resets_at and 0 not in locked_slots(snapshot)
+                and window_tones(snapshot, time.time(), getattr(self, "history", None)).get(provider) != "muted"):
+            due = planned_reset(snapshot.secondary_resets_at, reset_watch.planning_deadline(self, provider, time.time()))
+            kind = "预告重置" if due != snapshot.secondary_resets_at else "重置"
+            resets.append(f"{window_label(snapshot.secondary_window_minutes)}{kind}：{reset_text(due)}")
+        outlook = getattr(self, "reset_outlook", None)
+        if provider == "codex" and reset_watch.ENABLED and outlook and reset_watch.badge(outlook, time.time()):
+            resets.append("Codex 公告：" + self.menu_reset_outlook())
         sections.append(("重置", resets))
         usage = getattr(self, "usage", None)
         if usage is not None:
-            samples = self.history.samples(provider) if self.history is not None else []
+            name = window_series(provider, snapshot.window_minutes)
+            samples = self.history.samples(name) if self.history is not None and not snapshot.pools else []
             window = window_label(snapshot.window_minutes) if snapshot.window_minutes else ""
             weekly, remaining, resets_at = self.weekly_windows().get(provider, ((), None, None))
+            if planned_reset(resets_at, reset_watch.planning_deadline(self, provider, time.time())) != resets_at:
+                weekly, remaining, resets_at = (), None, None  # do not advise extra spending based on a promise
             ledger = getattr(self, "weekly", None)
             weeks = ledger.recent(weekly_series_name(snapshot) or "") if ledger is not None else []
             live = ((getattr(self, "performance", None) or {}).get("providers") or {}).get(provider) or {}
@@ -760,17 +838,20 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         sync (status line, Codex session records, the MiMo ledger) and the
         MiMo login all land here, under one lock, and a reading older than
         the one shown (by updated_at) is dropped rather than put over it. A
-        failed read always goes through: its error must show."""
+        failed read can update freshness but cannot roll the values back."""
         lock = self.__dict__.setdefault("snapshot_lock", threading.RLock())
         with lock:
             current = self.snapshots.get(provider)
+            switched = quota_sources.switched(snapshot, current)
+            if switched and source in ("session record", "status line"):
+                return False
             if (current is not None and snapshot.error and not snapshot.held
                     and current.updated_at and (snapshot.updated_at or 0) < current.updated_at
-                    and not quota_sources.switched(snapshot, current)):
+                    and not switched):
                 # Preserve values, account and reset times. This failure only changes freshness.
                 self.snapshots[provider] = dataclasses.replace(current, stale=True, error=snapshot.error, held=False)
                 return False
-            if (current is not None and not snapshot.error
+            if (current is not None and (not snapshot.error or snapshot.held)
                     and (snapshot.updated_at or 0) < (current.updated_at or 0)):
                 log.debug("%s reading from %s (%.0f) is older than the one shown (%.0f); dropped",
                           provider, source, snapshot.updated_at or 0, current.updated_at or 0)
@@ -779,7 +860,22 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                     and (source == "session record" or source.startswith("sync:"))
                     and not quota_sources.reconcile_codex_record(snapshot, current)):
                 return False
+            # Keep account changes, accepted readings and their history in the same
+            # order for direct refreshes, session updates and device sync alike.
+            if switched:
+                self.account_changed(provider, current, snapshot)
+            elif provider == "gemini" and current and not snapshot.error and self.history is not None:
+                def scope(item):
+                    return {(p.get("key") or p.get("label"), w.get("window_minutes"))
+                            for p in item.pools or [] for w in p.get("windows") or (p,)}
+                if scope(current) != scope(snapshot):
+                    # Only the aggregate changes meaning. Pool keys include the
+                    # model and period and remain valid across reordering/removal.
+                    self.history.clear(provider, aggregate_only=True)
             self.snapshots[provider] = snapshot
+            if (self.history is not None and source != "ledger"
+                    and self.history.record(snapshot)):
+                self.history.save()
         return True
 
     def refresh_providers(self, providers, *, generation=None) -> None:
@@ -789,31 +885,23 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         # Read outside the lock: a slow source (a Grok CLI session) must not
         # hold up the others. Only merging the results is serialised.
         started = time.monotonic()
-        results = collect(providers, self.snapshots)
+        previous = dict(self.snapshots)
+        results = collect(providers, previous)
         duration = time.monotonic() - started
         with self.refresh_lock:
             now = time.time()
-            accepted = []
             for provider, snapshot in results.items():
-                old = self.snapshots.get(provider)
-                if not self.accept_snapshot(provider, snapshot, "refresh"):
-                    continue
-                accepted.append(snapshot)
-                if provider == "gemini" and old is not None and not snapshot.error:
-                    def scope(item):
-                        return tuple((p.get("key"), tuple(w.get("window_minutes") for w in p["windows"])
-                                      if p.get("windows") else ()) for p in item.pools or [])
-                    if scope(old) != scope(snapshot):
-                        if self.history is not None:
-                            self.history.clear(provider)
-                        log.info("gemini quota pools changed: %s", [p.get("key") for p in snapshot.pools or []])
-                if quota_sources.switched(snapshot, old):
-                    self.account_changed(provider, old, snapshot)
-                else:
+                lock = self.__dict__.setdefault("snapshot_lock", threading.RLock())
+                with lock:
+                    old = self.snapshots.get(provider)
+                    # Another thread may have switched accounts since collect began.
+                    if (quota_sources.switched(old, previous.get(provider))
+                            and (not snapshot.account or snapshot.account != old.account)):
+                        continue
+                    if not self.accept_snapshot(provider, snapshot, "refresh"):
+                        continue
+                if not quota_sources.switched(snapshot, old):
                     self.announce_resets(provider, old, snapshot, now)
-            if self.history is not None:
-                if any([self.history.record(snapshot) for snapshot in accepted]):
-                    self.history.save()
             if self.scheduler is not None:
                 for provider in providers:
                     snapshot = self.snapshots.get(provider)
@@ -1101,11 +1189,11 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
     def announce_resets(self, provider: str, old: QuotaSnapshot | None, new: QuotaSnapshot | None, now: float) -> None:
         if provider not in RESET_NOTIFY:
             return
-        lines = reset_changes(old, new, now)
+        lines = reset_changes(old, new, now, getattr(self, "history", None))
         if not lines:
             return
         outlook = getattr(self, "reset_outlook", None)
-        if provider == "codex" and outlook and outlook.last_reset_at and outlook.last_reset_at > now - 6 * 3600:
+        if provider == "codex" and outlook and outlook.last_reset_at and 0 <= now - outlook.last_reset_at < 6 * 3600:
             lines.append(f"社区已确认全局重置（{outlook.source}）")
         label = provider_registry.get(provider).label.split("（")[0]
         log.info("quota reset noticed for %s: %s", provider, "; ".join(lines))
@@ -1117,10 +1205,14 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
 
     def menu_reset_outlook(self) -> str:
         outlook = getattr(self, "reset_outlook", None)
-        if outlook is None or outlook.level() == "unknown":
+        now = time.time()
+        if reset_watch.badge(outlook, now):
+            return f"{reset_watch.badge(outlook, now)} · {reset_watch.panel_line(outlook, now)}"
+        if outlook is None or outlook.level(now) == "unknown":
             return "全局重置预测：暂无（点击打开网站）"
-        mark = "可能即将重置 · " if outlook.level() == "high" else ""
-        return f"全局重置预测：{mark}24h {outlook.prob_24}% · 48h {outlook.prob_48}%（{outlook.source}）"
+        mark = "可能即将重置 · " if outlook.level(now) == "high" else ""
+        later = f" · 48h {outlook.prob_48}%" if outlook.prob_48 is not None else ""
+        return f"全局重置预测：{mark}24h {outlook.prob_24}%{later}（{outlook.source}）"
 
     # ----- model IQ (AI Stupid Level) -------------------------------------------------
     def panel_intel(self, now: float, running: list[str] | None = None) -> tuple[tuple, str]:
@@ -1228,14 +1320,18 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         log.info("codex reset outlook %s: 24h %s%% 48h %s%% level %s last reset %s", outlook.source, outlook.prob_24,
                  outlook.prob_48, level, outlook.last_reset_at)
         remaining = self.snapshots["codex"].display_remaining if "codex" in self.snapshots else None
-        if previous and previous.last_reset_at and outlook.last_reset_at and \
-                outlook.last_reset_at > previous.last_reset_at + 600 and outlook.last_reset_at > now - 6 * 3600:
+        if (outlook.last_reset_at and now - 6 * 3600 < outlook.last_reset_at <= now and
+                (not previous or not previous.last_reset_at or outlook.last_reset_at > previous.last_reset_at + 600)):
             # A new global reset was confirmed: re-read our own figures now;
             # the read itself announces the reset when the numbers came back.
             log.info("community confirmed a global Codex reset; refreshing")
-            if self.scheduler is not None:
+            if getattr(self, "scheduler", None) is not None:
                 self.scheduler.request(["codex"], now, "全局重置")
                 self.wake.set()
+        if reset_watch.announced(outlook, now):
+            if ((not previous or (previous.signal_at, previous.deadline) != (outlook.signal_at, outlook.deadline))
+                    and (not outlook.deadline or now < outlook.deadline)):
+                self.notify("codex", "Codex 官方预告", reset_watch.panel_line(outlook, now) + "。实际恢复以账户读数为准。")
         elif level == "high" and getattr(self, "reset_alerted", "unknown") != "high":
             message = f"社区预测 24 小时内全局重置概率 {outlook.prob_24}%（{outlook.source}）。"
             if remaining is not None and remaining < 30:
@@ -1247,16 +1343,24 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
     def reset_loop(self) -> None:
         while not self.stop_event.is_set():
             now = time.time()
-            outlook, errors = reset_watch.fetch_outlook()
+            outlook, errors = reset_watch.fetch_outlook(previous=self.reset_outlook)
             if errors:
                 log.info("codex reset outlook source errors: %s", " | ".join(errors)[:600])
             if outlook is not None:
+                try:
+                    reset_audit.record(RESET_AUDIT_PATH, outlook)
+                except Exception:
+                    log.exception("reset history could not be updated")
                 try:
                     self.apply_reset_outlook(outlook, now)
                 except Exception:
                     log.exception("codex reset outlook update failed")
             level = outlook.level(now) if outlook else "unknown"
-            self.stop_event.wait(reset_watch.POLL_SECONDS_HIGH if level in ("high", "watch") or outlook is None else reset_watch.POLL_SECONDS)
+            delay = reset_watch.POLL_SECONDS_HIGH if level in ("high", "watch") or outlook is None else reset_watch.POLL_SECONDS
+            if reset_watch.announced(outlook, now) and outlook.deadline:
+                left = outlook.deadline - time.time()
+                delay = min(delay, max(60, left) if left > 0 else 120)
+            self.stop_event.wait(delay)
 
 
     def build_stamp(self) -> str:
@@ -1482,8 +1586,6 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         and their weeks."""
         me = self.sync.device if getattr(self, "sync", None) is not None else ""
         taken = sync_hub.merge_snapshots(payloads, me, dict(self.snapshots), self.accept_snapshot)
-        if taken and self.history is not None and any([self.history.record(snapshot) for _, snapshot in taken]):
-            self.history.save()
         usage, ledger = getattr(self, "usage", None), getattr(self, "weekly", None)
         if usage is not None:
             usage.keep_remote(payloads)
@@ -1833,6 +1935,11 @@ def main() -> int:
         destination = Path(sys.argv[2]).resolve()
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+        return 0
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-reset-history":
+        destination = Path(sys.argv[2]).resolve()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps(reset_audit.report(RESET_AUDIT_PATH), ensure_ascii=False, indent=2), encoding="utf-8")
         return 0
     if len(sys.argv) == 3 and sys.argv[1] == "--check-reset":
         outlook, errors = reset_watch.fetch_outlook()

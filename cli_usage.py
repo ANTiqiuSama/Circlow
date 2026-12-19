@@ -18,6 +18,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from quota_windows import binding_window
+
 try:
     from winpty import PTY
 except ImportError:
@@ -566,7 +568,7 @@ def parse_agy_pools(payload: dict[str, Any]) -> list[dict[str, Any]]:
     result = []
     for key in sorted(pools, key=lambda key: order.get(key, len(order))):
         windows = sorted(pools[key].values(), key=lambda item: item["window_minutes"] or float("inf"))
-        binding = min(windows, key=lambda item: item["remaining_percent"])
+        binding = binding_window({"windows": windows})
         result.append(dict(binding, windows=windows))
     return result
 

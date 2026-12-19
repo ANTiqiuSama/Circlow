@@ -46,6 +46,8 @@ from forecast import reset_distance
 from quota_sources import QuotaSnapshot, collect, load_cached_snapshots, mimo_snapshot, mimo_tracker, placeholder, save_cached_snapshots
 from refresh_scheduler import RefreshScheduler
 from tps_sources import TpsMonitor, save_performance
+from quota_windows import percent_number, window_tones, planned_reset
+from reset_watch import planning_deadline
 from tray_icons import locked_slots, make_display_icon, quota_depleted, reset_clock, stale_note, used_up_until
 
 
@@ -84,20 +86,24 @@ def paid_text(snapshot: QuotaSnapshot) -> str:
     return f"购买额度 {number}{unit}"
 
 
-def quota_rows(snapshot: QuotaSnapshot, now: float | None = None) -> list[str]:
+def quota_rows(snapshot: QuotaSnapshot, now: float | None = None, deadline=None, history=None) -> list[str]:
     """Menu details: every known window/pool, without stale account data reuse."""
+    now = time.time() if now is None else now
     paid = (snapshot.provider == "codex" and not snapshot.stale and not snapshot.error
             and snapshot.credits_balance is not None and snapshot.credits_balance > 0)
 
     def row(label: str, remaining: float | None, reset: int | None) -> str:
-        value = "未知" if remaining is None else f"剩余 {remaining:.0f}%"
+        value = "未知" if remaining is None else f"剩余 {percent_number(remaining)}%"
         if paid and quota_depleted(remaining):
             value = f"已用完 · {paid_text(snapshot)}"
-        return f"{label} · {value} · {countdown(reset, now)}"
+        target = planned_reset(reset, deadline)
+        timing = f"预告 {reset_distance(target, now)}内重置" if target != reset else countdown(reset, now)
+        return f"{label} · {value} · {timing}"
 
+    tones = window_tones(snapshot, now, history)
     if snapshot.pools:
-        from quota_charts import detail_windows
-        return [row(label, remaining, reset) for label, remaining, reset, _, _ in detail_windows(snapshot)]
+        from quota_charts import summary_windows
+        return [row(label, remaining, reset) for label, remaining, reset, _, _ in summary_windows(snapshot, now, history)]
     label = ("年度套餐额度" if snapshot.provider == "mimo" and window_name(snapshot.window_minutes) == "年度"
              else "套餐额度" if snapshot.provider == "mimo" else window_name(snapshot.window_minutes))
     rows = [row(label,
@@ -106,13 +112,15 @@ def quota_rows(snapshot: QuotaSnapshot, now: float | None = None) -> list[str]:
         rows.append(row(window_name(snapshot.secondary_window_minutes),
                         snapshot.secondary_remaining_percent, snapshot.secondary_resets_at))
     locked = locked_slots(snapshot, now)
+    if tones.get(snapshot.provider) == "muted":
+        locked.add(0)
     return [text for slot, text in enumerate(rows) if slot not in locked]
 
 
 def menu_model(provider: str, snapshot: QuotaSnapshot, performance: dict, refresh: str,
-               now: float | None = None) -> dict:
+               now: float | None = None, deadline=None, history=None) -> dict:
     now = now or time.time()
-    quota = quota_rows(snapshot, now)
+    quota = quota_rows(snapshot, now, deadline, history)
     tps = performance.get("display_tps")
     active = bool(performance.get("active_sessions", 0))
     speed = ("" if provider == "gemini" else
@@ -120,7 +128,7 @@ def menu_model(provider: str, snapshot: QuotaSnapshot, performance: dict, refres
              f"最近 TPS {float(tps):.1f}" if tps is not None else "TPS 暂无样本")
     updated = (datetime.fromtimestamp(snapshot.updated_at).astimezone().strftime("%m-%d %H:%M")
                if snapshot.updated_at else "尚未读取")
-    summary = f"{snapshot.label} · " + (f"剩余 {snapshot.display_remaining:.0f}%" if snapshot.display_remaining is not None else "额度未知")
+    summary = f"{snapshot.label} · " + (f"剩余 {percent_number(snapshot.display_remaining)}%" if snapshot.display_remaining is not None else "额度未知")
     if snapshot.stale:
         summary += " · 旧数据"
     # A stale source says when its figures are from and why (the amber dot).
@@ -573,7 +581,8 @@ def run_mac() -> int:
                         continue
                     self.drawn[key] = (inputs, now)
                 performance = dict(tray.performance.get("providers", {}).get(key, {}))
-                model = menu_model(key, snapshot, performance, tray.scheduler.describe(key, now), now)
+                model = menu_model(key, snapshot, performance, tray.scheduler.describe(key, now), now,
+                                   planning_deadline(tray, key, now), getattr(tray, "history", None))
                 # The tray draws the icon each second (TPS loop); until then draw it here.
                 image = icons[key].icon or status_image(snapshot, providers.get(key).letter, performance)
                 button = item.button()

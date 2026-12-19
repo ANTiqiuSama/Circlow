@@ -76,6 +76,7 @@ final class PanelController {
     private var revealed = false
     private var revealAnimation: UUID?
     private var revealFallback: DispatchWorkItem?
+    private var switchFallback: DispatchWorkItem?
     /// Where the card was last sent (its frame mid-animation differs).
     private var target: NSRect?
     private var measured: (key: String?, ready: Bool) = (nil, false)
@@ -125,12 +126,21 @@ final class PanelController {
             hide(panel)
         }
         if !panel.isVisible { revealed = false }
-        // Another source while the card is up cross-fades; otherwise no motion inside.
+        switchFallback?.cancel()
+        switchFallback = nil
         let switching = revealed && store.openPanelKey != key
-        if switching { store.lastPanelKey = nil }
+        if openKey != key { store.preparePanel(key) }
         openKey = key
-        if switching {
-            withAnimation(Motion.page) { store.openPanelKey = key }
+        if switching && store.panels[key] == nil {
+            // Keep the old card at full height until the matching reply.
+            // Avoid a flash of the small loading card between two models.
+            let fallback = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated { self?.finishSwitch(to: key) }
+            }
+            switchFallback = fallback
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: fallback)
+        } else if switching {
+            finishSwitch(to: key)
         } else {
             store.openPanelKey = key
         }
@@ -139,10 +149,27 @@ final class PanelController {
         actions.send(Cmd.panel(key))
     }
 
+    func panelArrived(_ key: String) {
+        guard switchFallback != nil, store.panels[key] != nil else { return }
+        finishSwitch(to: key)
+    }
+
+    private func finishSwitch(to key: String) {
+        guard openKey == key, store.openPanelKey != key else { return }
+        switchFallback?.cancel()
+        switchFallback = nil
+        // The new ring fades in already filled. Skip the launch animation.
+        store.lastPanelKey = key
+        store.panelOpened = Date()
+        withAnimation(reduceMotion ? nil : Motion.page) { store.openPanelKey = key }
+    }
+
     /// Fades out (0.14 s, drifting 4 pt up), then hides.
     func close() {
         guard openKey != nil else { return }
         openKey = nil
+        switchFallback?.cancel()
+        switchFallback = nil
         store.panelShown = false
         retryWork?.cancel()
         retryWork = nil
@@ -183,7 +210,7 @@ final class PanelController {
     /// follow its button (other items may have changed width).
     func itemsChanged() {
         guard let key = openKey else { return }
-        if store.item(key)?.visible != true || button(key) == nil {
+        if store.item(key)?.visible != true || store.item(key)?.panel != true || button(key) == nil {
             close()
         } else {
             reposition()
@@ -274,9 +301,10 @@ final class PanelController {
                     context.duration = reduceMotion ? 0 : 0.12
                     panel.animator().setFrame(frame, display: true)
                 }
-            } else if revealed, !reduceMotion, abs(frame.height - panel.frame.height) > 1 {
-                // Rows coming or going (the task rows once read): the bottom
-                // edge glides, the top stays under the menu bar.
+            } else if revealed, !reduceMotion,
+                      abs(frame.height - panel.frame.height) > 1 || abs(frame.minX - panel.frame.minX) > 1 {
+                // Glide between status items even when both cards are the
+                // same height. The top stays pinned to the menu bar.
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0.2
                     context.timingFunction = CAMediaTimingFunction(name: .easeOut)

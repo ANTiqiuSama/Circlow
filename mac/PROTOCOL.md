@@ -77,7 +77,7 @@ empty string, empty list and null.
   "tone": "live",                   // live | idle | stale | error | paid | blocked
   "tone_color": "#74d9ec",
   "tokens": "1.2B · $97.3",         // today's tokens and their cost beside the status
-  "banner": "",                     // a notice line (the Codex reset outlook, only at a 24 h chance of 50 % or more)
+  "banner": "",                     // a notice line (Codex announcement, recent report or 24 h forecast of at least 50 %)
   "banner_alert": "",               // non-empty: the banner is highlighted, this is its badge
   "intel": [{"name": "GPT-5.5", "score": "71", "color": "#…", "running": true}],
                                     // the two best coding scores among makers usable now, one per maker
@@ -85,11 +85,13 @@ empty string, empty list and null.
   "columns": [                      // quota windows, at most 3, then TPS
     {"label": "2 小时 10 分", "name": "5 小时", "reset_at": 1764667800.0, "window_seconds": 18000,
      "value": "62", "unit": "%", "fraction": 0.62,
-     "note": "", "color": "#…", "tone": ""}   // tone: "" | active | paid | blocked
+     "note": "", "color": "#…", "tone": ""}   // tone: "" | active | paid | blocked | warning | low | muted | scheduled
     // label: the countdown to the reset (or the window's name when none is known);
     // name: the window's own name, omitted when it equals label;
-    // reset_at: when it resets, omitted when unknown. The app shows the soonest
-    // reset of all windows inside the quota rings and formats it itself.
+    // reset_at: when it resets, omitted when unknown. The ring prioritizes empty and low
+    // windows and skips muted ones. Low, muted and scheduled bars show remaining balance directly.
+    // For an announced automatic Codex reset, reset_at uses the earlier of the
+    // account reset and the announcement deadline. This does not change history.
     // window_seconds: the window's length, omitted when unknown. The app compares `fraction` with the share of
     // the window still left: the bar's middle is an even pace, past it is to spare. No bar without both.
   ],
@@ -104,7 +106,10 @@ empty string, empty list and null.
                "color": "#…", "live": true, "waiting": "", "count": 1, "focus": true}],
   "chart": {                        // remaining % over time, or null
     "start": 0, "end": 0, "now": 0,
-    "series": [{"label": "5 小时", "color": "#…", "idle": false,
+    "order": ["codex", "codex:secondary"],      // picker order, stable across refreshes
+    "alternatives": [ /* same fields as series, additional periods of each model */ ],
+    "series": [{"key": "codex", "group": "Codex", "period": "5 小时", "window_minutes": 300,
+                "stale": false, "label": "5 小时", "color": "#…", "idle": false,
                 "points": [[1764650000.0, 80.0], [1764660000.0, 62.0]],
                 "forecast": [[1764660000.0, 62.0], [1764670000.0, 40.0]],
                 "rate": 11.0, "reset_at": 1764680000.0}]   // % per hour (null when idle or flat), next reset or null:

@@ -1,5 +1,9 @@
 import time
 import unittest
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -17,7 +21,86 @@ RADAR = {"code": 0, "data": {"probability24h": 12, "probability48h": 30, "events
     {"id": "c", "kind": "tibo", "occurredAt": "2026-10-19T04:13:18.000Z", "title": "@thsottiaux"}]}}
 
 
+POSTED = "2026-12-19T05:41:43.000Z"
+DUE = "2026-12-20T00:00:00.000Z"
+SCHEDULE = {"mode": "announced", "probabilities": {"rounded_24h": 10, "rounded_48h": 19, "signal_percent": 93},
+            "official_signal": {"at": POSTED, "score": {"band": "dated_commitment"}, "window": {"end_at": DUE}}}
+SCHEDULE_RADAR = {"data": {"probability24h": 89, "probability48h": 99, "tiboRelevantPosts": [
+    {"kind": "tibo", "occurredAt": POSTED,
+     "forecastSignal": {"stage": "scheduled", "scheduledFor": DUE, "confidence": 0.98}}]}}
+
+
 class ResetWatchTests(unittest.TestCase):
+    def test_dated_announcement_wins_over_baseline_with_either_feed(self):
+        due = reset_watch._when(DUE)
+        now = due - 36000
+        first, second = parse_codex_reset(SCHEDULE), parse_willcodexreset(SCHEDULE_RADAR)
+        for sources in ([first], [second], [first, second], [replace(first, prob_24=None, signal_percent=None)]):
+            result = reset_watch.combine(sources, now)
+            self.assertTrue(reset_watch.announced(result, now))
+            self.assertEqual(result.deadline, due)
+            self.assertEqual(reset_watch.badge(result, now), "官方预告")
+            self.assertEqual(panel_line(result, now), f"Codex {datetime.fromtimestamp(due):%m/%d %H:%M} 前重置")
+            self.assertNotIn("%", panel_line(result, now))
+        self.assertIsNone(second.signal_percent)
+        both = reset_watch.combine([first, second], now)
+        self.assertEqual(both.prob_24, 93)
+        self.assertEqual([r["raw_24"] for r in both.readings], [10, 89])
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "reset.json"
+            reset_watch.save(path, both)
+            self.assertEqual(reset_watch.load(path), both)
+
+    def test_same_post_can_confirm_last_reset_and_announce_tomorrows(self):
+        post = dict(SCHEDULE["official_signal"], summary="All done. Tomorrow, we reset again.")
+        notice = parse_codex_reset(dict(SCHEDULE, official_signal=post))
+        receipt = ResetOutlook("s", "p", 2, 4, last_reset_at=notice.signal_at+110)
+        now = notice.signal_at+500
+        merged = reset_watch.combine([notice, receipt], now)
+        self.assertTrue(reset_watch.announced(merged, now))
+        self.assertEqual(reset_watch.planning_deadline(SimpleNamespace(reset_outlook=merged), "codex", now),
+                         notice.deadline)
+        self.assertFalse(reset_watch.pending(merged, notice.deadline-20, notice.deadline))
+        banked = dict(post, summary="Banked reset tomorrow.")
+        card = reset_watch.combine([parse_codex_reset(dict(SCHEDULE, official_signal=banked))], now)
+        self.assertIsNone(reset_watch.planning_deadline(SimpleNamespace(reset_outlook=card), "codex", now))
+        self.assertIn("重置卡", reset_watch.panel_line(card, now))
+
+
+    def test_deadline_is_not_confirmation_and_stale_signals_do_not_return(self):
+        first = parse_codex_reset(SCHEDULE)
+        due = first.deadline
+        self.assertFalse(reset_watch.pending(first, None, first.signal_at-1))
+        self.assertIsNone(parse_codex_reset(dict(SCHEDULE, mode="cancelled")).signal_at)
+        self.assertIsNone(parse_willcodexreset(RADAR).signal_at)
+        active = reset_watch.combine([first], due-60)
+        self.assertIn("等待确认", panel_line(active, due))
+        self.assertEqual(reset_watch.badge(active, due), "待核实")
+        self.assertFalse(reset_watch.announced(active, due+3601))
+        self.assertNotIn("93%", panel_line(active, due+3601))
+        self.assertEqual(reset_watch.combine([first], due+3601).prob_24, 10)
+        self.assertFalse(reset_watch.announced(replace(active, fetched_at=due-20000), due-1))
+        other = ResetOutlook("other", "p", 21, 32)
+        outage = reset_watch.combine([other], due-50, active)
+        self.assertTrue(reset_watch.announced(outage, due-50))
+        withdrawn = reset_watch.combine([parse_codex_reset(CODEX_RESET)], due-40, outage)
+        self.assertFalse(reset_watch.announced(withdrawn, due-40))
+        done = reset_watch.combine([first, replace(other, last_reset_at=due-30)], due, outage)
+        self.assertFalse(reset_watch.announced(done, due))
+        self.assertEqual(reset_watch.badge(done, due), "社区报告")
+        self.assertNotIn("预告", panel_line(done, due))
+        lagging = reset_watch.combine([first], due+1, done)
+        self.assertEqual(lagging.prob_24, 10)
+        self.assertFalse(reset_watch.announced(lagging, due+1))
+
+    def test_nested_signal_and_no_probability_response(self):
+        data = {"reset_outlook": {"mode": "announced", "display_signal": SCHEDULE["official_signal"]}}
+        now = reset_watch._when(POSTED) + 5
+        result, errors = fetch_outlook(lambda url: data if "codex-reset" in url else {}, now)
+        self.assertEqual(len(errors), 2)
+        self.assertIsNone(result.prob_24)
+        self.assertTrue(reset_watch.announced(result, now))
+        self.assertEqual(result.level(now), "high")
     def test_panel_probability_is_visible_even_below_alert_threshold(self):
         now = time.time()
         outlook = ResetOutlook("s", "p", 22, 39, fetched_at=now)
@@ -64,7 +147,7 @@ class ResetWatchTests(unittest.TestCase):
         soon = parsed.signal_at + 3600
         outlook, _ = fetch_outlook(lambda url: promised if "codex-reset" in url else {}, now=soon)
         self.assertEqual((outlook.prob_24, outlook.prob_48), (93, 93))
-        self.assertEqual(panel_line(outlook, soon), "Codex 重置 93%")
+        self.assertEqual(panel_line(outlook, soon), "Codex 已预告重置")
         self.assertTrue(reset_watch.announced(outlook, soon))
         self.assertEqual(reset_watch.effective(parsed, None, parsed.signal_at + 2 * 86400)[:2], (22, 39))   # a day later
         self.assertEqual(reset_watch.effective(parsed, parsed.signal_at + 60, soon)[:2], (22, 39))         # reset happened
@@ -87,6 +170,27 @@ class ResetWatchTests(unittest.TestCase):
 
 
 class TrayResetTests(unittest.TestCase):
+    @patch.object(reset_watch, "save")
+    def test_deadline_notifies_once_then_refreshes_only_after_confirmation(self, _save):
+        tray = self.make_tray()
+        now = reset_watch._when(POSTED) + 60
+        first = parse_codex_reset(SCHEDULE)
+        for sources in ([first], [parse_willcodexreset(SCHEDULE_RADAR)], [first]):
+            tray.apply_reset_outlook(reset_watch.combine(sources, now), now)
+        tray.notify.assert_called_once()
+        self.assertEqual(tray.notify.call_args[0][1], "Codex 官方预告")
+        self.assertNotIn("%", tray.notify.call_args[0][2])
+        tray.scheduler.request.assert_not_called()
+        with patch("time.time", return_value=now):
+            self.assertIn("官方预告", tray.menu_reset_outlook())
+        now = first.deadline
+        tray.apply_reset_outlook(reset_watch.combine([first], now), now)
+        tray.scheduler.request.assert_not_called()
+        for offset in (0, 60):
+            tray.apply_reset_outlook(reset_watch.combine([replace(first, last_reset_at=now)], now+offset), now+offset)
+        tray.scheduler.request.assert_called_once_with(["codex"], now, "全局重置")
+        tray.notify.assert_called_once()
+
     def test_cached_high_forecast_notifies_after_fresh_startup_read_once(self):
         import tray_app
         now = time.time()

@@ -600,9 +600,10 @@ class AgentPanelTests(PanelFixture, unittest.TestCase):
         self.assertEqual(tone, "warn")
         self.assertEqual(self.tray.headline_forecast("gemini"), self.tray.pool_forecast("gemini"))
         text, _ = record(5, 1)            # under 10 % left: its run-out time is not announced
-        self.assertNotIn("Argon", text)
+        self.assertNotIn("Argon 预计", text)
+        self.assertIn("Argon 低额度", text)
         self.assertIn("Gemini 预计", text)
-        self.assertEqual(record(5, 0), ("额度够用", "ok"))
+        self.assertEqual(record(5, 0), ("Argon 低额度，剩余 5%", "warn"))
         self.tray.history = None
         self.assertEqual(self.tray.pool_forecast("gemini", now), ("", "unknown"))
 
@@ -656,7 +657,7 @@ class AgentPanelTests(PanelFixture, unittest.TestCase):
         scene.set_model(model, 0.0)
         self.assertIsNotNone(scene.render(1.25))
 
-    def test_idle_source_stays_on_the_chart_on_its_five_hour_window(self):
+    def test_idle_source_shows_its_low_weekly_balance(self):
         from pathlib import Path
         from forecast import QuotaHistory
         now = 1_800_000_000.0
@@ -669,8 +670,8 @@ class AgentPanelTests(PanelFixture, unittest.TestCase):
         self.tray.history = history
         self.tray.agents = []
         chart = self.tray.burn_chart("codex", now)
-        self.assertEqual([s.label for s in chart.series], ["Codex · 5 小时"])   # idle, and still the 5 h window
-        self.assertAlmostEqual(chart.series[0].points[-1][1], 70, delta=0.01)
+        self.assertEqual([s.label for s in chart.series], ["Codex · 每周"])
+        self.assertAlmostEqual(chart.series[0].points[-1][1], 5, delta=0.01)
 
     def test_every_model_with_a_reading_shares_one_chart(self):
         from pathlib import Path

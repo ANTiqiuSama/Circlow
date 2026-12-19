@@ -12,6 +12,7 @@ from PIL import Image
 
 from icon_art import live_icon, ring_icon, waiting_icon, window_shade
 from quota_sources import QuotaSnapshot
+from quota_windows import LOW_BALANCE, planned_reset, binding_window, exhausted_reset, quota_depleted
 
 
 PACED_PROVIDERS = {"mimo"}
@@ -44,28 +45,19 @@ def icon_windows(snapshot: QuotaSnapshot, letter: str) -> tuple[tuple, tuple | N
     two pools into halves."""
     if snapshot.provider == "mimo":
         return (snapshot.display_remaining,), None
-    pools = snapshot.pools or []
-    if len(pools) >= 3:
-        shown = list(enumerate(pools[:3]))
-        if all(pool.get("remaining_percent") is None for _, pool in shown):
+    if snapshot.pools:
+        values = tuple(binding_window(p).get("remaining_percent") for p in snapshot.pools[:3])
+        if all(value is None for value in values):
             return (None,), None
-        values = tuple(pool.get("remaining_percent") for _, pool in shown)
-        return values, tuple(window_shade(letter, index, value, True) for index, value in enumerate(values))
-    if len(pools) > 1:
-        known = [(index, pool) for index, pool in enumerate(pools[:3]) if pool.get("remaining_percent") is not None]
-        tight = sorted(sorted(known, key=lambda item: item[1]["remaining_percent"])[:2], key=lambda item: item[0])
-        if not tight:
-            return (None,), None
-        values = tuple(pool["remaining_percent"] for _, pool in tight)
-        if len(tight) == 1:
+        if len(values) == 1:
             return values, None
-        return values, tuple(window_shade(letter, index, pool["remaining_percent"], True) for index, pool in tight)
+        return values, tuple(window_shade(letter, i, value, True) for i, value in enumerate(values))
     if snapshot.secondary_remaining_percent is not None:
         return (snapshot.remaining_percent, snapshot.secondary_remaining_percent), None
     return (snapshot.remaining_percent,), None
 
 
-EXHAUSTED_REMAINING = 5.0  # User treats 95% used as exhausted for display.
+EXHAUSTED_REMAINING = LOW_BALANCE  # Early warning only. Visibility uses actual depletion.
 # Below this the icon shows when the quota comes back (the red countdown)
 # instead of a nearly empty ring: Claude, Codex, Grok, and Gemini's own model
 # pool (keys are sources, or Antigravity pool keys). Argon, Claude/GPT and
@@ -86,11 +78,6 @@ def quota_exhausted(value: float | None, provider: str = "", pool: str | None = 
     if (pool or provider) in COUNTDOWN_KEYS:
         return value < COUNTDOWN_BELOW
     return value <= EXHAUSTED_REMAINING
-
-
-def quota_depleted(value: float | None) -> bool:
-    """Actually empty, distinct from the icon's early countdown threshold."""
-    return value is not None and value <= 0
 
 
 def locked_windows(windows, now: float | None = None) -> set[int]:
@@ -156,21 +143,20 @@ def usable_again_at(snapshot: QuotaSnapshot, now: float) -> float | None:
     """When a used-up source can run again: the last reset among its empty
     windows (all must recover), or the first pool to come back for model
     pools. None while it still has quota or the time is unknown."""
-    if snapshot.pools and len(snapshot.pools) > 1:
-        # Gemini's own pool under 15% counts down to its reset on its own,
-        # even while Argon or Claude/GPT still have quota.
-        own = [p.get("resets_at") for p in snapshot.pools if p.get("key") in COUNTDOWN_KEYS
-               and quota_exhausted(p.get("remaining_percent"), snapshot.provider, p.get("key"))
-               and p.get("resets_at") and p.get("resets_at") > now]
+    used, reset = exhausted_reset(snapshot)
+    if used:
+        return float(reset) if reset and reset > now else None
+    if snapshot.pools:
+        # A low Gemini pool warns independently. Other pools warn together.
+        rows = [(p.get("key"), binding_window(p)) for p in snapshot.pools]
+        low = [(key, w.get("resets_at")) for key, w in rows
+               if quota_exhausted(w.get("remaining_percent"), snapshot.provider, key)]
+        own = [stamp for key, stamp in low if key in COUNTDOWN_KEYS and stamp and stamp > now]
         if own:
             return float(min(own))
-        known = [(p.get("remaining_percent"), p.get("resets_at"), p.get("key")) for p in snapshot.pools
-                 if p.get("remaining_percent") is not None]
-        if not known or len(known) != len(snapshot.pools) or any(
-                not quota_exhausted(value, snapshot.provider, key) for value, _, key in known):
-            return None
-        stamps = [stamp for _, stamp, _ in known if stamp and stamp > now]
-        return float(min(stamps)) if stamps else None
+        if len(low) == len(rows) and all(stamp and stamp > now for _, stamp in low):
+            return float(min(stamp for _, stamp in low))
+        return None
     empty = [(value, stamp) for value, stamp in ((snapshot.remaining_percent, snapshot.resets_at),
                                                   (snapshot.secondary_remaining_percent, snapshot.secondary_resets_at))
              if quota_exhausted(value, snapshot.provider)]
@@ -189,17 +175,8 @@ def used_up_until(snapshot: QuotaSnapshot | None, now: float) -> float | None:
     (the next reading will tell)."""
     if snapshot is None or snapshot.stale or snapshot.held or snapshot.error:
         return None
-    if snapshot.pools and len(snapshot.pools) > 1:
-        rows = [(pool.get("remaining_percent"), pool.get("resets_at")) for pool in snapshot.pools]
-        if any(not quota_depleted(value) for value, _ in rows) or any(not stamp or stamp <= now for _, stamp in rows):
-            return None
-        return float(min(stamp for _, stamp in rows))
-    empty = [stamp for value, stamp in ((snapshot.remaining_percent, snapshot.resets_at),
-                                        (snapshot.secondary_remaining_percent, snapshot.secondary_resets_at))
-             if quota_depleted(value)]
-    if not empty or any(not stamp or stamp <= now for stamp in empty):
-        return None
-    return float(max(empty))
+    _, reset = exhausted_reset(snapshot)
+    return float(reset) if reset and reset > now else None
 
 
 def reset_clock(timestamp: float, now: float) -> str:
@@ -209,12 +186,13 @@ def reset_clock(timestamp: float, now: float) -> str:
     return moment.strftime("%H:%M" if same_day else "%m-%d %H:%M")
 
 
-def make_provider_icon(snapshot: QuotaSnapshot, letter: str, reset_hint: bool = False, now: float | None = None) -> Image.Image:
+def make_provider_icon(snapshot: QuotaSnapshot, letter: str, reset_hint: bool = False, now: float | None = None,
+                       *, deadline=None) -> Image.Image:
     # Icons are cached in icon_art and shared: never draw on them afterwards.
     now = now or time.time()
     until = usable_again_at(snapshot, now)
     if until is not None:
-        amount, unit = countdown_value(until - now)
+        amount, unit = countdown_value(planned_reset(until, deadline) - now)
         return waiting_icon(amount, letter, bool(reset_hint), bool(snapshot.stale), unit)
     values, colors = icon_windows(snapshot, letter)
     return ring_icon(tuple(_rounded(value) for value in values), letter, bool(snapshot.stale),
@@ -225,10 +203,11 @@ def make_tps_icon(performance: dict, letter: str, reset_hint: bool = False) -> I
     return live_icon(_rounded(performance.get("display_tps", 0) or 0), letter, bool(reset_hint))
 
 
-def make_display_icon(snapshot: QuotaSnapshot, letter: str, performance: dict, reset_hint: bool = False) -> Image.Image:
+def make_display_icon(snapshot: QuotaSnapshot, letter: str, performance: dict, reset_hint: bool = False,
+                      *, deadline=None) -> Image.Image:
     provider = getattr(snapshot, "provider", None)
     if provider in ("claude", "codex", "grok") and usable_again_at(snapshot, time.time()) is not None:
-        return make_provider_icon(snapshot, letter, reset_hint)    # the countdown wins over a live TPS disc
+        return make_provider_icon(snapshot, letter, reset_hint, deadline=deadline)    # the countdown wins over a live TPS disc
     if provider == "gemini":
         return make_provider_icon(snapshot, letter, reset_hint)
     if performance.get("active_sessions", 0) and performance.get("display_tps") is not None:

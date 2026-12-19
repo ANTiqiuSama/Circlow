@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import urllib.request
 from dataclasses import asdict, dataclass, field
@@ -43,12 +44,21 @@ class ResetOutlook:
     signal_at: float | None = None          # an official post the source scores as a reset promise
     signal_percent: int | None = None       # how strongly the source reads that post
     readings: list = field(default_factory=list)   # per source: {"source", "prob_24", "prob_48", "signal"}
+    deadline: float | None = None          # localize only when presenting the announcement
+
+    banked: bool = False                   # requires redemption, not an automatic reset
+    next_round: bool = False               # a previous reset and a new promise in the same post
 
     def level(self, now: float | None = None) -> str:
-        """"high" (24 h chance at or above the alert), "watch" (48 h chance at
-        or above it), "low", or "unknown" when the forecast is missing/old."""
-        now = now or time.time()
-        if self.prob_24 is None or now - self.fetched_at > STALE_SECONDS:
+        """Prioritize active announcements, then classify available estimates."""
+        now = time.time() if now is None else now
+        if now - self.fetched_at > STALE_SECONDS:
+            return "unknown"
+        if announced(self, now):
+            return "watch" if self.deadline and (now >= self.deadline or self.deadline > now + 86400) else "high"
+        if self.signal_at or reported(self, now):
+            return "unknown"  # never re-display a cached promise floor after expiry
+        if self.prob_24 is None:
             return "unknown"
         if self.prob_24 >= ALERT_PERCENT:
             return "high"
@@ -90,8 +100,14 @@ def parse_willreset(data: dict) -> ResetOutlook:
                         str(data.get("last_reset_text") or "")[:80], promise[:80])
 
 
+def _classify_post(outlook: ResetOutlook, text: str, scope: str = "") -> None:
+    outlook.banked = bool(re.search(r"\bbanked\b|\breset (?:card|credit)s?\b", f"{text} {scope}", re.I))
+    outlook.next_round = bool(re.search(r"\breset again\b|\banother reset\b", text, re.I))
+
+
 def parse_codex_reset(data: dict) -> ResetOutlook:
-    probabilities = data.get("probabilities") or {}
+    detail = data.get("reset_outlook") or {}
+    probabilities = data.get("probabilities") or detail.get("probabilities") or {}
     hint = data.get("tease_signal") or {}
     quote = ((hint.get("post") or {}).get("quote") or "") if hint else ""
     last = data.get("last_reset_at")
@@ -99,11 +115,22 @@ def parse_codex_reset(data: dict) -> ResetOutlook:
                            _percent(probabilities.get("rounded_48h")), _when(last), str(last) if last else None, "", str(quote)[:80])
     # Its published probability is the statistical model only; an official post it
     # scores as a promise ("it's reset day today") is reported separately.
-    signal = data.get("official_signal") or {}
-    band = ((signal.get("score") or {}).get("band") or (data.get("signal_score") or {}).get("band") or "")
-    if signal.get("at") and band == "promise":
-        outlook.signal_at = _when(signal.get("at"))
-        outlook.signal_percent = _percent(probabilities.get("signal_percent") or probabilities.get("commitment_floor_percent"))
+    signal = data.get("official_signal") or detail.get("display_signal") or {}
+    score = signal.get("score") or data.get("signal_score") or {}
+    band = signal.get("signal_type") or score.get("band")
+    window = signal.get("window") or {}
+    due = _when(window.get("end_at") or window.get("target_at"))
+    at = _when(signal.get("at"))
+    mode = data.get("mode") or detail.get("mode")
+    # A dated commitment is separate from the low historical baseline.
+    # Do not convert teasers, cancelled announcements or old posts into alerts.
+    if (at and mode not in ("cancelled", "canceled", "reset", "confirmed")
+            and (band == "promise" or (band == "dated_commitment" and due and due > at))):
+        outlook.signal_at = at
+        outlook.deadline = due
+        outlook.signal_percent = _percent(probabilities.get("signal_percent") or
+                                          probabilities.get("commitment_floor_percent") or score.get("value"))
+        _classify_post(outlook, str(signal.get("summary") or ""), str(signal.get("scope") or ""))
         outlook.promise = str(signal.get("summary") or "").split("\n", 1)[0][:80] or outlook.promise
     return outlook
 
@@ -111,10 +138,22 @@ def parse_codex_reset(data: dict) -> ResetOutlook:
 def parse_willcodexreset(data: dict) -> ResetOutlook:
     data = data.get("data") or {}
     resets = [event for event in data.get("events") or [] if event.get("kind") == "reset"]
-    latest = max(resets, key=lambda event: str(event.get("occurredAt") or ""), default=None)
-    return ResetOutlook("willcodexreset.com", "https://willcodexreset.com/", _percent(data.get("probability24h")),
-                        _percent(data.get("probability48h")), _when(latest.get("occurredAt")) if latest else None,
-                        str(latest.get("id")) if latest else None, str(latest.get("title") or "")[:80] if latest else "")
+    latest = max(resets, key=lambda event: _when(event.get("occurredAt")) or 0, default=None)
+    outlook = ResetOutlook("willcodexreset.com", "https://willcodexreset.com/", _percent(data.get("probability24h")),
+                           _percent(data.get("probability48h")), _when(latest.get("occurredAt")) if latest else None,
+                           str(latest.get("id")) if latest else None, str(latest.get("title") or "")[:80] if latest else "")
+    for key in ("tiboRelevantPosts", "events", "tiboPosts"):
+        for event in data.get(key) or ():
+            signal = event.get("forecastSignal") or {}
+            if event.get("kind") != "tibo" or signal.get("stage") != "scheduled":
+                continue
+            at, due = _when(event.get("occurredAt")), _when(signal.get("scheduledFor"))
+            if at and due and due > at and at > (outlook.signal_at or 0):
+                outlook.signal_at, outlook.deadline = at, due
+                _classify_post(outlook, str(event.get("detail") or ""), str(signal.get("scope") or ""))
+                outlook.promise = str(event.get("detail") or "")[:80]
+                # The extraction confidence is not a 24-hour reset probability.
+    return outlook
 
 
 # Small documented payloads first; willcodexreset.com's radar is ~1 MB.
@@ -123,7 +162,8 @@ SOURCES: list[tuple[str, Callable[[dict], ResetOutlook]]] = [
     ("https://codex-reset.com/api/forecast", parse_codex_reset),
     ("https://willcodexreset.com/api/reset-radar", parse_willcodexreset),
 ]
-SIGNAL_SECONDS = 24 * 3600       # an official promise counts for a day, until a reset follows it
+SIGNAL_SECONDS = 24 * 3600       # undated promise
+CONFIRM_SECONDS = 3600           # wait for reports after the announced deadline
 
 
 def _get_json(url: str, timeout: float = 10.0) -> dict:
@@ -132,44 +172,82 @@ def _get_json(url: str, timeout: float = 10.0) -> dict:
         return json.loads(response.read(4_000_000).decode("utf-8"))
 
 
+def pending(outlook: ResetOutlook, last_reset: float | None, now: float) -> bool:
+    at = outlook.signal_at
+    if not at or at > now:
+        return False
+    if last_reset and last_reset >= at:
+        # One post can confirm the preceding rollout and promise another one
+        # tomorrow. Trackers can observe that first rollout a few minutes apart.
+        if not (outlook.next_round and last_reset - at < 600 and outlook.deadline
+                and outlook.deadline - last_reset > 3600):
+            return False
+    if outlook.deadline:
+        return at < outlook.deadline and now < outlook.deadline + CONFIRM_SECONDS
+    return now - at < SIGNAL_SECONDS
+
+
 def effective(outlook: ResetOutlook, last_reset: float | None, now: float) -> tuple[int | None, int | None, bool]:
     """(24 h, 48 h, promised) of one source, raised to its own reading of a
     fresh official promise that no reset has followed yet."""
     p24, p48 = outlook.prob_24, outlook.prob_48
-    promised = bool(outlook.signal_at and outlook.signal_percent and now - outlook.signal_at <= SIGNAL_SECONDS
-                    and not (last_reset and last_reset >= outlook.signal_at))
-    if promised:
-        p24 = max(p24 or 0, outlook.signal_percent)
-        p48 = max(p48 or 0, outlook.signal_percent)
+    promised = pending(outlook, last_reset, now)
+    if promised and outlook.signal_percent and (not outlook.deadline or outlook.deadline > now):
+        if not outlook.deadline or outlook.deadline <= now + 86400:
+            p24 = max(p24 or 0, outlook.signal_percent)
+        if not outlook.deadline or outlook.deadline <= now + 2 * 86400:
+            p48 = max(p48 or 0, outlook.signal_percent)
     return p24, p48, promised
 
 
-def combine(outlooks: list[ResetOutlook], now: float) -> ResetOutlook:
+def combine(outlooks: list[ResetOutlook], now: float, previous: ResetOutlook | None = None) -> ResetOutlook:
     """One forecast from every source that answered: the mean of their 24 h /
     48 h figures (each raised by a fresh official promise it reports), the most
     recent reset any of them saw, and the per-source readings for display."""
     latest = max(outlooks, key=lambda o: o.last_reset_at or 0.0)
+    # A feed that missed the latest reset must not resurrect the earlier promise.
+    if previous and (previous.last_reset_at or 0) > (latest.last_reset_at or 0) and previous.last_reset_at <= now:
+        latest = previous
     last_reset = latest.last_reset_at
     readings = []
     for outlook in outlooks:
         p24, p48, promised = effective(outlook, last_reset, now)
-        readings.append({"source": outlook.source, "prob_24": p24, "prob_48": p48, "signal": promised})
+        readings.append({"source": outlook.source, "prob_24": p24, "prob_48": p48, "signal": promised,
+                         "raw_24": outlook.prob_24, "raw_48": outlook.prob_48, "last_reset_at": outlook.last_reset_at})
     mean = lambda values: round(sum(values) / len(values)) if values else None  # noqa: E731
     p24 = mean([r["prob_24"] for r in readings if r["prob_24"] is not None])
     p48 = mean([r["prob_48"] for r in readings if r["prob_48"] is not None])
-    lead = max(outlooks, key=lambda o: o.prob_24 or 0)
-    promise = next((o.promise for o in outlooks if o.promise), "")
+    signal = max((o for o in outlooks if pending(o, last_reset, now)),
+                 key=lambda o: (o.signal_at, bool(o.deadline), o.signal_percent or 0), default=None)
+    # Keep a dated notice across a partial outage, but never count cached
+    # probabilities as fresh votes. A live withdrawal supersedes the cache.
+    if not signal and previous and previous.deadline and pending(previous, last_reset, now):
+        reporters = {r["source"] for r in previous.readings if r.get("signal")}
+        if reporters and reporters.isdisjoint(o.source for o in outlooks):
+            signal = previous
+            readings.extend({"source": name, "signal": True, "prob_24": None, "prob_48": None}
+                            for name in sorted(reporters))
+    lead = signal or max(outlooks, key=lambda o: o.prob_24 or 0)
     name = outlooks[0].source if len(outlooks) == 1 else f"{len(outlooks)} 个来源"
-    return ResetOutlook(name, lead.page, p24, p48, last_reset, latest.last_reset_id, latest.last_reset_text, promise, now,
-                        readings=readings)
+    result = ResetOutlook(name, lead.page, p24, p48, last_reset, latest.last_reset_id, latest.last_reset_text,
+                          lead.promise, now, readings=readings)
+    if signal:
+        result.signal_at, result.deadline = signal.signal_at, signal.deadline
+        result.signal_percent = signal.signal_percent
+        result.banked = signal.banked or any(o.banked and o.signal_at == signal.signal_at for o in outlooks)
+        result.next_round = signal.next_round
+        # An explicit commitment floor is not diluted by a model that missed the post.
+        result.prob_24, result.prob_48, _ = effective(result, last_reset, now)
+    return result
 
 
-def fetch_outlook(get: Callable[[str], dict] = _get_json, now: float | None = None) -> tuple[ResetOutlook | None, list[str]]:
+def fetch_outlook(get: Callable[[str], dict] = _get_json, now: float | None = None,
+                  previous: ResetOutlook | None = None) -> tuple[ResetOutlook | None, list[str]]:
     """Every source, read in parallel and combined; plus the errors seen.
     One site's estimate alone was misleading: one model ignored an official
     "reset day today" post that another raised to 89 %."""
     from concurrent.futures import ThreadPoolExecutor
-    now = now or time.time()
+    now = time.time() if now is None else now
     errors, answers = [], []
 
     def read(source):
@@ -183,13 +261,13 @@ def fetch_outlook(get: Callable[[str], dict] = _get_json, now: float | None = No
         for url, outlook, error in pool.map(read, SOURCES):
             if error:
                 errors.append(error)
-            elif outlook.prob_24 is None:
+            elif outlook.prob_24 is None and not outlook.last_reset_at and not pending(outlook, outlook.last_reset_at, now):
                 errors.append(f"{url}: no probability")
             else:
                 answers.append(outlook)
     if not answers:
         return None, errors
-    return combine(answers, now), errors
+    return combine(answers, now, previous), errors
 
 
 def load(path: Path) -> ResetOutlook | None:
@@ -208,9 +286,19 @@ def save(path: Path, outlook: ResetOutlook) -> None:
 
 
 def panel_line(outlook: ResetOutlook | None, now: float) -> str:
-    """The banner's short left part: the combined 24 h chance only."""
+    """Explicit announcements take precedence over the community estimate."""
     if outlook is None:
         return "Codex 重置 读取中"
+    if announced(outlook, now):
+        if outlook.banked:
+            return "Codex 预告发放重置卡"
+        if outlook.deadline:
+            when = datetime.fromtimestamp(outlook.deadline).strftime("%m/%d %H:%M")
+            return f"Codex {when} 前重置" if now < outlook.deadline else "Codex 重置等待确认"
+        return "Codex 已预告重置"
+    if reported(outlook, now):
+        when = datetime.fromtimestamp(outlook.last_reset_at).strftime("%H:%M")
+        return f"Codex {when} 重置记录"
     if outlook.level(now) == "unknown":
         return "Codex 重置 —"
     return f"Codex 重置 {outlook.prob_24}%"
@@ -218,4 +306,28 @@ def panel_line(outlook: ResetOutlook | None, now: float) -> str:
 
 def announced(outlook: ResetOutlook | None, now: float) -> bool:
     """A fresh official promise reported by any source (shown as a badge)."""
-    return bool(outlook and outlook.level(now) != "unknown" and any(r.get("signal") for r in outlook.readings))
+    return bool(outlook and now - outlook.fetched_at <= STALE_SECONDS
+                and pending(outlook, outlook.last_reset_at, now))
+
+
+def reported(outlook: ResetOutlook | None, now: float) -> bool:
+    return bool(outlook and outlook.last_reset_at and now - outlook.fetched_at <= STALE_SECONDS
+                and 0 <= now - outlook.last_reset_at < CONFIRM_SECONDS and not announced(outlook, now))
+
+
+def planning_deadline(tray, provider: str, now: float) -> float | None:
+    """Forecast against an announced automatic reset, never a probability or a banked grant."""
+    if not ENABLED or provider != "codex":
+        return None
+    outlook = getattr(tray, "reset_outlook", None)
+    if (announced(outlook, now) and not outlook.banked and outlook.deadline and outlook.deadline > now):
+        return outlook.deadline
+    return None
+
+
+def badge(outlook: ResetOutlook | None, now: float) -> str:
+    if reported(outlook, now):
+        return "社区报告"
+    if not announced(outlook, now):
+        return ""
+    return "待核实" if outlook.deadline and now >= outlook.deadline else "官方预告"

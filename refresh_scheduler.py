@@ -31,6 +31,8 @@ import math
 import threading
 from typing import Any, Iterable
 
+from quota_windows import exhausted_reset
+
 from providers import SPECS
 
 # Per-provider intervals come from the registry (providers.py).
@@ -74,18 +76,6 @@ def no_plan(error: str | None) -> bool:
     return any(marker.lower() in text for marker in NO_PLAN_MARKERS)
 
 
-def exhausted_reset(snapshot: Any) -> tuple[bool, float | None]:
-    """(used up?, when the used-up window(s) reset).  Every exhausted window
-    must reset before the quota is usable again, hence the latest reset."""
-    windows = ((getattr(snapshot, "remaining_percent", None), getattr(snapshot, "resets_at", None)),
-               (getattr(snapshot, "secondary_remaining_percent", None), getattr(snapshot, "secondary_resets_at", None)))
-    empty = [reset for remaining, reset in windows if remaining is not None and remaining <= 0.5]
-    if not empty:
-        return False, None
-    known = [reset for reset in empty if reset]
-    return True, (max(known) if len(known) == len(empty) else None)
-
-
 FINAL_LEAD = 5 * 60          # last minutes before a reset: check every FINAL_POLL
 FINAL_POLL = 60
 CONFIRM_FAST = 10 * 60       # after the reset time, until the numbers come back
@@ -119,7 +109,9 @@ def figures(snapshot: Any) -> tuple:
     """What a reading shows, to the tenth of a percent: its windows and pools."""
     def tenth(value):
         return None if value is None else round(float(value), 1)
-    pools = tuple((pool.get("key") or pool.get("label"), tenth(pool.get("remaining_percent")))
+    pools = tuple((pool.get("key") or pool.get("label"),
+                   tuple((w.get("window_minutes"), tenth(w.get("remaining_percent")), w.get("resets_at"))
+                         for w in pool.get("windows") or (pool,)))
                   for pool in getattr(snapshot, "pools", None) or [] if isinstance(pool, dict))
     return (tenth(getattr(snapshot, "remaining_percent", None)),
             tenth(getattr(snapshot, "secondary_remaining_percent", None)), pools)

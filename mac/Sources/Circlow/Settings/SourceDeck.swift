@@ -151,9 +151,12 @@ struct SourceDeck: View {
                 withAnimation(Self.settle) { focus = nil }
             }
         }
-        .onTapGesture {
-            guard !stacked || focus != nil else { return }
-            nav.showDetail(sources[front].key)
+        .onTapGesture { point in
+            // Compute the target at the tap. A queued hover can still name
+            // the previous source after a rapid move or a layout change.
+            let slot = stacked ? rows.slot(at: point) : Int(pile.focus(at: point.x).rounded())
+            guard let slot, sources.indices.contains(slot) else { return }
+            nav.showDetail(sources[slot].key)
         }
         .animation(Self.restack, value: stacked)
         .accessibilityElement(children: .contain)

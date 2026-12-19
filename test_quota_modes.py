@@ -94,7 +94,10 @@ class QuotaModeTests(unittest.TestCase):
         past = dataclasses.replace(snapshot, secondary_resets_at=int(self.now - 5))         # already back, not read yet
         left = dataclasses.replace(snapshot, secondary_remaining_percent=0.4)
         short = dataclasses.replace(snapshot, remaining_percent=0, secondary_remaining_percent=60)
-        for reading in (back, past, left, short):
+        # A small positive week is still usable. Only its summary is collapsed.
+        self.assertEqual(len(quota_charts.detail_windows(left)), 2)
+        self.assertEqual([row[0] for row in quota_charts.panel_windows(left)], ["每周"])
+        for reading in (back, past, short):
             self.assertEqual(len(quota_charts.panel_windows(reading)), 2)
         unknown = dataclasses.replace(snapshot, resets_at=None, secondary_resets_at=None)
         self.assertEqual([row[0] for row in quota_charts.panel_windows(unknown)], ["每周"])

@@ -137,8 +137,6 @@ class LocalSync:
             if not self.accept_snapshot("claude", fresh, "status line"):
                 return
             self.announce_resets("claude", old, fresh, now)
-            if self.history is not None and self.history.record(fresh):
-                self.history.save()
             log.info("quota claude from native status: left=%s second=%s reset=%s/%s", fresh.remaining_percent,
                      fresh.secondary_remaining_percent, fresh.resets_at, fresh.secondary_resets_at)
 
@@ -153,7 +151,14 @@ class LocalSync:
                 and record[0] > now - 6 * 3600 and record[0] != getattr(self, "codex_record_seen", None)):
             self.codex_record_seen = record[0]
             fresh = parse_codex_session_limits(record[1], record[0])
-            if fresh is not None and self.codex_record_is_ours(fresh, current):
+            if (fresh and current.window_minutes and fresh.window_minutes
+                    and current.window_minutes != fresh.window_minutes and current.updated_at
+                    and not current.stale and not current.error):
+                if self.scheduler is not None and now >= getattr(self, "codex_shape_check", 0):
+                    self.codex_shape_check = now + 60
+                    self.scheduler.request(["codex"], now, "核对额度周期")
+                    self.wake.set()
+            elif fresh is not None and self.codex_record_is_ours(fresh, current):
                 fresh.account = current.account
                 # Session records carry no free-reset count (and older ones no balance).
                 if not current.stale:
@@ -162,8 +167,6 @@ class LocalSync:
                         fresh.credits_balance = current.credits_balance
                 if self.accept_snapshot("codex", fresh, "session record"):
                     self.announce_resets("codex", current, fresh, now)
-                    if self.history is not None and self.history.record(fresh):
-                        self.history.save()
                     log.info("codex quota from session record: %.0f%% left, reset %s", fresh.remaining_percent, fresh.resets_at)
                     self.update_ui()
         hit = getattr(monitor, "codex_limit_hit_at", 0.0)
@@ -182,7 +185,9 @@ class LocalSync:
             return True
         if (fresh.updated_at or 0.0) <= quota_sources.ACCOUNT_SINCE["codex"]:
             return False
-        mine, theirs = current.secondary_resets_at, fresh.secondary_resets_at
+        def weekly(item):
+            return item.resets_at if getattr(item, "window_minutes", None) == 10080 else item.secondary_resets_at
+        mine, theirs = weekly(current), weekly(fresh)
         return not mine or not theirs or abs(mine - theirs) <= 3600
 
     def update_mimo_locally(self, now: float) -> None:

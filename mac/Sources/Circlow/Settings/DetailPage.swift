@@ -140,6 +140,8 @@ private struct WindowCard: View {
             }
             Spacer(minLength: 0)
         }
+        .saturation(window.tone == "muted" ? 0 : 1)
+        .opacity(window.tone == "muted" ? 0.55 : 1)
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .surfaceCard(radius: 14)

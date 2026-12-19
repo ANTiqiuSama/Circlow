@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import pricing
+from quota_windows import percent_number
 import time
 import random
 from dataclasses import dataclass, field, replace
@@ -75,6 +76,14 @@ class BurnSeries:
     letter: str = ""                         # source colour, independent of hovered icon
     pooled: bool = False
     idle: bool = False                       # not in use: a faint line, no fill or forecast
+    key: str = ""                            # history key, independent of slot and label
+    group: str = ""                          # model in the chart picker
+    period: str = ""
+    stale: bool = False
+    window_minutes: int | None = None
+    companion: bool = False              # another period of the selected model
+    background: bool = False             # other models in the comparison
+    comparison_color: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -83,7 +92,8 @@ class BurnChart:
     end: float
     now: float
     series: tuple[BurnSeries, ...]
-    axis: "BurnScale | None" = None          # set while a zoom eases between two views' scales
+    axis: "BurnScale | None" = None          # interpolated during zoom
+    options: tuple[BurnSeries, ...] = ()      # every selectable window, including idle ones
 
 
 # Reset notices: a quiet steel blue that sits with the panel's muted palette
@@ -170,8 +180,15 @@ class PanelModel:
     def header(self) -> tuple:
         """Static part of the panel (cached background). Quota figures, bars,
         TPS and the burn chart are drawn per frame; the reset line is cached here."""
+        def title(label):
+            if (len(self.quota) == 1 and self.quota_names and self.quota_minutes
+                    and self.quota_minutes[0] == 10080 and self.provider != "gemini"
+                    and self.quota_names[0] and self.quota_names[0] != label):
+                return f"{self.quota_names[0]} · {label}"
+            return label
         return (self.letter, self.title, self.status, self.status_tone, self.tokens_text,
-                tuple((item[0], item[2] if len(item) > 2 else "", self.tone_of(slot)) for slot, item in enumerate(self.quota[:3])),
+                tuple((title(item[0]), item[2] if len(item) > 2 else "", self.tone_of(slot))
+                      for slot, item in enumerate(self.quota[:3])),
                 (self.banner, self.banner_alert, self.intel, self.intel_note),
                 (self.forecast, self.forecast_tone), self.today_label, chart_extra_for(self),
                 self.column_iq, self.tps_label, hint_height(self))
@@ -209,9 +226,9 @@ LABEL_FONT, SMALL_FONT = 12, 12
 FIGURE_FONT, FIGURE_UNIT_FONT = 26, 13      # the big figure and its unit ("%", "tok/s")
 FOOTER = 40                 # Two forecast lines plus a separate settings button.
 CHART_AXIS = 11             # Clock row under the plot.
-CHART = 80 + CHART_AXIS     # Burn chart under the task field.
+CHART = 106 + CHART_AXIS     # Burn chart under the task field.
 CHART_TOP = 16              # Field bottom to chart sprite; the two plates keep an 8 px gap.
-CHART_H = 64 + CHART_AXIS   # Chart sprite: label row, plot and clock row.
+CHART_H = 90 + CHART_AXIS   # Chart sprite: label row, plot and clock row.
 CHART_LABEL = 15            # Label row inside the sprite.
 HINT_FONT, HINT_LINE = 13, 24   # px: LumaCenter's tray-panel notes beside it (size, row)
 HINT_TEXT_X = 22                # text after the 12 px mark, as LumaCenter lays its rows out
@@ -221,34 +238,97 @@ GEAR_RADIUS = 7.5
 GEAR_HIT = 17.0
 
 
-def meter_columns(count: int, show_tps: bool = True) -> list[tuple[float, float]]:
-    """(left, bar end) of each header column; the last column is TPS."""
-    # At least three slots, so a single quota (Grok) does not stretch across half
-    # the panel; TPS always takes the rightmost slot, as on every other source.
-    slots = max(3, count + 1) if show_tps else max(1, count)
-    column = (WIDTH - 2 * PAD) / slots
-    indices = [*range(count), slots - 1] if show_tps else range(count)
-    return [(PAD + index * column, PAD + (index + 1) * column - 16) for index in indices]
+def meter_columns(count: int, show_tps: bool = True, show_iq: bool = False) -> list[tuple[float, float]]:
+    """Shared bounds for the cached labels and live meters. Keep TPS aligned."""
+    if not show_tps:
+        slots = max(1, count)
+    else:
+        slots = max(3, count + 1)
+    width = (WIDTH - 2 * PAD) / slots
+    columns = [(PAD + i * width, PAD + (i + 1) * width - 16) for i in range(count)]
+    if show_tps:
+        tps_left = PAD + (slots - 1) * width
+        if count == 1 and not show_iq:
+            columns[0] = (PAD, tps_left - 16)
+        columns.append((tps_left, WIDTH - PAD - 16))
+    return columns
 
 
 def spare_slot(count: int, show_tps: bool = True) -> tuple[float, float] | None:
-    """The first header column `meter_columns` leaves empty, if any."""
-    slots = max(3, count + 1) if show_tps else max(1, count)
-    used = {*range(count), slots - 1} if show_tps else set(range(count))
-    free = [index for index in range(slots) if index not in used]
-    if not free:
+    """A middle reading is allocated only for a real IQ measurement."""
+    if not show_tps or count != 1:
         return None
-    column = (WIDTH - 2 * PAD) / slots
-    index = free[0]
-    return PAD + index * column, PAD + (index + 1) * column - 16
+    return meter_columns(2)[1]
 
 
 def chart_top(model, field_h: float) -> float:
     return field_top(model) + field_h + CHART_TOP
 
 
+CHART_TABS = 34
+PLOT_LEFT, PLOT_RIGHT = 34, WIDTH - 2 * PAD + 2
+
+
 def chart_extra_for(model: PanelModel) -> float:
-    return max(model.chart_padding, chart_extra(model.burn))
+    tabs = CHART_TABS if model.burn and model.burn.options else 0
+    return max(model.chart_padding, tabs + chart_extra(model.burn))
+
+
+@lru_cache(maxsize=16)
+def chart_tabs(chart: BurnChart, key: str) -> tuple:
+    """Local hit boxes and labels used for drawing *and* hit testing.
+    One row for models, then the selected model's periods."""
+    options = chart.options
+    chosen = next((s for s in options if s.key == key), None)
+    groups = {s.group: s for s in reversed(options)}
+    groups.update({s.group: s for s in chart.series})
+    if chosen:
+        groups[chosen.group] = chosen
+    labels = [("全部", "", chosen is None)] + [
+        (name, s.key, key == s.key) for name, s in reversed(list(groups.items()))]
+    periods = [(s.period, s.key, s.key == key) for s in options if chosen and s.group == chosen.group]
+    tabs = []
+    for row, entries in enumerate((labels, periods)):
+        if not entries:
+            continue
+        widths = [max(36, ui_font(11).getlength(text) + (64 if row else 14)) for text, _, _ in entries]
+        ratio = min(1, (WIDTH - 2 * PAD - (96 if row else 0)) / sum(widths))
+        x, y = PAD, row * 24
+        for (text, target, on), width in zip(entries, widths):
+            end = x + width * ratio
+            tabs.append((x, y, end - 2, y + 20, text, target, on))
+            x = end
+    return tuple(tabs)
+
+
+def preferred_chart_key(chart: BurnChart | None, provider: str) -> str:
+    if not chart or not chart.options:
+        return ""
+    matches = [s for s in chart.series if s.key.partition(":")[0] == provider]
+    return min(matches, key=lambda s: (s.idle, f":pool:{provider}:" not in s.key)).key if matches else ""
+
+
+def comparison_color(minutes: int | None) -> tuple:
+    # A model pool has only one column colour. Give its periods the same
+    # stable colours on both platforms, independent of the binding period.
+    return (104, 210, 232, 255) if minutes == 10080 else (250, 189, 113, 255)
+
+
+@lru_cache(maxsize=16)
+def inspected_chart(chart: BurnChart, key: str) -> BurnChart | None:
+    line = next((s for s in chart.options if s.key == key), None)
+    if line is None:
+        return None
+    peers = [s for s in chart.options if s.group == line.group and s.key != key]
+    primary = replace(line, idle=False, rate=None if line.idle else line.rate,
+                      comparison_color=comparison_color(line.window_minutes) if peers else ())
+    # Draw same-model periods together. Only the selected one drives
+    # inspection and projections. Other models keep their overview line.
+    companions = [replace(s, idle=True, rate=None, companion=True,
+                          comparison_color=comparison_color(s.window_minutes)) for s in peers]
+    others = [replace(s, idle=True, rate=None, background=True) for s in chart.series if s.group != line.group]
+    lines = (primary, *companions, *others)
+    return burn_view(replace(chart, series=lines, options=(), axis=None), 300)
 
 
 def hint_items(model) -> tuple:
@@ -508,6 +588,10 @@ class Scene:
         self.order: list[str] = []              # first-seen order: bubbles keep their slots
         self.live_since: dict[str, tuple[bool, float]] = {}
         self.gear_press = False
+        self.chart_key = ""
+        self.chart_press = None
+        self.chart_hover = None
+        self.chart_x = None
         self.banner_press = False
         self.dirty = True                       # something changed that the next frame must show
         self._source: tuple[str, str] | None = None   # (provider, letter) of the figures shown
@@ -537,7 +621,8 @@ class Scene:
 
     # ----- model -----------------------------------------------------------
     def set_model(self, model: PanelModel, now: float):
-        first = self.model is None
+        previous_model = self.model
+        first = previous_model is None
         if model != self.model:
             self.dirty = True
         self.model = model
@@ -547,17 +632,38 @@ class Scene:
         self._source = (model.provider, model.letter)
         switched = not first and previous != self._source
         values = [item[1] for item in model.quota[:3]]
-        if len(self.meters) != len(values):
-            # Keep the figures already shown so a switch rolls from them, not from zero.
-            old = [spring.value for spring in self.meters]
-            self.meters = [Spring(old[i] if i < len(old) else 0.0, *METER_SPRING) for i in range(len(values))]
-        for spring, value in zip(self.meters, values):
-            spring.target = 0.0 if value is None else float(value)
+        if first or switched:
+            self.chart_key = preferred_chart_key(model.burn, model.provider)
+        elif self.chart_key and (not model.burn or not any(s.key == self.chart_key for s in model.burn.options)):
+            previous_options = previous_model.burn.options if previous_model.burn else ()
+            group = next((s.group for s in previous_options if s.key == self.chart_key), None)
+            choices = model.burn.series if model.burn else ()
+            self.chart_key = next((s.key for s in choices if s.group == group), "")
+            self.chart_x = self.chart_press = self.chart_hover = None
+        if switched:
+            self.chart_x = self.chart_press = self.chart_hover = None
+            self.rate = Spring(float(model.tps or 0.0), *SWITCH_SPRING)
+        if switched or (previous_model and (previous_model.plan_tokens is None) != (model.plan_tokens is None)):
+            self.today_usage = Spring(float(model.today_figure or 0.0), *SWITCH_SPRING)
+        # Only ease updates to the same quota. An index can be recycled
+        # when a pool vanishes, a different period binds or an account switches.
+        def identity(item, slot):
+            return (item.provider, item.quota_names[slot] if slot < len(item.quota_names) else slot,
+                    item.quota_minutes[slot] if slot < len(item.quota_minutes) else None,
+                    bool(item.figure_of(slot)), item.quota[slot][1] is None)
+        previous_meters = {identity(previous_model, i): meter for i, meter in enumerate(self.meters)}
+        self.meters = []
+        for slot, value in enumerate(values):
+            target = float(value or 0)
+            spring = previous_meters.get(identity(model, slot))
+            if spring is None or (target == 0) != (spring.target == 0):
+                spring = Spring(0.0 if first else target, *METER_SPRING)
+            spring.target = target
+            self.meters.append(spring)
         self.rate.target = float(model.tps or 0.0)
         self.today_usage.target = float(model.today_figure or 0.0)
         if switched or first:
-            # Opening counts up at an easy pace; hopping to another source's
-            # figures rolls about 2.5x faster so the numbers keep up with the pointer.
+            # Same-source updates settle faster after a switch.
             meter, rate = (SWITCH_SPRING, SWITCH_SPRING) if switched else (METER_SPRING, RATE_SPRING)
             for spring in (*self.meters, self.today_usage):
                 spring.stiffness, spring.damping = meter
@@ -657,6 +763,7 @@ class Scene:
         self.last, self.time = now, self.time + dt
         events: list[tuple] = []
         under = self.body_at(*pointer) if pointer else None
+        self._chart_input(pointer if not under and not self.dragging else None, left)
         gear = not under and self.over_gear(pointer)
         banner = not under and over_banner(self.model, pointer)
         if left and not self.left and gear:
@@ -850,21 +957,26 @@ class Scene:
         ping on the title dot while agents work, drifting shells when idle."""
         draw = ImageDraw.Draw(frame)
         meter_top = METER_TOP + header_offset(model)
-        columns = meter_columns(len(self.meters) + (model.provider == "mimo"), model.provider != "gemini")
+        columns = meter_columns(len(self.meters) + (model.provider == "mimo"), model.provider != "gemini", bool(model.column_iq))
         now = time.time()
         for slot, ((x, end), spring, item) in enumerate(zip(columns, self.meters, model.quota[:3])):
             value = item[1]
             paid = model.tone_of(slot) == "paid"     # used up but covered by purchased credits: a full gold bar
             shade = PAID if paid else TEXT if value is None or value >= 50 or model.letter in UNIFORM_LETTERS else ring_color(value, model.letter)
+            tone = model.tone_of(slot)
+            if tone == "muted":
+                shade = MUTED_TEXT
+            elif tone == "low":
+                shade = CLAY
             shown = None if value is None else spring.value
             override = model.figure_of(slot)
             if override:     # e.g. Codex at 0 %: the purchased credits left instead of "0 %"
                 blit_at(frame, figure(override[0], override[1], shade, shade, scale), at(x), at(meter_top + FIGURE_Y))
             else:
-                blit_at(frame, figure("—" if shown is None else f"{max(0.0, shown):.0f}", "" if shown is None else "%",
+                blit_at(frame, figure("—" if shown is None else percent_number(min(100.0, shown)), "" if shown is None else "%",
                                       shade, shade, scale), at(x), at(meter_top + FIGURE_Y))
             left = model.time_left_of(slot, now)
-            filled = 0.0 if paid else pace_bar(shown, left)
+            filled = 0.0 if paid or tone in ("muted", "low", "scheduled") else pace_bar(shown, left)
             if filled is None:
                 continue
             # The fill runs from the left; the middle is an even pace, what reaches past it is to spare.
@@ -874,6 +986,14 @@ class Scene:
             if paid:
                 frame.alpha_composite(pace_sprite(width, height, width, width, PAID), (left_px, top))
                 continue
+            if tone in ("muted", "low", "scheduled"):
+                # Show balance without a pace marker when the regular cycle no longer applies.
+                draw.rounded_rectangle((left_px, top, left_px + width, top + height), radius=height/2,
+                                       fill=(56, 55, 54, 255))
+                length = min(width, max(height, round(width * (shown or 0) / 100)))
+                if drawn:
+                    draw.rounded_rectangle((left_px, top, left_px + length, top + height), radius=height/2, fill=shade)
+                continue
             reach = max(height, round(width * filled)) if drawn else 0
             frame.alpha_composite(pace_sprite(width, height, middle, reach, quota_shade(model.letter, slot, value, pooled(model))),
                                   (left_px, top))
@@ -881,7 +1001,7 @@ class Scene:
                 thick, rise = max(2, round(1.5 * scale)), round((BAR_MARK - BAR_H) / 2 * scale)
                 tick = left_px + middle - thick // 2
                 draw.rectangle((tick, top - rise, tick + thick - 1, top + height - 1 + rise), fill=TEXT)
-            note = "" if model.tone_of(slot) == "blocked" else pace_text(value, left)
+            note = "" if tone in ("blocked", "warning", "low") else pace_text(value, left)
             if note:         # under the bar, after the pool's name when there is one
                 face = ui_font(max(1, round(SMALL_FONT * scale)))
                 name = item[2] if len(item) > 2 else ""
@@ -936,18 +1056,81 @@ class Scene:
             return False
         return dwell_easing((chart.now - chart.start) / 60, self.time_since(self.opened))
 
+    def _chart_input(self, pointer, left):
+        chart = self.model.burn if self.model else None
+        hit = sample = None
+        if chart and chart.options and pointer:
+            x, y = pointer[0], pointer[1] - chart_top(self.model, self.field.value)
+            hit = next((key for x0, y0, x1, y1, _, key, _ in chart_tabs(chart, self.chart_key)
+                        if x0 <= x <= x1 and y0 <= y <= y1), None)
+            if self.chart_key and CHART_TABS + CHART_LABEL < y <= CHART_TABS + CHART_H:
+                sample = min(1.0, max(0.0, (x - PAD + 6 - PLOT_LEFT) / (PLOT_RIGHT - PLOT_LEFT)))
+        if left and not self.left:
+            self.chart_press = hit
+        elif not left and self.left:
+            if hit is not None and hit == self.chart_press:
+                self.chart_key, self.dirty = hit, True
+            self.chart_press = None
+        if hit != self.chart_hover or self.chart_x != sample:
+            self.chart_hover, self.chart_x, self.dirty = hit, sample, True
+
+    def _draw_tabs(self, frame, chart, focused, top, scale, at):
+        draw = ImageDraw.Draw(frame)
+        if focused:
+            line = focused.series[0]
+            stamp = line.points[-1][0] if self.chart_x is None else min(
+                focused.now, focused.start + self.chart_x * (focused.end - focused.start))
+        for x0, y0, x1, y1, label, key, on in chart_tabs(chart, self.chart_key):
+            box = (at(x0), top+y0*scale, at(x1), top+y1*scale)
+            bg = (51, 85, 106) if on else (49, 59, 71) if key == self.chart_hover else (36, 44, 55)
+            draw.rounded_rectangle(box, radius=round(10*scale), fill=bg)
+            font = ui_font(round(10*scale))
+            tint = TEXT if on else SECONDARY_TEXT
+            if y0 and focused:
+                source = next(s for s in focused.series if s.key == key)
+                tint = source.comparison_color or quota_shade(source.letter, source.slot, 50, source.pooled)
+                # Read the companion as of the cursor, never from a later sample.
+                at_time = next((v for t, v in reversed(source.points) if t <= stamp), None)
+                label += "  " + ("—" if at_time is None else percent_number(at_time, 1) + "%")
+            text = forecast_text(label, box[2]-box[0]-3, font, draw)
+            draw.text((at((x0+x1)/2), top+(y0+y1)*scale/2), text, font=font, anchor="mm", fill=tint)
+        if focused is None:
+            return
+        text = ("旧数据 · " if line.stale else "") + _clock(stamp, chart.now)
+        draw.text((at(WIDTH-PAD), top+(CHART_TABS+6)*scale), text, font=ui_font(round(11*scale)), anchor="rm", fill=TEXT)
+        if self.chart_x is not None:
+            level = cursor_level(focused, stamp)
+            if level is None:
+                return
+            x = at(PAD-6+PLOT_LEFT+(PLOT_RIGHT-PLOT_LEFT)*(stamp-focused.start)/(focused.end-focused.start))
+            ceiling = top + (CHART_TABS+CHART_LABEL+4)*scale
+            floor = top + (CHART_TABS+CHART_H-6-CHART_AXIS)*scale
+            y = ceiling + (floor-ceiling)*level
+            draw.line((x, ceiling, x, floor), fill=MUTED_TEXT)
+            r = 3 * scale
+            draw.ellipse((x-r, y-r, x+r, y+r), fill=line.comparison_color or quota_shade(line.letter, line.slot, 50, line.pooled), outline=TEXT)
+
     def _chart(self, frame, model, field_h, scale, at):
         """Burn chart below the task field; the plot draws itself left to right
         on opening. The next wider beat starts in the same moment, whatever
         span opened (30 minutes, then 2 hours, then 5 hours). Each later beat
         waits out its short rest first."""
-        chart = burn_dwell(model.burn, self.time_since(self.opened))
-        colors = tuple(quota_shade(s.letter or model.letter, s.slot, s.points[-1][1] if s.points else None,
+        focused = inspected_chart(model.burn, self.chart_key) if self.chart_key and model.burn else None
+        chart = focused or burn_dwell(model.burn, self.time_since(self.opened))
+        colors = tuple(s.comparison_color or quota_shade(s.letter or model.letter, s.slot, s.points[-1][1] if s.points else None,
                                   s.pooled if s.letter else pooled(model))
                        for s in chart.series) if chart else ()
         sprite = burn_sprite(chart, colors, scale)
         left, top = round(at(PAD - 6)), round(at(chart_top(model, field_h)))
         label = round((CHART_LABEL + chart_extra(chart)) * scale)
+        if model.burn and model.burn.options:
+            top += round(CHART_TABS * scale)
+            if focused:
+                # The period buttons and time/value readout replace the legend.
+                frame.alpha_composite(sprite.crop((0, label, sprite.width, sprite.height)), (left, top + label))
+            self._draw_tabs(frame, model.burn, focused, top - round(CHART_TABS*scale), scale, at)
+            if focused:
+                return
         progress = self.chart_progress
         if progress >= 1:
             frame.alpha_composite(sprite, (left, top))
@@ -1347,6 +1530,8 @@ LONE_TAG_ROOM = 112       # legend space kept for the tag of the one source in u
 def _axis_values(pairs) -> list[list[float]]:
     """Values the %-axis is fitted to, from (series, history) pairs: the
     sources in use, or every source when none is."""
+    if any(series.companion or series.background for series, _ in pairs):
+        return [[value for _, value in history] for _, history in pairs]
     live = [history for series, history in pairs if not series.idle]
     return [[value for _, value in history] for history in (live or [history for _, history in pairs])]
 
@@ -1461,6 +1646,22 @@ def burn_span(curves, now: float, previous: int | None = None) -> int:
     return best
 
 
+def cursor_level(chart: BurnChart, stamp: float) -> float | None:
+    """Intersect the cursor with the drawn path, even across a long flat
+    interval. At a vertical reset use the last point at that instant."""
+    history = burn_points(chart.series[0], chart)[0]
+    if not history or not history[0][0] <= stamp <= history[-1][0]:
+        return None
+    axis = burn_axis(chart)
+    index = next(i for i in reversed(range(len(history))) if history[i][0] <= stamp)
+    at, value = history[index]
+    if at == stamp:
+        return axis.position(value)
+    end, after = history[index + 1]
+    fraction = (stamp-at)/(end-at)
+    return axis.position(value) * (1-fraction) + axis.position(after) * fraction
+
+
 def burn_points(series: BurnSeries, chart: BurnChart) -> tuple[list[tuple[float, float]], list[tuple[float, float]], float | None]:
     """(history, projection, exhausts_at) of one series in data space. The
     history enters at the left edge at the level it had then; the projection
@@ -1468,13 +1669,13 @@ def burn_points(series: BurnSeries, chart: BurnChart) -> tuple[list[tuple[float,
     window resets, or the view ends."""
     history = [(t, max(0.0, min(100.0, r))) for t, r in series.points if chart.start <= t <= chart.end]
     earlier = [(t, max(0.0, min(100.0, r))) for t, r in series.points if t < chart.start]
-    if earlier and (not history or history[0][0] > chart.start):
+    if earlier and history and history[0][0] > chart.start:
         t0, r0 = earlier[-1]
         if history:
             t1, r1 = history[0]
             r0 = r0 + (r1 - r0) * (chart.start - t0) / max(1e-9, t1 - t0)
         history.insert(0, (chart.start, r0))
-    if not history or not series.rate or series.rate <= 0:
+    if series.idle or not history or not series.rate or series.rate <= 0:
         return history, [], None
     t0, r0 = history[-1]            # from the last reading, so no gap opens before "now"
     exhausts = t0 + r0 / series.rate * 3600
@@ -1613,6 +1814,8 @@ def short_label(label: str) -> str:
 
 
 def chart_extra(chart: BurnChart | None) -> float:
+    if chart and any(s.companion or s.background for s in chart.series):
+        return 0  # comparison replaces the legend with tabs and a readout
     legend = burn_legend(chart)
     return legend[-1][2] * CHART_LABEL if legend else 0
 
@@ -1634,7 +1837,8 @@ def burn_sprite(chart: BurnChart | None, colors: tuple, scale: float) -> Image.I
     # Label row: a legend (one entry per line) and the next reset in view.
     single = len(chart.series) == 1
     last_x = 0
-    for index, start_x, legend_row, text in burn_legend(chart):
+    comparing = any(s.companion or s.background for s in chart.series)
+    for index, start_x, legend_row, text in (() if comparing else burn_legend(chart)):
         idle = chart.series[index].idle
         color = _with_alpha(colors[index], IDLE_ALPHA) if idle else colors[index]
         x, center_y = px(start_x), px(CHART_LABEL / 2 + 1 + legend_row * CHART_LABEL)
@@ -1667,7 +1871,7 @@ def burn_sprite(chart: BurnChart | None, colors: tuple, scale: float) -> Image.I
             draw.text((tag_right, row), tag, font=small, fill=MUTED_TEXT, anchor="rm")
 
     k = SUPERSAMPLE
-    left, top, right, bottom = 34, CHART_LABEL + extra + 4, CHART_WIDTH - 10, CHART_H + extra - 6 - CHART_AXIS
+    left, top, right, bottom = PLOT_LEFT, CHART_LABEL + extra + 4, PLOT_RIGHT, CHART_H + extra - 6 - CHART_AXIS
     big = Image.new("RGBA", (width * k, height * k), (0, 0, 0, 0))
     pen = ImageDraw.Draw(big)
     X = lambda t: (left + (right - left) * (t - chart.start) / span) * scale * k  # noqa: E731
@@ -1691,13 +1895,17 @@ def burn_sprite(chart: BurnChart | None, colors: tuple, scale: float) -> Image.I
             fill = Image.new("RGBA", big.size, tuple(color[:3]) + (0,))
             fill.putalpha(area)
             big.alpha_composite(fill)
-    for series, color, history, projection, _ in sorted(drawn, key=lambda item: not item[0].idle):
+    for series, color, history, projection, _ in sorted(drawn, key=lambda item: (not item[0].idle, item[0].companion)):
+        opacity = 85 if series.background else 215 if series.companion else IDLE_ALPHA if series.idle else 255
+        weight = 1.4 if series.companion else 1 if series.idle else 1.8
+        stroke = _with_alpha(color, opacity)
         if len(history) >= 2:
-            if series.idle:
-                pen.line([(X(t), Y(r)) for t, r in history], fill=_with_alpha(color, IDLE_ALPHA),
-                         width=max(1, round(scale * k)), joint="curve")
-            else:
-                pen.line([(X(t), Y(r)) for t, r in history], fill=color, width=max(2, round(1.6 * scale * k)), joint="curve")
+            pen.line([(X(t), Y(r)) for t, r in history], fill=stroke,
+                     width=max(1, round(weight * scale * k)), joint="curve")
+        if history and (not series.idle or series.companion or len(history) == 1):
+            x, y = X(history[-1][0]), Y(history[-1][1])
+            r = (1.8 if series.idle else 2.3) * scale * k
+            pen.ellipse((x-r, y-r, x+r, y+r), fill=stroke)
         if projection and not series.idle:
             _dashed_curve(pen, [(X(t), Y(r)) for t, r in burn_projection_curve(projection)],
                           _with_alpha(color, 200), max(2, round(1.3 * scale * k)), 5 * scale * k, 4 * scale * k)
@@ -1793,7 +2001,7 @@ def _trend(draw, x, cy, s, color, stroke):
     draw.polygon([(x + 11 * s, cy - 5 * s), (x + 12.5 * s, cy - 1.2 * s), (x + 8.6 * s, cy - 2.6 * s)], fill=color)
 
 
-PILL_TONES = {"stale": ((229, 168, 75, 46), (229, 168, 75, 255)), "error": ((226, 92, 92, 46), (226, 92, 92, 255)),
+PILL_TONES = {"low": ((229, 168, 75, 46), (247, 190, 95, 255)), "stale": ((229, 168, 75, 46), (229, 168, 75, 255)), "error": ((226, 92, 92, 46), (226, 92, 92, 255)),
               "paid": (PAID[:3] + (46,), PAID), "blocked": ((226, 92, 92, 46), (226, 92, 92, 255)),
               "idle": ((240, 238, 230, 20), SECONDARY_TEXT)}
 
@@ -2048,20 +2256,18 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
 
     y = METER_TOP + header_offset(model)
     label_font, small = ui_font(px(LABEL_FONT)), ui_font(px(SMALL_FONT))
-    columns = meter_columns(len(meters) + bool(daily), show_tps)
+    columns = meter_columns(len(meters) + bool(daily), bool(show_tps), bool(column_iq))
     labels = tuple(meters) + (((daily, "", ""),) if daily else ()) + (((show_tps, "", "tps"),) if show_tps else ())
     for (x, end), (label, reset, column_tone) in zip(columns, labels):
         draw.text((px(x), px(y)), label, font=label_font, fill=MUTED_TEXT, anchor="lt")
         if column_tone != "tps":
             if reset:
-                ink = {"active": accent(letter), "paid": PAID, "blocked": CLAY}.get(column_tone, MUTED_TEXT)
+                ink = {"active": accent(letter), "paid": PAID, "blocked": CLAY, "low": CLAY, "warning": CLAY}.get(column_tone, MUTED_TEXT)
                 face = ui_font(px(SMALL_FONT), "bold") if column_tone == "active" else small
                 draw.text((px(x), px(y + RESET_Y)), reset, font=face, fill=ink, anchor="lt")
     if column_iq:
         slot = spare_slot(len(meters) + bool(daily), show_tps)
         if slot:
-            # Same label and figure as the other columns, and no bar: the slot
-            # was the gap left so a single quota would not stretch.
             x, end = slot
             label, value, caption, unit = (tuple(column_iq) + ("",))[:4]
             draw.text((px(x), px(y)), label, font=label_font, fill=MUTED_TEXT, anchor="lt")

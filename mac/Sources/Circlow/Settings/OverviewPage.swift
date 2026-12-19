@@ -137,7 +137,7 @@ extension SourceQuota {
     var ringColumns: [QuotaColumn] {
         rows.map { row in
             QuotaColumn(label: row.label, name: row.label, resetAt: row.resetAt, value: row.value,
-                        fraction: row.fraction, color: row.warn ? "#F2BE5C" : shade(row.id))
+                        fraction: row.fraction, color: row.warn ? "#F2BE5C" : shade(row.id), tone: row.tone)
         }
     }
 }
@@ -229,9 +229,11 @@ struct RowReading: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 6)
-                PaceNote(value: row.fraction, resetAt: row.resetAt, windowSeconds: row.windowSeconds, size: compact ? 10.5 : 11)
-                    .lineLimit(1)
-                    .fixedSize()
+                if row.tone.isEmpty {
+                    PaceNote(value: row.fraction, resetAt: row.resetAt, windowSeconds: row.windowSeconds, size: compact ? 10.5 : 11)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
                 Text(row.value)
                     .font(.digits(compact ? 14 : 18))
                     .foregroundStyle(row.warn ? Palette.warning : Palette.text)
@@ -239,9 +241,11 @@ struct RowReading: View {
             }
             if let fraction = row.fraction {
                 BarTrack(value: grown ? fraction : 0, color: row.warn ? Palette.warning : color,
-                         resetAt: row.resetAt, windowSeconds: row.windowSeconds)
+                         resetAt: row.resetAt, windowSeconds: row.windowSeconds, balanceOnly: !row.tone.isEmpty)
                     .animation(.spring(duration: 0.9, bounce: 0.12), value: grown)
             }
         }
+        .saturation(row.tone == "muted" ? 0 : 1)
+        .opacity(row.tone == "muted" ? 0.55 : 1)
     }
 }

@@ -124,8 +124,10 @@ class PanelTest(unittest.TestCase):
         self.assertTrue(view["bubbles"][0]["color"].startswith("#"))
 
     def test_codex_reset_notice_needs_half_a_chance(self):
-        low = mac_engine.panel_view(self.model(banner="Codex 重置 49%", banner_alert="官方预告"), 1000.0)
+        low = mac_engine.panel_view(self.model(banner="Codex 重置 49%"), 1000.0)
         self.assertEqual((low["banner"], low["banner_alert"]), ("", ""))
+        notice = "Codex 12/20 08:00 前重置"
+        self.assertEqual(mac_engine.panel_banner(notice, "官方预告"), (notice, "官方预告"))
         high = mac_engine.panel_view(self.model(banner="Codex 重置 50%"), 1000.0)
         self.assertEqual(high["banner"], "Codex 重置 50%")
         self.assertEqual(mac_engine.panel_view(self.model(banner="Codex 重置 —"), 1000.0)["banner"], "")

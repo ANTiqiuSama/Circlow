@@ -43,25 +43,59 @@ struct PanelChartView: View {
     /// than the card in the panel (as LumaCenter's).
     var well: Color = .white.opacity(0.05)
 
+    var provider = ""
     @LocalState private var settled = false
+    @Namespace private var highlight
+    @LocalState private var selection: String?
+    @LocalState private var selectedGroup = ""
+    @LocalState private var switched = false
+    private var animate: Bool { !reduceMotion && DevHooks.snapshotDir == nil }
+    @LocalState private var sampleX: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The well's inner width (the panel's content minus the well's padding).
     static let width = PanelMetrics.width - 36 - 24
     static let plotHeight: CGFloat = 78
 
     var body: some View {
-        let lines = chart.map { $0.series.filter { !$0.points.isEmpty } } ?? []
+        let key = selection ?? chart?.preferred(provider) ?? ""
+        let fallback = chart?.series.first { !selectedGroup.isEmpty && $0.group == selectedGroup }?.key ?? ""
+        let selected = chart?.inspected(key) ?? chart?.inspected(fallback)
+        let lines: [ChartSeries] = if let chart, let selected {
+            chart.comparison(selected)
+        } else {
+            chart?.series.filter { !$0.points.isEmpty } ?? []
+        }
         VStack(alignment: .leading, spacing: 6) {
-            header(lines)
+            if let chart, !chart.options.isEmpty {
+                models(chart, selected: selected)
+            }
+            if let chart, let selected {
+                periods(chart, selected: selected)
+            } else {
+                header(lines)
+            }
             if let chart, !lines.isEmpty {
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: settled)) { context in
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: settled || reduceMotion || selected != nil)) { context in
                     let base = Burn.View(start: chart.start, end: chart.end, now: chart.now)
-                    let view = Burn.dwell(base, rested: context.date.timeIntervalSince(opened), lines: lines)
-                    if glow {
-                        GlowBurnPlot(lines: lines, view: view, filled: filled, panelFill: panelFill)
-                    } else {
-                        BurnPlot(lines: lines, view: view)
+                    let view = selected != nil ? Burn.comparisonView(base, options: chart.options)
+                        : reduceMotion ? base : Burn.dwell(base, rested: context.date.timeIntervalSince(opened), lines: lines)
+                    // Cross-fade whole plots. Each plot keeps its own axes
+                    // and local endpoint positions throughout the transition.
+                    ZStack {
+                        Group {
+                            if glow {
+                                GlowBurnPlot(lines: lines, view: view, filled: filled, panelFill: panelFill,
+                                             inspecting: selected != nil, immediate: switched, sampleX: $sampleX)
+                            } else {
+                                BurnPlot(lines: lines, view: view)
+                            }
+                        }
+                        .compositingGroup()
+                        .id(selected?.key ?? "")
+                        .transition(.opacity)
                     }
+                    .animation(animate ? .smooth(duration: 0.24) : nil, value: selected?.key)
                 }
                 .frame(minHeight: wellHeight == nil ? plotHeight : 40, idealHeight: plotHeight,
                        maxHeight: wellHeight == nil ? plotHeight : .infinity)
@@ -76,8 +110,93 @@ struct PanelChartView: View {
             }
         }
         .padding(EdgeInsets(top: 8, leading: 12, bottom: 6, trailing: 12))
-        .frame(height: wellHeight, alignment: .top)
+        .frame(height: wellHeight.map { $0 + ((chart?.options.isEmpty ?? true) ? 0 : 27) }, alignment: .top)
         .background(well, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onAppear {
+            if selection == nil && !key.isEmpty {
+                selection = key
+                selectedGroup = selected?.group ?? ""
+            }
+        }
+        .onChange(of: chart?.options.map(\.key)) { _, keys in
+            if let selection, !selection.isEmpty, keys?.contains(selection) != true { choose(fallback) }
+        }
+    }
+
+    private func choose(_ key: String) {
+        guard selection != key else { return }
+        switched = true
+        selectedGroup = chart?.inspected(key)?.group ?? ""
+        selection = key
+        sampleX = nil
+    }
+
+    private func tab(_ label: String, key: String, on: Bool, tint: Color, period: Bool = false) -> some View {
+        Button { choose(key) } label: {
+            Text(label).font(.system(size: 10.5, weight: on ? .semibold : .medium))
+                .lineLimit(1).minimumScaleFactor(0.83)
+                .foregroundStyle(period ? tint : (on ? Palette.text : Palette.text2))
+                .monospacedDigit()
+                .padding(.horizontal, 5).frame(minWidth: period ? 80 : nil, minHeight: 21, maxHeight: 21)
+                .contentTransition(period ? .identity : .opacity)
+                .background {
+                    Capsule().fill(tint.opacity(0.04))
+                    if on {
+                        Capsule().fill(tint.opacity(0.21))
+                            .overlay(Capsule().strokeBorder(tint.opacity(0.20), lineWidth: 0.5))
+                            .matchedGeometryEffect(id: period ? "period" : "model", in: highlight)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay {
+            if panelFill && DevHooks.snapshotDir == nil {
+                FirstClickTarget(action: { choose(key) }, hover: { _ in })
+            }
+        }
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func models(_ chart: PanelChart, selected: ChartSeries?) -> some View {
+        HStack(spacing: 3) {
+            tab("全部", key: "", on: selected == nil, tint: .white)
+            ForEach(chart.choices(selected: selected?.key ?? ""), id: \.group) { item in
+                tab(item.group, key: item.key, on: item.key == selected?.key, tint: .hex(item.color))
+                    .help("查看 \(item.group) 的额度曲线")
+            }
+            Spacer(minLength: 0)
+        }
+        .animation(animate ? Motion.slide : nil, value: selected?.group)
+    }
+
+    private func periods(_ chart: PanelChart, selected: ChartSeries) -> some View {
+        let periods = chart.options.filter { $0.group == selected.group }
+        let now = chart.now
+        let time = Burn.cursorTime(selected, now: now, fraction: sampleX)
+        return HStack(spacing: 4) {
+            // Keep the same label view for a matching period across
+            // model switches so old and new digits never overlap.
+            ForEach(periods, id: \.period) { item in
+                tab(readout(item, at: time), key: item.key, on: item.key == selected.key,
+                    tint: .hex(periods.count > 1 ? item.comparisonColor : item.color), period: true)
+            }
+            Spacer(minLength: 2)
+            if let time {
+                Text((selected.stale ? "旧数据 · " : "") + Burn.clock(time, now: now))
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(Color.hex(periods.count > 1 ? selected.comparisonColor : selected.color)).lineLimit(1)
+                    .contentTransition(.opacity)
+            }
+        }
+        .animation(animate ? Motion.slide : nil, value: selected.key)
+    }
+
+    private func readout(_ item: ChartSeries, at time: Double?) -> String {
+        guard let time, let point = item.points.last(where: { $0.time <= time }) else { return item.period + "  —" }
+        let value = point.value > 0 && point.value < 0.1 ? "<0.1" :
+            point.value.formatted(.number.precision(.fractionLength(0...1)))
+        return item.period + "  " + value + "%"
     }
 
     private struct TaskKey: Equatable {
@@ -177,7 +296,7 @@ private struct BurnPlot: View {
         let drawn = lines.map { (line: $0, points: Burn.points($0, in: view)) }
         let fitted = Burn.axisValues(drawn.map { ($0.line, $0.points.history) })
         let axis = view.axis ?? Burn.scale(fitted)
-        let ticks = Burn.ticks(axis, values: fitted.flatMap { $0 })
+        let ticks = Burn.ticks(axis, values: view.comparing ? [] : fitted.flatMap { $0 })
         func X(_ t: Double) -> CGFloat { left + (right - left) * CGFloat((t - view.start) / span) }
         func Y(_ r: Double) -> CGFloat { top + (bottom - top) * CGFloat(axis.position(r)) }
 
@@ -326,11 +445,17 @@ private struct GlowBurnPlot: View {
     let view: Burn.View
     var filled = true
     var panelFill = false
-    @LocalState private var drawn = false
+    var inspecting: Bool
+    var immediate: Bool
+    @Binding var sampleX: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @LocalState private var revealed = false
+    private var drawn: Bool { inspecting || immediate || revealed || reduceMotion || DevHooks.snapshotDir != nil }
     @LocalState private var pointer: CGPoint?
 
     private struct Drawn: Identifiable {
-        var id: Int
+        var id: String { line.key }
+        var order: Int
         var line: ChartSeries
         var history: [CGPoint]
         var projection: [CGPoint]
@@ -341,53 +466,72 @@ private struct GlowBurnPlot: View {
         GeometryReader { geo in
             let right = geo.size.width - 30, top: CGFloat = 5, bottom = geo.size.height - BurnPlot.axisRow
             let items = layout(right: right, top: top, bottom: bottom)
-            let lit = pointer.flatMap { nearest(items, to: $0) }
+            let lit = inspecting ? nil : pointer.flatMap { nearest(items, to: $0) }
             ZStack(alignment: .topLeading) {
                 BurnPlot(lines: lines, view: view, axesOnly: true)
                 ForEach(Array(items.reversed())) { item in
                     lineView(item, lit: lit, bottom: bottom, right: right)
-                        .zIndex(item.id == lit ? 1 : (item.line.idle ? -1 : 0))
+                        .zIndex(item.id == lit ? 1 : (item.line.background ? -2 : item.line.idle ? -1 : 0))
                 }
-                if let pointer, let lit, let item = items.first(where: { $0.id == lit }),
-                   let level = Self.level(item.history + item.projection, at: pointer.x) {
+                if items.allSatisfy({ $0.history.count < 2 }) {
+                    Text(items.isEmpty ? "近 5 小时暂无记录" : "正在积累用量记录")
+                        .font(.system(size: 11)).foregroundStyle(Palette.text3)
+                        .position(x: right / 2, y: bottom / 2)
+                }
+                if let pointer, let item = items.first(where: { $0.id == (inspecting ? lines.first?.key : lit) }),
+                   let level = Self.level(inspecting ? item.history : item.history + item.projection, at: pointer.x) {
+                    let x = pointer.x
                     let color = Color.hex(item.line.color)
                     Path { path in
-                        path.move(to: CGPoint(x: pointer.x, y: top))
-                        path.addLine(to: CGPoint(x: pointer.x, y: bottom))
+                        path.move(to: CGPoint(x: x, y: top))
+                        path.addLine(to: CGPoint(x: x, y: bottom))
                     }
                     .stroke(color.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
                     Circle().fill(color).frame(width: 7, height: 7)
                         .shadow(color: color, radius: 5)
-                        .position(x: pointer.x, y: level)
+                        .position(x: x, y: level)
+                        .zIndex(2)
                 }
                 Color.clear
                     .contentShape(Rectangle())
                     .frame(width: right, height: bottom)
                     .onContinuousHover { phase in
                         switch phase {
-                        case .active(let point): pointer = point
-                        case .ended: pointer = nil
+                        case .active(let point):
+                            pointer = point
+                            if inspecting { sampleX = point.x / max(1, right) }
+                        case .ended:
+                            pointer = nil
+                            sampleX = nil
                         }
                     }
             }
-            .animation(.smooth(duration: 0.22), value: lit)
+            // The pointer and data share one coordinate system. Never tween
+            // positions when the nearest line, axis, or provider changes.
+            .transaction { $0.animation = nil }
         }
         .task {
+            guard !drawn else { return }
             try? await Task.sleep(nanoseconds: 150_000_000)
-            drawn = true
+            if !Task.isCancelled { revealed = true }
         }
     }
 
     @ViewBuilder
-    private func lineView(_ item: Drawn, lit: Int?, bottom: CGFloat, right: CGFloat) -> some View {
+    private func lineView(_ item: Drawn, lit: String?, bottom: CGFloat, right: CGFloat) -> some View {
         let color = Color.hex(item.line.color)
-        let delay = 0.08 * Double(item.id)
+        let delay = 0.08 * Double(item.order)
         let focused = lit == item.id
         let dimmed = lit != nil && !focused
         if item.line.idle {
+            let alpha = item.line.companion ? 0.87 : (item.line.background ? 0.33 : Burn.idleAlpha * 0.7)
+            if (item.line.companion || item.history.count == 1), let end = item.history.last {
+                Circle().fill(color.opacity(alpha)).frame(width: 4, height: 4)
+                    .opacity(drawn ? 1 : 0).position(end)
+            }
             GlowLine(points: item.history)
                 .trim(from: 0, to: drawn ? 1 : 0)
-                .stroke(color.opacity(dimmed ? 0.12 : Burn.idleAlpha * 0.7), lineWidth: 1)
+                .stroke(color.opacity(dimmed ? 0.12 : alpha), lineWidth: item.line.companion ? 1.5 : 1)
                 .animation(.easeInOut(duration: 1.0).delay(delay), value: drawn)
         } else {
             if filled {
@@ -415,16 +559,19 @@ private struct GlowBurnPlot: View {
                 // Where it runs out: a ring on the floor, in its colour.
                 Circle().strokeBorder(color.opacity(dimmed ? 0.25 : 0.85), lineWidth: 1.4)
                     .frame(width: 8, height: 8)
-                    .position(exhausts)
                     .opacity(drawn ? 1 : 0)
                     .animation(.easeOut(duration: 0.4).delay(delay + 1.3), value: drawn)
+                    .position(exhausts)
             }
             if let end = item.history.last {
-                PulseDot(color: color, live: !dimmed)
-                    .position(end)
+                // Scale the 14 pt glyph about its own centre. A positioned
+                // view occupies the whole plot, so scaling it moves the dot.
+                PulseDot(color: color, live: !dimmed && !reduceMotion)
+                    .frame(width: 14, height: 14)
                     .opacity(drawn ? (dimmed ? 0.4 : 1) : 0)
                     .scaleEffect(drawn ? 1 : 0.2)
                     .animation(.spring(response: 0.45, dampingFraction: 0.6).delay(delay + 0.95), value: drawn)
+                    .position(end)
             }
         }
     }
@@ -437,11 +584,11 @@ private struct GlowBurnPlot: View {
         func X(_ t: Double) -> CGFloat { right * CGFloat((t - view.start) / span) }
         func Y(_ r: Double) -> CGFloat { top + (bottom - top) * CGFloat(axis.position(r)) }
         return pieces.enumerated().compactMap { index, piece in
-            guard piece.points.history.count >= 2 else { return nil }
+            guard !piece.points.history.isEmpty, let last = piece.line.points.last, last.time >= view.start else { return nil }
             let exhausts = piece.points.exhausts.flatMap { at in
                 view.start <= at && at <= view.end ? CGPoint(x: X(at), y: Y(0)) : nil
             }
-            return Drawn(id: index, line: piece.line,
+            return Drawn(order: index, line: piece.line,
                          history: piece.points.history.map { CGPoint(x: X($0.time), y: Y($0.value)) },
                          projection: Burn.curve(piece.points.projection).map { CGPoint(x: X($0.time), y: Y($0.value)) },
                          exhausts: exhausts)
@@ -449,8 +596,8 @@ private struct GlowBurnPlot: View {
     }
 
     /// The line in use nearest the pointer, within reach.
-    private func nearest(_ items: [Drawn], to point: CGPoint) -> Int? {
-        var best: (Int, CGFloat)?
+    private func nearest(_ items: [Drawn], to point: CGPoint) -> String? {
+        var best: (String, CGFloat)?
         for item in items where !item.line.idle {
             guard let level = Self.level(item.history + item.projection, at: point.x) else { continue }
             let distance = abs(level - point.y)
@@ -462,6 +609,9 @@ private struct GlowBurnPlot: View {
     /// The line's height at `x`, or nil outside it.
     private static func level(_ points: [CGPoint], at x: CGFloat) -> CGFloat? {
         guard let first = points.first, let last = points.last, first.x <= x, x <= last.x else { return nil }
+        // A vertical reset has two heights at one instant. The readout
+        // and the dot both select the post-reset sample.
+        if let exact = points.last(where: { abs($0.x - x) < 0.00001 }) { return exact.y }
         for (a, b) in zip(points, points.dropFirst()) where x <= b.x {
             let t = b.x > a.x ? (x - a.x) / (b.x - a.x) : 0
             return a.y + (b.y - a.y) * t
@@ -478,16 +628,19 @@ private struct PulseDot: View {
 
     var body: some View {
         ZStack {
-            Circle().stroke(color.opacity(0.7), lineWidth: 1)
-                .frame(width: 14, height: 14)
-                .scaleEffect(pulse ? 1.7 : 0.5)
-                .opacity(live ? (pulse ? 0 : 0.9) : 0)
+            if live {
+                Circle().stroke(color.opacity(0.7), lineWidth: 1)
+                    .frame(width: 14, height: 14)
+                    .scaleEffect(pulse ? 1.7 : 0.5)
+                    .opacity(pulse ? 0 : 0.9)
+                    .onAppear {
+                        pulse = false
+                        withAnimation(.easeOut(duration: 1.8).repeatForever(autoreverses: false)) { pulse = true }
+                    }
+            }
             Circle().fill(Palette.surface).frame(width: 9, height: 9)
             Circle().fill(color).frame(width: 5.5, height: 5.5)
                 .shadow(color: color, radius: 3)
-        }
-        .onAppear {
-            withAnimation(.easeOut(duration: 1.8).repeatForever(autoreverses: false)) { pulse = true }
         }
     }
 }
@@ -522,6 +675,14 @@ private struct GlowArea: Shape {
 // MARK: The maths (agent_panel.py, burn_*)
 
 enum Burn {
+    /// Stay under the pointer even on a plateau with two distant readings.
+    /// Labels use the latest observation at or before that time.
+    static func cursorTime(_ line: ChartSeries, now: Double, fraction: CGFloat?) -> Double? {
+        guard let fraction else { return line.points.last?.time }
+        let back = 300.0 * 60
+        return min(now, now - back + Double(fraction) * (back + future(back)))
+    }
+
     struct Point: Equatable {
         var time: Double
         var value: Double
@@ -534,6 +695,16 @@ enum Burn {
         var end: Double
         var now: Double
         var axis: Scale?
+        var comparing = false
+    }
+
+    /// Keep background positions and tick labels stable as the selection
+    /// changes. Only the highlighted curves need to fade.
+    static func comparisonView(_ base: View, options: [ChartSeries]) -> View {
+        var result = view(base, minutes: 300)
+        result.axis = scale(options.map { points($0, in: result).history.map(\.value) })
+        result.comparing = true
+        return result
     }
 
     /// Remaining-% axis: `top` at the upper edge, 0% always at the baseline;
@@ -626,7 +797,7 @@ enum Burn {
     static func points(_ line: ChartSeries, in view: View) -> (history: [Point], projection: [Point], exhausts: Double?) {
         let all = line.points.map { Point(time: $0.time, value: max(0, min(100, $0.value))) }
         var history = all.filter { view.start <= $0.time && $0.time <= view.end }
-        if let earlier = all.last(where: { $0.time < view.start }), history.first.map({ $0.time > view.start }) ?? true {
+        if !history.isEmpty, let earlier = all.last(where: { $0.time < view.start }), history.first.map({ $0.time > view.start }) ?? true {
             var value = earlier.value
             if let next = history.first {
                 value += (next.value - earlier.value) * (view.start - earlier.time) / max(1e-9, next.time - earlier.time)
@@ -654,6 +825,9 @@ enum Burn {
 
     /// The values the axis fits: the sources in use, or every source when none is.
     static func axisValues(_ pairs: [(ChartSeries, [Point])]) -> [[Double]] {
+        if pairs.contains(where: { $0.0.companion || $0.0.background }) {
+            return pairs.map { $0.1.map(\.value) }
+        }
         let live = pairs.filter { !$0.0.idle }.map { $0.1 }
         return (live.isEmpty ? pairs.map { $0.1 } : live).map { $0.map(\.value) }
     }
@@ -735,7 +909,7 @@ enum Burn {
     // Legend
 
     struct LegendEntry: Identifiable {
-        var id: Int
+        var id: String
         var row: Int
         var end: CGFloat
         var text: String
@@ -758,7 +932,7 @@ enum Burn {
         }
         var x: CGFloat = 0, row = 0
         var out: [LegendEntry] = []
-        for (index, line) in ranked {
+        for (_, line) in ranked {
             let text = single ? "\(line.label) · 剩余额度" : (line.idle ? shortLabel(line.label) : line.label)
             let width = measure(text, size: 10) + (single ? 0 : 8)
             let limit = row == 0 ? firstRow : rows
@@ -767,7 +941,7 @@ enum Burn {
                 x = 0
                 row += 1
             }
-            out.append(LegendEntry(id: index, row: row, end: x + width, text: text, color: line.color,
+            out.append(LegendEntry(id: line.key, row: row, end: x + width, text: text, color: line.color,
                                    dot: !single, idle: line.idle, muted: single || line.idle))
             x += width + 12
         }

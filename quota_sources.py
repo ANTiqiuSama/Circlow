@@ -260,6 +260,10 @@ def reconcile_codex_record(fresh: QuotaSnapshot, shown: QuotaSnapshot) -> bool:
     """
     if shown.stale or shown.error or switched(fresh, shown) or not shown.updated_at or not fresh.updated_at:
         return True
+    # Passive reads cannot confirm a plan change. A week in the primary
+    # slot is not a later 5 h reset. Wait for a direct read in either direction.
+    if shown.window_minutes and fresh.window_minutes and shown.window_minutes != fresh.window_minutes:
+        return False
     # A pre-reset stream can finish minutes after the new window began.
     # Never let it reinstate a retired window and trigger a second reset.
     for reset, incoming in ((shown.resets_at, fresh.resets_at),
@@ -496,7 +500,7 @@ def claude_newer(first: QuotaSnapshot, second: QuotaSnapshot) -> QuotaSnapshot:
                    **{name: getattr(weekly, name) for name in SECONDARY_FIELDS})
 
 
-def get_claude_quota() -> QuotaSnapshot:
+def get_claude_quota(*, cached_at: float | None = None) -> QuotaSnapshot:
     """The status line while a CLI session keeps it live, checked against
     `/usage`: at once on each new hover, every CLAUDE_HOVER_PROBE_GAP_SECONDS
     while hovered once the status line is CLAUDE_HOVER_FRESH_SECONDS old,
@@ -508,6 +512,11 @@ def get_claude_quota() -> QuotaSnapshot:
     native = _claude_native(report) if report else None
     if native is not None and (native.updated_at or 0.0) < ACCOUNT_SINCE.get("claude", 0.0):
         native = None                    # the account signed in to before
+    if native is not None and cached_at and (native.updated_at or 0) < cached_at:
+        # A restored cache can be newer than the last CLI status line.
+        # That line cannot confirm the cache, even within its 10 min TTL.
+        # Use the normal /usage path with its existing retry interval.
+        native = None
     watched, active = "claude" in WATCHED, "claude" in ACTIVE
     verify = _CLAUDE_PROBE.pop("verify", False)
     now = time.time()
@@ -704,7 +713,13 @@ def collect(providers, previous: dict[str, QuotaSnapshot] | None = None) -> dict
         return {}
     signed_in = {provider: follow_account(provider, previous.get(provider)) for provider in providers}
     with ThreadPoolExecutor(max_workers=len(providers), thread_name_prefix="quota") as pool:
-        futures = {provider: pool.submit(_reader(provider)) for provider in providers}
+        futures = {}
+        for provider in providers:
+            old = previous.get(provider)
+            kwargs = {}
+            if provider == "claude" and old and old.stale and old.updated_at:
+                kwargs["cached_at"] = old.updated_at
+            futures[provider] = pool.submit(_reader(provider), **kwargs)
     results = {}
     for provider, future in futures.items():
         try:

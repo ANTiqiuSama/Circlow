@@ -122,6 +122,25 @@ class SnapshotTests(unittest.TestCase):
         incoming = {"mac": record({"snapshots": {"codex": stale.to_dict()}})}
         self.assertEqual(sync_hub.merge_snapshots(incoming, "win", {"codex": reading()}, lambda *a: True), [])
 
+    def test_held_readings_are_never_broadcast_or_applied(self):
+        held = reading(at=2000)
+        held.held = True
+        self.assertEqual(sync_hub.snapshot_payload({"codex": held}), {})
+        incoming = {"win": record({"snapshots": {"codex": held.to_dict()}})}
+        self.assertEqual(sync_hub.merge_snapshots(incoming, "mac", {"codex": reading()}, lambda *a: True), [])
+
+    def test_both_limits_travel_together_even_if_panel_displays_only_week(self):
+        for src, dst in (("mac", "win"), ("win", "mac")):
+            snap = reading("claude", used=20, at=2000)
+            snap.secondary_window_minutes = 10080
+            snap.secondary_used_percent = 99
+            snap.secondary_remaining_percent = 1
+            snap.secondary_resets_at = 90200
+            incoming = {src: record({"snapshots": sync_hub.snapshot_payload({"claude": snap})})}
+            current = {"claude": reading("claude")}
+            self.assertEqual(sync_hub.merge_snapshots(incoming, dst, current, lambda *a: True), [("claude", snap)])
+            self.assertEqual(current["claude"], snap)
+
     def test_only_real_readings_are_shared(self):
         shared = sync_hub.snapshot_payload({"codex": reading(), "claude": reading("claude", error="读取失败"),
                                             "grok": None, "mimo": reading("mimo", at=0)})

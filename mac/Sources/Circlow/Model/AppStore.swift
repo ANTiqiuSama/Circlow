@@ -75,6 +75,16 @@ final class AppStore {
     /// The last panel model of every provider, so a panel reopens at once.
     private(set) var panels: [String: PanelModel] = [:]
 
+    @ObservationIgnored private var receivedPanelAt: [String: TimeInterval] = [:]
+
+    /// Reuse a very recent panel on a quick return, never a previous session's chart.
+    func preparePanel(_ key: String, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        if let at = receivedPanelAt[key], now - at > 2 {
+            panels.removeValue(forKey: key)
+            receivedPanelAt.removeValue(forKey: key)
+        }
+    }
+
     /// The settings sections last received.
     private(set) var settings = SettingsData()
     /// Replies to commands that carried an `id`.
@@ -95,9 +105,9 @@ final class AppStore {
         let itemsChanged = newItems != items
         if itemsChanged { items = newItems }
 
-        if let panel = j["panel"].model(PanelModel.self), !panel.provider.isEmpty,
-           panels[panel.provider] != panel {
-            panels[panel.provider] = panel
+        if let panel = j["panel"].model(PanelModel.self), !panel.provider.isEmpty {
+            receivedPanelAt[panel.provider] = ProcessInfo.processInfo.systemUptime
+            if panels[panel.provider] != panel { panels[panel.provider] = panel }
         }
 
         if j["settings"].isObject {

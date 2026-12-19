@@ -15,6 +15,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Iterable
 
+from quota_windows import pool_series as pool_window_series, planned_reset, quota_depleted, window_series
+
 HISTORY_PATH = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "Circlow" / "history.json"
 KEEP_SECONDS = 8 * 86400        # Longer than the longest (weekly) window.
 KEEP_SAMPLES = 2000             # Per window key; repeated readings are folded (see add), so this spans the week.
@@ -125,10 +127,6 @@ def same_window(a: int | None, b: int | None) -> bool:
     return abs(a - b) <= RESET_TOLERANCE
 
 
-def pool_window_series(provider: str, pool: dict, window: dict) -> str:
-    return f"{provider}:pool:{pool['key']}:{window.get('window_minutes') or window.get('bucket') or 'unknown'}"
-
-
 def current_window(samples: Iterable[Sample], resets_at: int | None) -> list[Sample]:
     """Samples belonging to the live window, cut at the last visible reset."""
     ordered = sorted(samples, key=lambda s: s.at)
@@ -193,7 +191,14 @@ def history_curve(samples: Iterable[Sample], floor: float, now: float,
     indices of the reset steps (to keep when thinning). An earlier window runs
     to its reset, where the line steps back up to 100%; a window of known
     length also starts at 100% from the moment it began."""
-    ordered = sorted((s for s in samples if floor <= s.at <= now), key=lambda s: s.at)
+    rows = sorted((s for s in samples if s.at <= now), key=lambda s: s.at)
+    ordered = [s for s in rows if s.at >= floor]
+    # Equal readings are folded to their first and last timestamps. Preserve
+    # that flat interval when the first one has scrolled out of the chart.
+    if ordered and ordered[0].at > floor and len(rows) > len(ordered):
+        previous, first = rows[-len(ordered)-1], ordered[0]
+        if previous.used == first.used and same_window(previous.resets_at, first.resets_at):
+            ordered.insert(0, Sample(floor, first.used, first.resets_at))
     segments: list[list[Sample]] = []
     for sample in ordered:
         last = segments[-1][-1] if segments else None
@@ -249,16 +254,18 @@ def day_pace(window: list[Sample], now: float) -> float | None:
 
 
 def forecast(samples: Iterable[Sample], now: float, remaining: float | None, resets_at: int | None,
-             window_minutes: int | None = None) -> Forecast:
+             window_minutes: int | None = None, *, deadline: float | None = None) -> Forecast:
     """When `remaining` runs out at the window's pace, against its reset.
     The pace is the last three hours' (a sustained burst can raise it) or,
     for windows of a day or more, the last day's average."""
+    cycle = resets_at
+    resets_at = planned_reset(cycle, deadline)
     if remaining is None:
         return Forecast("unknown", "额度未知，暂无法预测")
-    if remaining <= 0.5:
+    if quota_depleted(remaining):
         tail = f"，{duration_text(resets_at - now)}后重置" if resets_at and resets_at > now else ""
         return Forecast("danger", f"额度已用完{tail}", exhausts_at=now, before_reset=True)
-    window = current_window(samples, resets_at)
+    window = current_window(samples, cycle)
     if window_minutes and window_minutes >= DAY_PACE_MINUTES:
         rate = day_pace(window, now)
         if rate is not None:
@@ -311,7 +318,7 @@ SPARE_AHEAD = 36 * 3600         # a weekly reset this close with this much to sp
 SPARE_PERCENT = 20.0
 
 
-def outlook(windows: Iterable[tuple], now: float) -> tuple[str, str]:
+def outlook(windows: Iterable[tuple], now: float, *, deadline: float | None = None) -> tuple[str, str]:
     """One forecast line for a source's quota windows, each (label, Forecast,
     remaining %, resets_at, minutes), and its tone:
 
@@ -331,6 +338,9 @@ def outlook(windows: Iterable[tuple], now: float) -> tuple[str, str]:
                          key=lambda row: row[1].exhausts_at or now)
     if running_out:
         label, chosen = running_out[0][0], running_out[0][1]
+        if deadline and running_out[0][3] == deadline and chosen.exhausts_at and chosen.exhausts_at > now:
+            span = duration_text(chosen.exhausts_at - now)
+            return f"按近期用量，{name(label)}约 {span}后用完", chosen.tone
         return (chosen.text if single else f"{name(label)}：{chosen.text}"), chosen.tone
     known = [(row, left_at_reset(row[1], now, row[2], row[3])) for row in rows]
     known = [(row, left) for row, left in known if left is not None]
@@ -340,13 +350,15 @@ def outlook(windows: Iterable[tuple], now: float) -> tuple[str, str]:
             return "", "unknown"
         chosen = next((item for item in rest if item.tone != "unknown"), rest[0])
         return chosen.text, chosen.tone
-    (label, _chosen, _remaining, resets_at, minutes), left = min(known, key=lambda item: item[0][3])
+    (label, _chosen, _remaining, resets_at, minutes), left = min(known, key=lambda item: (item[0][3], item[1]))
     text = f"{name(label)} {duration_text(resets_at - now)}后重置，预计剩 {left:.0f}%"
     tone = "ok"
     if left <= LOW_SPARE_PERCENT:
         text, tone = f"{name(label)} {duration_text(resets_at - now)}后重置，到时可能接近用尽（约剩 {left:.0f}%）", "warn"
-    elif (minutes or 0) >= DAY_PACE_MINUTES and resets_at - now <= SPARE_AHEAD and left >= SPARE_PERCENT:
+    elif deadline is None and (minutes or 0) >= DAY_PACE_MINUTES and resets_at - now <= SPARE_AHEAD and left >= SPARE_PERCENT:
         text += "，可多用"
+    if deadline and resets_at == deadline:
+        text = f"按预告时间，{name(label)}预计剩 {left:.0f}%" if left > LOW_SPARE_PERCENT else f"到预告重置时，{name(label)}预计仅剩 {left:.0f}%"
     tight = [(other_label, other_left) for (other_label, _f, _r, other_reset, _m), other_left in known
              if other_reset != resets_at and other_left <= LOW_SPARE_PERCENT]
     for other_label, other_left in tight[:1]:
@@ -401,7 +413,9 @@ class QuotaHistory:
     def __init__(self, path: Path = HISTORY_PATH):
         self.path = path
         self.lock = Lock()
+        self.write_lock = Lock()
         self.series: dict[str, list[Sample]] = {}
+        self._ratios = {}
         self.dirty = False
         self.saved_at = -math.inf
         self._load()
@@ -417,8 +431,24 @@ class QuotaHistory:
                 self.series[name] = cleaned
                 if len(cleaned) != len(readings):
                     self.dirty = True
+            self._split_codex_history()
         except (OSError, ValueError, TypeError, KeyError, IndexError):
             self.series = {}
+
+    def _split_codex_history(self) -> None:
+        """Earlier builds wrote weekly-only plans into the 5 h series.
+        Only move cycles identifiable by a reset well beyond five hours.
+        Keep the entire cycle together, including its final five hours."""
+        rows = self.series.get("codex", [])
+        weeks = {s.resets_at for s in rows if s.resets_at and
+                 300 * 60 + RESET_TOLERANCE < s.resets_at - s.at <= 10080 * 60 + RESET_TOLERANCE}
+        if not weeks:
+            return
+        weekly = [s for s in rows if s.resets_at in weeks]
+        self.series["codex"] = [s for s in rows if s.resets_at not in weeks]
+        self.series["codex:weekly"] = sorted(weekly + self.series.get("codex:weekly", []),
+                                             key=lambda s: s.at)[-KEEP_SAMPLES:]
+        self.dirty = True
 
     @staticmethod
     def _without_false_claude_recoveries(name: str, readings: list[Sample]) -> list[Sample]:
@@ -442,7 +472,12 @@ class QuotaHistory:
     def save(self, force: bool = False, now: float | None = None) -> bool:
         """Write what changed, unless the last write was under
         HISTORY_SAVE_SECONDS ago (`force`: regardless). True when written."""
-        now = time.monotonic() if now is None else now
+        # Shutdown and account changes can force a write during a periodic
+        # save. Serialize both snapshotting and the atomic file replacement.
+        with self.write_lock:
+            return self._save(force, time.monotonic() if now is None else now)
+
+    def _save(self, force: bool, now: float) -> bool:
         with self.lock:
             if not self.dirty or (not force and now - self.saved_at < HISTORY_SAVE_SECONDS):
                 return False
@@ -464,8 +499,8 @@ class QuotaHistory:
             return False
         with self.lock:
             series = self.series.setdefault(name, [])
-            if series and abs(series[-1].at - at) < 1:
-                return False  # Same reading (e.g. stale value carried forward).
+            if series and abs(series[-1].at - at) < 1 and series[-1].used == used and same_window(series[-1].resets_at, resets_at):
+                return False
             sample = Sample(float(at), float(used), resets_at)
             if not _claude_window_possible(name, sample.at, resets_at):
                 return False
@@ -475,7 +510,9 @@ class QuotaHistory:
                 return False
             if name in CLAUDE_WINDOW_MINUTES and _back_to_reset_level(series, sample):
                 return False
-            if len(series) >= 2 and series[-1].at < at and all(
+            if series and series[-1].at == at:
+                series[-1] = sample
+            elif len(series) >= 2 and series[-1].at < at and all(
                     s.used == sample.used and same_window(s.resets_at, resets_at) for s in series[-2:]):
                 # A run of equal readings keeps its first and latest only: hovering
                 # reads every few seconds, and those repeats used to push the
@@ -489,30 +526,32 @@ class QuotaHistory:
             self.dirty = True
         return True
 
-    def clear(self, provider: str) -> None:
+    def clear(self, provider: str, *, aggregate_only: bool = False) -> None:
         """Discard an incompatible provider/pool history before recording a new scope."""
         with self.lock:
+            self._ratios.clear()
             for name in list(self.series):
-                if name == provider or name.startswith(provider + ":"):
+                if name == provider or (not aggregate_only and name.startswith(provider + ":")):
                     self.series.pop(name)
                     self.dirty = True
 
     def record(self, snapshot: Any) -> bool:
         """Store a fresh snapshot (stale or failed reads are ignored)."""
-        if getattr(snapshot, "stale", False) or getattr(snapshot, "error", None):
+        if getattr(snapshot, "stale", False) or getattr(snapshot, "held", False) or getattr(snapshot, "error", None):
             return False
-        changed = self.add(snapshot.provider, snapshot.updated_at, snapshot.used_percent, snapshot.resets_at)
+        primary = window_series(snapshot.provider, getattr(snapshot, "window_minutes", None))
+        changed = self.add(primary, snapshot.updated_at, snapshot.used_percent, snapshot.resets_at)
         if getattr(snapshot, "secondary_used_percent", None) is not None:
             changed |= self.add(f"{snapshot.provider}:secondary", snapshot.updated_at,
                                 snapshot.secondary_used_percent, snapshot.secondary_resets_at)
         for pool in getattr(snapshot, "pools", None) or []:
             # Independent model pools (Antigravity) each get their own series for the chart.
-            if pool.get("key") and pool.get("used_percent") is not None:
-                changed |= self.add(f"{snapshot.provider}:pool:{pool['key']}", snapshot.updated_at,
-                                    pool["used_percent"], pool.get("resets_at"))
-                for window in pool.get("windows") or []:
-                    changed |= self.add(pool_window_series(snapshot.provider, pool, window), snapshot.updated_at,
-                                        window.get("used_percent"), window.get("resets_at"))
+            for window in pool.get("windows") or (pool,):
+                used = window.get("used_percent")
+                if used is None and window.get("remaining_percent") is not None:
+                    used = 100 - window["remaining_percent"]
+                changed |= self.add(pool_window_series(snapshot.provider, pool, window), snapshot.updated_at,
+                                    used, window.get("resets_at"))
         return changed
 
     def samples(self, name: str) -> list[Sample]:
@@ -520,10 +559,62 @@ class QuotaHistory:
         with self.lock:
             return without_blips(self.series.get(name, []))
 
-    def forecast_for(self, snapshot: Any, now: float, secondary: bool = False) -> Forecast:
+    def week_per_short(self, short_key: str, weekly_key: str, short_reset, week_reset, now: float) -> float | None:
+        """Conservative weekly points per short point in the same model and week.
+
+        Flat runs are compacted independently, so compare only matched timestamps.
+        Each completed 5 h window votes once, regardless of the polling rate.
+        """
+        if not week_reset or week_reset <= now:
+            return None
+        key = (short_key, weekly_key)
+        with self.lock:
+            short = self.series.get(short_key)
+            week = self.series.get(weekly_key)
+            if not short or not week:
+                return None
+            # add() replaces each series list. Most panel frames read the same pair.
+            cached = self._ratios.get(key)
+            if (cached and cached[0] is short and cached[1] is week
+                    and cached[2:4] == (short_reset, week_reset) and now < cached[4]):
+                return cached[5]
+            # An early grant can refill a week without moving its deadline.
+            current = current_window((w for w in without_blips(week) if w.at <= now), week_reset)
+            pairs = {w.at: w.used for w in current}
+            cycles = {}
+            previous_reset = None
+            expire = week_reset
+            for s in without_blips(short):
+                end = s.resets_at
+                if not end or s.at not in pairs or s.at > end or end - s.at > 18000 + RESET_TOLERANCE:
+                    continue
+                if end > now:
+                    expire = min(expire, end)
+                    continue
+                if same_window(end, short_reset):
+                    continue
+                if not same_window(end, previous_reset):
+                    previous_reset = end
+                segment = cycles.setdefault(previous_reset, [])
+                weekly_used = pairs[s.at]
+                if segment and (s.used < segment[-1][0] - 1 or weekly_used < segment[-1][1] - 1):
+                    segment.clear()  # discontinuity, never measure consumption across it
+                segment.append((s.used, weekly_used))
+            ratios = []
+            for segment in cycles.values():
+                used = segment[-1][0] - segment[0][0]
+                weekly = segment[-1][1] - segment[0][1]
+                if used >= 15 and 0 <= weekly <= used:
+                    ratios.append(weekly / used)
+            # Lower quartile limits false positives from concurrent workloads.
+            value = sorted(ratios)[(len(ratios) - 1) // 4] if len(ratios) >= 3 else None
+            self._ratios[key] = (short, week, short_reset, week_reset, expire, value)
+            return value
+
+    def forecast_for(self, snapshot: Any, now: float, secondary: bool = False, *, deadline=None) -> Forecast:
         if secondary:
             return forecast(self.samples(f"{snapshot.provider}:secondary"), now,
                             snapshot.secondary_remaining_percent, snapshot.secondary_resets_at,
-                            snapshot.secondary_window_minutes)
-        return forecast(self.samples(snapshot.provider), now, snapshot.remaining_percent, snapshot.resets_at,
-                        snapshot.window_minutes)
+                            snapshot.secondary_window_minutes, deadline=deadline)
+        return forecast(self.samples(window_series(snapshot.provider, snapshot.window_minutes)), now, snapshot.remaining_percent, snapshot.resets_at,
+                        snapshot.window_minutes, deadline=deadline)

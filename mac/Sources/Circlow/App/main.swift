@@ -8,7 +8,7 @@ if CommandLine.arguments.contains("--smoke") {
     MainActor.assumeIsolated {
         NSApplication.shared.setActivationPolicy(.accessory)
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let ok = item.button != nil && engineStateSmoke()
+        let ok = item.button != nil && engineStateSmoke() && chartSmoke()
         NSStatusBar.system.removeStatusItem(item)
         print(ok ? "SwiftUI menu bar smoke passed" : "SwiftUI menu bar smoke failed")
         exit(ok ? 0 : 1)
@@ -35,6 +35,26 @@ private func engineStateSmoke() -> Bool {
     state.applyResult(JSON(any: ["id": retry, "ok": true]))
     state.disconnected(retry: 2)
     return state.commandWarning.isEmpty && state.results[retry]?.ok == true && state.pendingWrites.isEmpty
+}
+
+@MainActor
+private func chartSmoke() -> Bool {
+    let short: [String: Any] = ["key": "short", "group": "X", "period": "5h", "window_minutes": 300, "points": [[20000, 14]]]
+    let week: [String: Any] = ["key": "week", "group": "X", "period": "7d", "window_minutes": 10080,
+                               "points": [[19000, 0], [19000, 100], [20000, 98]], "idle": true, "rate": 5]
+    let chart = PanelChart(JSON(any: ["series": [short], "alternatives": [week], "order": ["week", "short"]]))
+    guard chart.options.map(\.key) == ["week", "short"], chart.choices(selected: "").first?.key == "short",
+          chart.choices(selected: "week").first?.key == "week", chart.inspected("missing") == nil,
+          let selected = chart.inspected("week"), !selected.idle, selected.rate == nil else { return false }
+    let comparison = chart.comparison(selected)
+    guard comparison.map(\.key) == ["week", "short"], comparison.last?.companion == true,
+          comparison.first?.color != comparison.last?.color else { return false }
+    let view = Burn.View(start: 21000, end: 25000, now: 24000)
+    let comparisonView = Burn.comparisonView(view, options: chart.options)
+    guard comparisonView.comparing, comparisonView.axis?.top == 100 else { return false }
+    let time = Burn.cursorTime(selected, now: 20000, fraction: 17500 / (18000 + Burn.future(18000)))
+    return time == 19500 && selected.points.last(where: { $0.time <= 19500 })?.value == 100
+        && Burn.points(selected, in: view).history.isEmpty
 }
 
 // Text selections are graphite, not system blue (this app's own defaults

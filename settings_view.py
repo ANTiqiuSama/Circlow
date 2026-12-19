@@ -11,6 +11,7 @@ from detail_card import MUTED_TEXT, SECONDARY_TEXT, TEXT, ui_font
 from forecast import Sample, current_window, duration_text, forecast, pace_text, time_left_share
 from pricing import money
 from quota_charts import detail_windows
+from quota_windows import percent_number, window_tones, planned_reset
 from icon_art import AMBER, CLAY, accent
 
 # Window palette (Tk wants hex).
@@ -39,7 +40,7 @@ def monitor_color(provider: str) -> str:
 
 
 def percent(value: float) -> str:
-    return f"{value:.1f}%".replace(".0%", "%")
+    return percent_number(value, 1) + "%"
 
 
 def mix(top, amount, base=CARD_RGB):
@@ -70,11 +71,13 @@ def countdown(timestamp: float | None, now: float | None = None) -> str:
     return f"{max(1, rest // 60)} 分钟后重置"
 
 
-def detail_quota_rows(snapshot, now: float) -> list[tuple[str, float | None, str, float | None]]:
+def detail_quota_rows(snapshot, now: float, deadline=None, history=None) -> list[tuple[str, float | None, str, float | None]]:
     """(title, remaining %, when it resets and how that compares with an even pace, share of the window's
     time still left 0..1, None when the reset is unknown)."""
     rows = []
-    for label, remaining, reset, minutes, _ in detail_windows(snapshot):
+    tones = window_tones(snapshot, now, history)
+    for label, remaining, regular, minutes, keys in detail_windows(snapshot, now):
+        reset = planned_reset(regular, deadline)
         if reset and reset > now:
             local = time.localtime(reset)
             day = time.strftime("%H:%M", local) if local[:3] == time.localtime(now)[:3] else time.strftime("%m/%d %H:%M", local)
@@ -85,8 +88,12 @@ def detail_quota_rows(snapshot, now: float) -> list[tuple[str, float | None, str
             reset_label = "重置尚未排定"
         else:
             reset_label = "重置时间未知"
-        share = time_left_share(reset, minutes, now)
-        rows.append((label, remaining, " · ".join(filter(None, (reset_label, pace_text(remaining, share)))), share))
+        tone = tones.get(keys[0])
+        share = None if deadline or tone == "muted" else time_left_share(reset, minutes, now)
+        note = "受周额度限制" if tone == "muted" else "低额度" if tone == "low" else pace_text(remaining, share)
+        if reset != regular:
+            reset_label = "按预告估算 · " + reset_label
+        rows.append((label, remaining, " · ".join(filter(None, (reset_label, note))), share))
     return rows
 
 
@@ -159,19 +166,23 @@ class QuotaTrend:
 
     @property
     def runs_out(self) -> bool:
-        return self.exhausts_at is not None and (self.remaining <= .5 or self.before_reset is True)
+        return self.exhausts_at is not None and (self.remaining <= 0 or self.before_reset is True)
 
 
 TREND_SECONDS = 1800
 
 
-def quota_trends(snapshots, history, names, now) -> list[QuotaTrend]:
+def quota_trends(snapshots, history, names, now, codex_deadline=None) -> list[QuotaTrend]:
     """Every window with a fresh reading, as the overview tiles read them."""
     out = []
     for provider, snapshot in snapshots.items():
         if snapshot.stale or snapshot.error or snapshot.held:
             continue
-        for slot, (label, remaining, reset, minutes, series) in enumerate(detail_windows(snapshot)):
+        tones = window_tones(snapshot, now, history)
+        deadline = codex_deadline if provider == "codex" else None
+        for slot, (label, remaining, reset, minutes, series) in enumerate(detail_windows(snapshot, now)):
+            if series and tones.get(series[0]) == "muted":
+                continue
             if remaining is None or (reset and reset <= now):
                 continue
             series = series[0] if series else None
@@ -180,11 +191,12 @@ def quota_trends(snapshots, history, names, now) -> list[QuotaTrend]:
                 samples = [*samples, Sample(snapshot.updated_at, 100 - remaining, reset)]
             window = current_window((sample for sample in samples if sample.at <= now), reset)
             recent = [sample for sample in window if now - TREND_SECONDS <= sample.at <= now]
-            prediction = forecast(recent, now, remaining, reset, minutes)
+            prediction = forecast(recent, now, remaining, reset, minutes, deadline=deadline)
             basis = "按近 30 分钟"
-            if prediction.rate_per_hour is None and remaining > .5:
-                prediction = forecast(window, now, remaining, reset, minutes)
+            if prediction.rate_per_hour is None and remaining > 0:
+                prediction = forecast(window, now, remaining, reset, minutes, deadline=deadline)
                 basis = "按已有用量"
+            reset = planned_reset(reset, deadline)
             out.append(QuotaTrend(
                 provider, slot, label, f"{names.get(provider, provider)} · {label}", float(remaining),
                 float(reset) if reset else None,
@@ -194,7 +206,7 @@ def quota_trends(snapshots, history, names, now) -> list[QuotaTrend]:
     return out
 
 
-def overview_metrics(snapshots, history, outputs, names, now, active=(), last=None) -> tuple[OverviewMetric, ...]:
+def overview_metrics(snapshots, history, outputs, names, now, active=(), last=None, codex_deadline=None) -> tuple[OverviewMetric, ...]:
     """Which agent is in use comes first; output and limit changes are separate
     signals. Forecasts use that limit's own history."""
     leaders = [(provider, amount) for provider, amount in outputs.items() if amount > 0]
@@ -216,7 +228,7 @@ def overview_metrics(snapshots, history, outputs, names, now, active=(), last=No
                              (f"{ago_text(now - when)} · " if when else "") + f"近 30 分钟 {tokens_text(amount)} tokens",
                              INK, provider)
 
-    trends = quota_trends(snapshots, history, names, now)
+    trends = quota_trends(snapshots, history, names, now, codex_deadline)
     # Every window with two readings in the 30 minutes: the biggest drop shows,
     # however small ("−0.4%"); none used reads "0%".
     drops = [(t.change, t.name, t.provider, t.first, t.last) for t in trends if t.change is not None]
@@ -232,32 +244,35 @@ def overview_metrics(snapshots, history, outputs, names, now, active=(), last=No
                               f"{name} · {percent(start)} → {percent(end)}", provider=provider)
     if runs:
         eta, name, provider, remaining, basis, paid = min(runs, key=lambda item: (item[-1], item[0]))
-        value = ("免费额度已用完" if paid else "额度已用完") if remaining <= .5 else f"约 {duration_text(eta - now)}后用完"
-        context = (f"{name} · 可用付费额度" if paid else name) if remaining <= .5 else f"{name} · {basis}"
-        focus = OverviewMetric("预计用尽" if remaining > .5 else "额度状态", value, context, WARN, provider)
+        value = ("免费额度已用完" if paid else "额度已用完") if remaining <= 0 else f"约 {duration_text(eta - now)}后用完"
+        context = (f"{name} · 可用付费额度" if paid else name) if remaining <= 0 else f"{name} · {basis}"
+        focus = OverviewMetric("预计用尽" if remaining > 0 else "额度状态", value, context, WARN, provider)
     elif resets:
         reset, name, provider = min(resets, key=lambda item: item[0])
         stamp = time.localtime(reset)
         value = time.strftime("%H:%M" if stamp[:3] == time.localtime(now)[:3] else "%m/%d %H:%M", stamp)
-        focus = OverviewMetric("下次重置", value, name, provider=provider)
+        label = "预告重置" if provider == "codex" and reset == codex_deadline else "下次重置"
+        focus = OverviewMetric(label, value, name, provider=provider)
     else:
         focus = OverviewMetric("额度状态", "—", "等待读取")
     return top, drop, focus
 
 
-def overview_summary(snapshots, history, events, now, keys):
+def overview_summary(snapshots, history, events, now, keys, codex_deadline=None):
     names = {key: PROVIDER_NAMES.get(key, key) for key in keys}
     recent = activity(events, now, 30, keys)
     last = last_output(events, keys, now)
     active = in_use(last, now)
-    metrics = overview_metrics(snapshots, history, dict(zip(keys, recent.totals)), names, now, active, last)
+    metrics = overview_metrics(snapshots, history, dict(zip(keys, recent.totals)), names, now, active, last, codex_deadline)
     return names, active, metrics
 
 
-def overview_source_note(snapshot, working: bool) -> tuple[str, bool]:
+def overview_source_note(snapshot, working: bool, now=None) -> tuple[str, bool]:
     warning = ("待核对" if snapshot.held else
                "缓存" if snapshot.stale and (snapshot.display_remaining is not None or snapshot.pools) else
                "读取失败" if snapshot.error and snapshot.error != "正在读取…" else "")
+    if not warning and "low" in window_tones(snapshot, time.time() if now is None else now).values():
+        warning = "部分低额度" if snapshot.pools and len(snapshot.pools) > 1 else "低额度"
     return " · ".join(filter(None, ("使用中" if working else "", warning))), bool(warning)
 
 
