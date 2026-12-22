@@ -145,7 +145,8 @@ def reset_plan(snapshot, windows, deadline, now, history, state):
     """Put the deadline in the quota heading. Keep the full notice and estimates
     for help and accessibility. The history still uses the real cycle.
     A reset card resets nothing by itself: its headings stay empty, which
-    leaves each column its usual countdown (to the card's last moment)."""
+    leaves each column its usual countdown, tagged 重置卡 where it runs to
+    the card's last moment (reset_watch.deadline_tag)."""
     if (not deadline or deadline <= now or not windows or not snapshot or snapshot.provider not in ("codex", "claude")
             or snapshot.stale or snapshot.held or snapshot.error or snapshot.pools
             or state not in (None, "near", "near_working")):

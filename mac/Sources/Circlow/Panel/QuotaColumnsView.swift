@@ -20,7 +20,7 @@ struct PanelTop: View {
             ForEach(readings) { reading in
                 ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
                               size: readings.count >= 3 ? 30 : 36, grown: grown,
-                              singleQuota: model.columns.count == 1 && !reading.auxiliary)
+                              namesWeek: model.columns.count == 1 && !reading.auxiliary && model.provider != "codex")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 1)
             }
@@ -204,7 +204,8 @@ struct ReadingColumn: View {
     let auxiliary: Bool
     let size: CGFloat
     let grown: Bool
-    let singleQuota: Bool
+    /// The source's only window, so a weekly one says so; Codex's shows the countdown alone.
+    let namesWeek: Bool
 
     /// Where the bar sits, as LumaCenter's: its lower edge level with the
     /// ring's (the readings sit 1 pt lower).
@@ -278,10 +279,11 @@ struct ReadingColumn: View {
     private func caption(now: Double) -> Text {
         if !column.planLabel.isEmpty { return Text(column.planLabel) }
         let countdown = column.resetAt.flatMap { ResetText.distance($0 - now) }
-        let name = column.name.isEmpty ? column.label : column.name
-        if column.tone == "muted" { return Text("\(name) · 受周额度限制") }
-        if column.tone == "low" || column.tone == "scheduled" { return Text(countdown.map { "\(name) · \($0)" } ?? name) }
-        let showName = (singleQuota && column.windowSeconds == 7 * 86400) || (column.note == column.name && !column.name.isEmpty)
+        let tagged = !column.tag.isEmpty
+        let name = tagged ? column.tag : column.name.isEmpty ? column.label : column.name
+        if column.tone == "muted" { return Text("\(column.name.isEmpty ? column.label : column.name) · 受周额度限制") }
+        if column.tone == "low" { return Text(countdown.map { "\(name) · \($0)" } ?? name) }
+        let showName = tagged || (namesWeek && column.windowSeconds == 7 * 86400) || (column.note == column.name && !column.name.isEmpty)
         let head = countdown.map { showName ? "\(name) · \($0)" : $0 } ?? name
         let note = column.note == column.name || column.note == column.label ? "" : column.note
         guard !note.isEmpty else { return Text(head) }

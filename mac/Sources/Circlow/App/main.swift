@@ -39,6 +39,10 @@ private func quotaPlanSmoke() -> Bool {
                                      "quota_reset": "23:50 前重置", "shared_reset": true]))
     guard both.sharedReset, both.quotaReset == "23:50 前重置",
           PanelTop.readings(both).map(\.column.planLabel) == ["5h", "每周"] else { return false }
+    let card = PanelModel(JSON(any: ["columns": [["label": "2天18小时", "name": "每周", "tag": "重置卡", "plan_label": "",
+                                                  "estimate": "重置时约剩 46%"]]]))
+    guard let held = PanelTop.readings(card).first?.column, held.tag == "重置卡", held.planLabel.isEmpty,
+          held.hasPlan else { return false }
     let legacy = PanelModel(JSON(any: ["columns": [["label": "3小时", "value": "48"]]]))
     return legacy.quotaReset.isEmpty && PanelTop.readings(legacy).first?.column.hasPlan == false
 }

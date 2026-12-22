@@ -49,9 +49,11 @@ class CardPageTests(unittest.TestCase):
             self.assertIsNone(cli_usage.parse_claude_card(text, READ), text)
 
     def test_the_figures_beside_it_are_read_as_before(self):
-        parsed = cli_usage.parse_claude_usage(PAGE.format(gap=" "))
+        with patch.object(cli_usage, "datetime", wraps=datetime) as clock:
+            clock.now.side_effect = lambda tz=None: READ
+            parsed = cli_usage.parse_claude_usage(PAGE.format(gap=" "))
         self.assertEqual((parsed["used_percent"], parsed["secondary_used_percent"]), (28.0, 13.0))
-        self.assertIn("reset_card_until", parsed)
+        self.assertEqual(parsed["reset_card_until"], CARD)
 
 
 class CardReadingTests(unittest.TestCase):
@@ -120,21 +122,31 @@ class CardPlanTests(PanelFixture, unittest.TestCase):
             model = self.tray.panel("claude")
             self.assertEqual(model.quota_resets, (SHORT, CARD))
             self.assertEqual(model.quota_tones, ("scheduled", "scheduled"))
-            self.assertEqual([title for title, *_ in model.header[5]], ["2小时", "2天23小时"])       # a countdown, not a date
+            self.assertEqual([title for title, *_ in model.header[5]], ["2小时", "重置卡 · 2天23小时"])
             self.assertFalse(model.quota_plan.shared)
             self.assertIn("重置卡", model.quota_plan.rows[1].hint)
             self.assertNotIn("官方预告", repr(model.quota_plan))
             wire = mac_engine.panel_view(model, NOW)
             self.assertEqual([column["reset_at"] for column in wire["columns"]], [SHORT, CARD])
-            self.assertEqual([column["plan_label"] for column in wire["columns"]], ["", ""])
+            self.assertEqual([(column["plan_label"], column["tag"]) for column in wire["columns"]], [("", ""), ("", "重置卡")])
         self.assertEqual(self.tray.snapshots["claude"].secondary_resets_at, WEEK)      # the account's own time stays
 
     def test_both_windows_count_down_to_a_card_that_ends_before_either(self, _clock):
         soon = NOW + 3600
         self.tray.snapshots["claude"] = claude(soon)
         model = self.tray.panel("claude")
-        self.assertEqual([title for title, *_ in model.header[5]], ["1小时", "1小时"])
+        self.assertEqual([title for title, *_ in model.header[5]], ["重置卡 · 1小时"] * 2)
         self.assertFalse(mac_engine.panel_view(model, NOW)["shared_reset"])
+
+    def test_the_tag_stays_when_the_week_is_used_up_and_goes_with_the_card(self, _clock):
+        for item, title in ((claude(week=0.0), "重置卡 · 2天23小时"), (claude(short=0.0), "重置卡 · 2天23小时"),
+                            (claude(0.0), "5天4小时")):
+            self.tray.snapshots["claude"] = item
+            self.assertEqual(self.tray.panel("claude").header[5][-1][0], title)
+
+    def test_the_macs_overview_names_the_card(self, _clock):
+        rows = next(s for s in mac_engine.overview_view(self.tray, NOW, 30, [], None)["sources"] if s["key"] == "claude")["rows"]
+        self.assertEqual([row["label"] for row in rows], ["5 小时", "每周 · 重置卡"])
 
     def test_menus_and_settings_name_the_card(self, _clock):
         item = self.tray.snapshots["claude"]

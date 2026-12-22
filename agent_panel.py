@@ -159,6 +159,7 @@ class PanelModel:
     plan_tokens: float | None = None             # MiMo: the account's tokens today, shown before its Credits; None when unknown
     quota_plan: QuotaPlan | None = None
     quota_slots: tuple = ()                      # per column: its colour's index (the pool's), else the column's own
+    quota_tags: tuple = ()                       # per column: what its countdown runs to when not its reset ("重置卡")
 
     def slot_of(self, column: int) -> int:
         return self.quota_slots[column] if column < len(self.quota_slots) else column
@@ -208,20 +209,20 @@ class PanelModel:
         """Static part of the panel (cached background). Quota figures, bars,
         TPS and the burn chart are drawn per frame; the reset line is cached here."""
         def title(slot, label):
+            if slot < len(self.quota_tags) and self.quota_tags[slot]:
+                return f"{self.quota_tags[slot]} · {label}"
             if self.quota_plan and slot < len(self.quota_plan.rows) and self.quota_plan.rows[slot].heading:
                 row = self.quota_plan.rows[slot]
                 if self.quota_plan.shared:
                     return f"{row.heading} · {self.quota_plan.notice}"
-                if (slot < len(self.quota_minutes) and self.quota_minutes[slot] == 10080
+                if (len(self.quota) > 1 and slot < len(self.quota_minutes) and self.quota_minutes[slot] == 10080
                         and not row.heading.startswith("每周")):
-                    period = "每周额度" if len(self.quota) == 1 else "每周"
-                    return f"{period} · {row.heading}"
+                    return f"每周 · {row.heading}"
                 return row.heading
             if (len(self.quota) == 1 and self.quota_names and self.quota_minutes
-                    and self.quota_minutes[0] == 10080 and self.provider != "gemini"
+                    and self.quota_minutes[0] == 10080 and self.provider not in ("gemini", "codex")
                     and self.quota_names[0] and self.quota_names[0] != label):
-                period = "每周额度" if self.provider == "codex" else self.quota_names[0]
-                return f"{period} · {label}"
+                return f"{self.quota_names[0]} · {label}"
             return label
         return (self.letter, self.title, self.status, self.status_tone, self.tokens_text,
                 tuple((title(slot, item[0]), item[2] if len(item) > 2 else "", self.tone_of(slot))

@@ -97,7 +97,9 @@ empty string, empty list and null.
     // windows and skips muted ones. Low, muted and scheduled bars show remaining balance directly.
     // For an announced automatic Codex reset, or Claude's dated reset card, reset_at uses the earlier of the
     // account reset and the announcement deadline. This does not change history.
-    // plan_label replaces the usual caption (empty for a reset card: the countdown stays). With a shared reset it names the window instead.
+    // plan_label replaces the usual caption (empty for a reset card: the countdown stays).
+    // tag: "重置卡" when the countdown runs to a reset card's last moment; it stands before the countdown.
+    // With a shared reset it names the window instead.
     // Only estimate_short is printed beside the amount. A missing string leaves no extra space.
     // plan_hint and estimate provide full hover and accessibility text. estimate_first marks
     // only the earliest projected runout, independent of the low balance threshold.

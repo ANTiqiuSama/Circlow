@@ -125,7 +125,8 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.assertEqual(model.quota_names, ("每周",))
         self.assertEqual(model.quota_resets, (NOW+3600,))
         self.assertEqual(model.quota_tones, ("scheduled",))
-        self.assertTrue(model.header[5][0][0].startswith("每周额度 · "))
+        self.assertTrue(model.header[5][0][0].endswith("前重置"))
+        self.assertNotIn("每周", model.header[5][0][0])                 # its only window: the time alone
         self.assertEqual([s["tone"] for s in mac_engine.panel_view(model, NOW)["columns"]], ["scheduled"])
         self.assertEqual([w[0] for w in self.tray.window_outlooks("codex", NOW)], ["每周"])
         self.assertEqual(len(mac_menu.quota_rows(item, NOW, history=self.history)), 1)

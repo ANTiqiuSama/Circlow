@@ -117,7 +117,7 @@ class PlanReadingTests(unittest.TestCase):
             self.assertEqual(view["forecast"], "" if item.stale else model.forecast)
             scene = panel.Scene()
             scene.set_model(model, 0)
-            self.assertIn("每周额度 · " + reset_distance(item.resets_at, NOW), render(scene, 1))
+            self.assertIn(reset_distance(item.resets_at, NOW), render(scene, 1))
 
     def test_windows_compares_rounded_tps_even_while_the_counter_is_animating(self):
         model = card(WEEK)
@@ -135,7 +135,7 @@ class PlanReadingTests(unittest.TestCase):
                 scene = panel.Scene()
                 scene.set_model(model, 0)
                 words = render(scene, scale)
-                self.assertEqual(len(words["每周额度 · 明天 00:30 前重置"]), 1)
+                self.assertEqual(len(words["明天 00:30 前重置"]), 1)
                 self.assertIn(model.forecast, words)
                 ((box, ink),) = words["今天 23:50 左右用完"]
                 self.assertEqual(ink, panel.AMBER)

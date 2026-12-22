@@ -343,6 +343,15 @@ def by_card(provider: str) -> bool:
     return provider == "claude"
 
 
+CARD_TAG = "重置卡"
+
+
+def deadline_tag(provider: str, reset: float | None, deadline: float | None) -> str:
+    """What names a window whose time is a reset card's last moment, so its
+    countdown is not taken for the regular reset; "" for any other."""
+    return CARD_TAG if by_card(provider) and deadline and reset == deadline else ""
+
+
 def planning_deadline(tray, provider: str, now: float) -> float | None:
     """Forecast against an announced automatic reset or Claude's dated reset
     card, never a probability or a grant without a date."""

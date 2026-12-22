@@ -26,7 +26,7 @@ import time
 import app_identity
 from providers import tray_positions
 from quota_windows import percent_number, window_tones, planned_reset
-from reset_watch import planning_deadline
+from reset_watch import deadline_tag, planning_deadline
 
 PROTOCOL = 1
 EXIT_RUNNING = 3                     # another copy of 环流 holds the instance lock
@@ -241,7 +241,8 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
                         "window_seconds": window_seconds(model.quota_minutes[slot] if slot < len(model.quota_minutes) else None),
                         "value": value, "unit": unit, "fraction": fraction, "note": note,
                         "color": hex_rgb(window_shade(model.letter, slot, remaining, pooled)),
-                        "tone": model.tone_of(slot)})
+                        "tone": model.tone_of(slot),
+                        "tag": model.quota_tags[slot] if slot < len(model.quota_tags) else ""})
         plan = model.quota_plan
         if plan and slot < len(plan.rows):
             row = plan.rows[slot]
@@ -332,7 +333,7 @@ def overview_view(tray, now: float, minutes: int, events, daily) -> dict:
         note, warning = view.overview_source_note(snapshot, working, now)
         tones = window_tones(snapshot, now, getattr(tray, "history", None))
         due = deadlines[key]
-        rows = [{"label": label, "value": "—" if remaining is None else view.percent(remaining),
+        rows = [{"label": " · ".join(filter(None, (label, deadline_tag(key, planned_reset(reset_at, due), due)))), "value": "—" if remaining is None else view.percent(remaining),
                  "fraction": None if remaining is None else max(0.0, min(1.0, remaining / 100)),
                  "warn": remaining is not None and remaining <= 25, "tone": tones.get(series[0], "scheduled" if due else ""),
                  "reset_at": future_time(planned_reset(reset_at, due), now), "window_seconds": window_seconds(minutes)}
