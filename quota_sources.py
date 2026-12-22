@@ -442,14 +442,6 @@ def _claude_probe_cached(gap: float = CLAUDE_PROBE_GAP_SECONDS) -> QuotaSnapshot
         cached = _CLAUDE_PROBE.get("snapshot")
         if cached is None or time.time() - _CLAUDE_PROBE["at"] >= gap:
             cached = _claude_probe()
-            before = _claude_last_good()
-            if cached.error is None and cached.reset_card_until == 0 and before is not None and before.reset_card_until:
-                # The page draws its notice on its own: one look without it does not spend the card.
-                if not _CLAUDE_PROBE.pop("card_kept", False):
-                    cached = replace(cached, reset_card_until=before.reset_card_until)
-                    _CLAUDE_PROBE["card_kept"] = True
-            elif cached.error is None:
-                _CLAUDE_PROBE.pop("card_kept", None)
             _CLAUDE_PROBE.update(snapshot=cached, at=time.time())
             if cached.error is None:
                 _CLAUDE_PROBE["good"] = cached
@@ -510,13 +502,15 @@ def claude_newer(first: QuotaSnapshot, second: QuotaSnapshot) -> QuotaSnapshot:
 
 
 def get_claude_quota(*, cached_at: float | None = None) -> QuotaSnapshot:
-    """Claude's quota, with the reset card of the last `/usage` page: the
-    status line does not mention it."""
+    """Claude's quota and its reset card: from the answer Claude Code keeps,
+    else as the last `/usage` page named it (the status line never does)."""
     snapshot = _read_claude_quota(cached_at=cached_at)
-    last = _claude_last_good()
-    if last is None or last.reset_card_until is None or snapshot.reset_card_until is not None:
-        return snapshot
-    return replace(snapshot, reset_card_until=last.reset_card_until)
+    card, last = accounts.claude_card(), _claude_last_good()
+    if card is None:
+        card = snapshot.reset_card_until
+    if card is None and last is not None:
+        card = last.reset_card_until
+    return snapshot if card == snapshot.reset_card_until else replace(snapshot, reset_card_until=card)
 
 
 def _read_claude_quota(*, cached_at: float | None = None) -> QuotaSnapshot:

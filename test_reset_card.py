@@ -5,6 +5,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+import accounts
 import cli_usage
 import mac_engine
 import mac_menu
@@ -45,7 +46,7 @@ class CardPageTests(unittest.TestCase):
         for text in ("", "Resets Dec 27, 8pm (Asia/Shanghai)", "2x usage until Jan 3 at 4 pm PT",
                      "Fable reset to use by Dec 24", "5-hour limit reset · next reset available Dec 24",
                      "a limit reset to use by Dec 20", "a limit reset to use by Smarch 24"):
-            self.assertEqual(cli_usage.parse_claude_card(text, READ), 0.0, text)
+            self.assertIsNone(cli_usage.parse_claude_card(text, READ), text)
 
     def test_the_figures_beside_it_are_read_as_before(self):
         parsed = cli_usage.parse_claude_usage(PAGE.format(gap=" "))
@@ -58,15 +59,30 @@ class CardReadingTests(unittest.TestCase):
         quota_sources._CLAUDE_PROBE.clear()
         self.addCleanup(quota_sources._CLAUDE_PROBE.clear)
 
-    def test_one_page_without_the_notice_does_not_drop_the_card(self):
-        for card, expected in ((CARD, CARD), (0.0, CARD), (CARD, CARD), (0.0, CARD), (0.0, 0.0)):
-            with patch("quota_sources._claude_probe", return_value=claude(card)):
-                self.assertEqual(quota_sources._claude_probe_cached(0).reset_card_until, expected)
-
-    def test_the_status_line_carries_the_card_of_the_last_page(self):
+    def test_claude_codes_own_answer_comes_before_the_page(self):
         quota_sources._CLAUDE_PROBE.update(snapshot=claude(), good=claude(), at=NOW)
-        with patch("quota_sources._read_claude_quota", return_value=claude(None)):
-            self.assertEqual(quota_sources.get_claude_quota().reset_card_until, CARD)
+        for kept, expected in ((None, CARD), (CARD - 60, CARD - 60), (0.0, 0.0)):       # unknown, held, spent
+            with patch("quota_sources._read_claude_quota", return_value=claude(None)), \
+                    patch("accounts.claude_card", return_value=kept):
+                self.assertEqual(quota_sources.get_claude_quota().reset_card_until, expected)
+
+    def test_the_kept_answer_names_the_unused_full_card(self):
+        full = {"id": "full", "resets_left": 1, "ends_at": "2026-12-25T07:59:00+00:00", "paused": False,
+                "clears": ["five_hour", "seven_day", "seven_day_overage_included"]}
+        fable = dict(full, ends_at="2026-12-24T07:59:00+00:00", clears=["five_hour", "seven_day_overage_included"])
+
+        def card(grants, owner="me", **more):
+            return accounts._card({"oauthAccount": {"accountUuid": "me"}, "cachedUsageUtilization": {
+                "accountUuid": owner, "utilization": {"cedar_ember": grants and {"eligible": True, "grants": grants, **more}}}})
+        with patch("time.time", return_value=NOW):
+            self.assertEqual(card([fable, full]), CARD)
+            for spent in ([fable], [dict(full, resets_left=0)], [dict(full, paused=True)],
+                          [dict(full, ends_at="2026-12-21T07:59:00+00:00")]):
+                self.assertEqual(card(spent), 0.0)
+            self.assertEqual(card([full], eligible=False), 0.0)
+            self.assertIsNone(card(None))                       # an answer without cards
+            self.assertIsNone(card([full], owner="another"))    # the account before a switch
+            self.assertIsNone(accounts._card({}))
 
     def test_the_cache_keeps_it(self):
         saved = {"providers": [claude().to_dict()]}
@@ -128,7 +144,7 @@ class CardPlanTests(PanelFixture, unittest.TestCase):
         self.tray.snapshots["claude"] = replace(claude(), updated_at=late)
         self.assertIn("到期", self.tray.claude_card_hint(late))
 
-    def test_a_reading_that_says_nothing_keeps_the_card_and_a_page_without_one_ends_it(self, _clock):
+    def test_a_reading_that_says_nothing_keeps_the_card_and_a_spent_card_ends_it(self, _clock):
         self.assertTrue(self.tray.accept_snapshot("claude", replace(claude(None), updated_at=NOW + 1), "status line"))
         self.assertEqual(self.tray.snapshots["claude"].reset_card_until, CARD)
         self.assertTrue(self.tray.accept_snapshot("claude", replace(claude(0.0), updated_at=NOW + 2), "refresh"))

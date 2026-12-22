@@ -18,6 +18,9 @@ class ClaudeStatusTests(unittest.TestCase):
     def setUp(self):
         quota_sources._CLAUDE_PROBE.clear()
         self.addCleanup(quota_sources._CLAUDE_PROBE.clear)
+        card = patch("accounts.claude_card", return_value=None)      # not this computer's own
+        card.start()
+        self.addCleanup(card.stop)
 
     def test_desktop_usage_requires_a_real_increase_and_same_account_scope(self):
         with tempfile.TemporaryDirectory() as tmp:

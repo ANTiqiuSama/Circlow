@@ -892,7 +892,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                     self.history.clear(provider, aggregate_only=True)
             if (provider == "claude" and current is not None and not switched
                     and snapshot.reset_card_until is None and current.reset_card_until is not None):
-                # The status line and older builds on other devices say nothing about the card.
+                # Most readings say nothing about the card; it ends by its date or once it is spent.
                 snapshot = dataclasses.replace(snapshot, reset_card_until=current.reset_card_until)
             self.snapshots[provider] = snapshot
             if (self.history is not None and source != "ledger"

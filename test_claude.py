@@ -68,6 +68,9 @@ class UsageParsingTests(unittest.TestCase):
     def setUp(self):
         quota_sources._CLAUDE_PROBE.clear()
         self.addCleanup(quota_sources._CLAUDE_PROBE.clear)
+        card = patch("accounts.claude_card", return_value=None)      # not this computer's own
+        card.start()
+        self.addCleanup(card.stop)
         self.native = patch('claude_status.latest', return_value=None)
         self.bridge = patch('claude_status.bridge_installed', return_value=False)
         self.native.start()
@@ -139,6 +142,9 @@ class ReaderIsolationTests(unittest.TestCase):
     def setUp(self):
         quota_sources._CLAUDE_PROBE.clear()
         self.addCleanup(quota_sources._CLAUDE_PROBE.clear)
+        card = patch("accounts.claude_card", return_value=None)      # not this computer's own
+        card.start()
+        self.addCleanup(card.stop)
         self.native = patch('claude_status.latest', return_value=None)
         self.bridge = patch('claude_status.bridge_installed', return_value=False)
         self.native.start()

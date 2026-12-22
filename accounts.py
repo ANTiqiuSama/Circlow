@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -113,6 +114,39 @@ def current(provider: str) -> Account | None:
         return None
     _CACHE[provider] = (stamp, account)
     return account
+
+
+_CARD: list = [None, None]          # the stamp of Claude Code's file, and the card read from it
+
+
+def _card(data: dict) -> float | None:
+    held = data.get("cachedUsageUtilization") or {}
+    if held.get("accountUuid") != (data.get("oauthAccount") or {}).get("accountUuid"):
+        return None
+    grants = (held.get("utilization") or {}).get("cedar_ember")
+    if not isinstance(grants, dict) or not isinstance(grants.get("grants"), list):
+        return None                 # the answer it kept did not cover cards
+    if grants.get("eligible") is False:
+        return 0.0
+    ends = [datetime.fromisoformat(item["ends_at"].replace("Z", "+00:00")).timestamp() for item in grants["grants"]
+            if (item.get("resets_left") or 0) > 0 and item.get("ends_at") and not item.get("paused")
+            and {"five_hour", "seven_day"} <= set(item.get("clears") or ())]
+    return min((end for end in ends if end > time.time()), default=0.0)
+
+
+def claude_card() -> float | None:
+    """When the account's unused card for a full limit reset expires, from the
+    usage answer Claude Code keeps in its own file; 0.0 without a card, None
+    when that answer does not say. Nothing is requested."""
+    path = _claude_path()
+    try:
+        info = path.stat()
+        stamp = (str(path), info.st_mtime_ns, info.st_size)
+        if _CARD[0] != stamp:
+            _CARD[:] = stamp, _card(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, LookupError, AttributeError, TypeError):
+        return None
+    return _CARD[1]
 
 
 def key(provider: str) -> str | None:

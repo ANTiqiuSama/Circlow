@@ -872,14 +872,15 @@ def parse_claude_reset(value: str, now: datetime | None = None, within: float | 
     return int(moment.timestamp())
 
 
-def parse_claude_card(text: str, now: datetime | None = None) -> float:
-    """When the unused reset card on the /usage page expires; 0.0 without one."""
+def parse_claude_card(text: str, now: datetime | None = None) -> float | None:
+    """When the reset card named on the /usage page expires. None without the
+    notice, which says nothing: the page also leaves it out while a card is held."""
     match = CLAUDE_CARD_RE.search(clean_terminal_text(text))
     if match is None or _zone(CLAUDE_CARD_ZONE) is None:
-        return 0.0
+        return None
     now = now or datetime.now(timezone.utc)
     until = parse_claude_reset(f"{match[1]} {match[2]}, {match[3] or '11:59pm'} ({CLAUDE_CARD_ZONE})", now)
-    return float(until) if until and 0 < until - now.timestamp() <= CLAUDE_CARD_AHEAD else 0.0
+    return float(until) if until and 0 < until - now.timestamp() <= CLAUDE_CARD_AHEAD else None
 
 
 def _claude_sections(text: str) -> dict[str, str]:
