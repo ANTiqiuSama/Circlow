@@ -162,6 +162,56 @@ class ClaudeStatusTests(unittest.TestCase):
         self.assertEqual((first.remaining_percent, first.secondary_remaining_percent, first.stale), (96, 58, False))
         self.assertIs(second, first)
 
+    def usage(self, now, used, week, **more):
+        return {'window_minutes': 300, 'used_percent': used, 'remaining_percent': 100 - used, 'resets_at': int(now + 7000),
+                'secondary_window_minutes': 10080, 'secondary_used_percent': week,
+                'secondary_remaining_percent': 100 - week, 'secondary_resets_at': int(now + 90000), **more}
+
+    def test_a_page_with_older_figures_does_not_pull_the_reading_back(self):
+        # 2026-12-22: 61 % left jumped to 72 % and back; /usage had shown its figures of 40 minutes before.
+        now = time.time()
+        saved = self.usage(now, 28, 13, age_seconds=2400.0, age_note='Claude 用量页暂时限流，4:32pm 后恢复')
+        report = {'updated_at': now, 'observed_at': now - 60, 'rate_limits': {
+            'five_hour': {'used_percentage': 39, 'resets_at': int(now + 7000), 'changed_at': now - 900},
+            'seven_day': {'used_percentage': 14, 'resets_at': int(now + 90000), 'changed_at': now - 900}}}
+        with patch.object(quota_sources.providers, 'find_claude', return_value=Path('claude.exe')), \
+                patch.object(quota_sources, 'WATCHED', frozenset({'claude'})), \
+                patch.object(quota_sources.cli_quota, 'read_usage', return_value=saved) as cli:
+            with patch.object(claude_status, 'latest', return_value=report):          # a newer status line
+                value = quota_sources.get_claude_quota()
+                self.assertEqual((value.used_percent, value.secondary_used_percent, value.stale), (39, 14, False))
+                quota_sources._CLAUDE_PROBE['at'] -= quota_sources.CLAUDE_HOVER_PROBE_GAP_SECONDS + 1
+                quota_sources.get_claude_quota()
+                self.assertEqual(cli.call_count, 1)                                   # limited: not asked again so soon
+            quota_sources._CLAUDE_PROBE.clear()
+            with patch.object(claude_status, 'latest', return_value=None):
+                cli.return_value = self.usage(now, 39, 14)                            # a newer page
+                quota_sources.get_claude_quota()
+                quota_sources._CLAUDE_PROBE['at'] = 0
+                cli.return_value = saved
+                value = quota_sources.get_claude_quota()
+                self.assertEqual((value.used_percent, value.stale), (39, True))
+                self.assertIn('限流', value.error)
+                self.assertFalse(quota_sources._usage_shows_drop(39, int(now + 7000), False))
+                cli.return_value = self.usage(now, 41, 14)                            # it loads again
+                quota_sources._CLAUDE_PROBE['at'] = 0
+                value = quota_sources.get_claude_quota()
+                self.assertEqual((value.used_percent, value.stale, value.error), (41, False, None))
+
+    def test_older_figures_alone_are_shown_with_their_age(self):
+        now = time.time()
+        saved = self.usage(now, 28, 13, age_seconds=2400.0, age_note='Claude 用量页暂时限流')
+        with patch.object(quota_sources.providers, 'find_claude', return_value=Path('claude.exe')), \
+                patch.object(claude_status, 'latest', return_value=None), \
+                patch.object(quota_sources.cli_quota, 'read_usage', return_value=saved):
+            value = quota_sources.get_claude_quota()
+            self.assertEqual((value.used_percent, value.stale), (28, True))
+            self.assertAlmostEqual(value.updated_at, now - 2400, delta=5)
+            # Figures restored after a restart and newer than the page stay.
+            old = quota_sources.QuotaSnapshot('claude', 'Claude Code', 300, 39, 61, int(now + 7000), now - 300, True, None)
+            kept = quota_sources.keep_last_good(quota_sources.get_claude_quota(cached_at=now - 300), old)
+            self.assertEqual((kept.used_percent, kept.stale), (39, True))
+
     def test_hovering_checks_an_older_status_line_against_usage(self):
         now = time.time()
         report = {'updated_at': now, 'observed_at': now - 120, 'rate_limits': {   # 2 min old: "fresh" unhovered

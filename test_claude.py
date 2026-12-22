@@ -88,6 +88,27 @@ class UsageParsingTests(unittest.TestCase):
         self.assertTrue(claude_usage_complete(USAGE))
         self.assertFalse(claude_usage_complete(USAGE.split("Current week")[0]))
 
+    def test_a_page_still_loading_is_waited_for(self):
+        probe = cli_usage.CLAUDE_PROBE
+        loading = USAGE + "\n Refreshing usage…"
+        self.assertTrue(probe.done(USAGE, 0.0))
+        self.assertFalse(probe.done(loading, probe.settle + 1))
+        self.assertTrue(probe.done(loading, probe.busy_for))                 # not for ever
+        with self.assertRaisesRegex(RuntimeError, "没有刷新完"):             # and then it is no reading
+            parse_claude_usage(loading)
+
+    def test_a_page_that_could_not_refresh_tells_its_age(self):
+        page = USAGE + "\n Showing last-known usage"
+        for line, age, note in ((" as of 55m ago (rate limited until 4:32pm)", 56 * 60, "限流，4:32pm 后恢复"),
+                                (" as of 1h 5m ago (couldn't refresh)", 66 * 60, "没能刷新"),
+                                (" as of 2h ago", 3 * 3600, "没能刷新"), (" as of just now (rate limited)", 60, "限流")):
+            result = parse_claude_usage(page + line)
+            self.assertEqual(result["age_seconds"], age, line)
+            self.assertIn(note, result["age_note"])
+        with self.assertRaisesRegex(RuntimeError, "没能刷新"):
+            parse_claude_usage(page)
+        self.assertNotIn("age_seconds", parse_claude_usage(USAGE))
+
     def test_reset_formats(self):
         stamp = lambda *a: int(datetime(*a, tzinfo=timezone.utc).timestamp())
         self.assertEqual(parse_claude_reset("5pm (UTC)", NOW), stamp(2026, 10, 16, 17))

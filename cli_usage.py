@@ -254,9 +254,17 @@ class UsageProbe:
     failure: str = ""                           # what that failure tells the user
     detail: str = ""                            # appended when `failed` caught a group ({} is the group)
     screen: bool = False                        # read the quota off the screen, not the output stream
+    busy: re.Pattern | None = None              # still loading: the figures shown are the last ones it had
+    busy_for: float = 8.0                       # max wait for `busy` to go after `found`
 
     def shown(self, raw: str, stream: str) -> str:
         return screen_text(raw) if self.screen else stream
+
+    def done(self, text: str, waited: float) -> bool:
+        """Whether to read `text` now, `waited` seconds after its first figure."""
+        if self.busy and self.busy.search(text):
+            return waited >= self.busy_for
+        return self.complete(text) or waited >= self.settle
 
     def check_failed(self, text: str) -> None:
         match = self.failed.search(text) if self.failed else None
@@ -341,7 +349,7 @@ def run_temporary_usage(executable: str, args: list[str], timeout: float = 25.0,
             if probe_found:
                 if first_quota_at is None:
                     first_quota_at = now
-                if probe.complete(shown) or now - first_quota_at >= probe.settle:
+                if probe.done(shown, now - first_quota_at):
                     return shown
             elif (probe.ready.search(current) or now - started_at >= probe.ready_after) and (
                 last_request_at is None or now - last_request_at >= probe.retry_every
@@ -413,7 +421,7 @@ def _run_posix_usage(executable: str, args: list[str], timeout: float, probe: Us
             if probe_found:
                 if first_quota_at is None:
                     first_quota_at = now
-                if probe.complete(shown) or now - first_quota_at >= probe.settle:
+                if probe.done(shown, now - first_quota_at):
                     return shown
             elif (probe.ready.search(current) or now - started >= probe.ready_after) and (
                     last_request_at is None or now - last_request_at >= probe.retry_every):
@@ -802,6 +810,12 @@ CLAUDE_TRUST_NO_RE = re.compile(r"❯\s*no,\s*exit", re.I)
 CLAUDE_TRUST_YES_RE = re.compile(r"❯\s*yes,\s*i\s+trust\s+this\s+folder", re.I)
 # "The usage page is rate limited until 6:30pm."
 CLAUDE_FAILED_RE = re.compile(r"usage\s+page\s+is\s+rate\s+limited(?:\s+until\s+([^.\n]+))?", re.I)
+# The page opens on the figures of its last visit, then loads: "Refreshing
+# usage…". When that fails it keeps them: "Showing last-known usage as of 55m
+# ago (rate limited until 4:32pm)".
+CLAUDE_BUSY_RE = re.compile(r"refreshing\s+usage", re.I)
+CLAUDE_SAVED_RE = re.compile(
+    r"showing\s+last-known\s+usage(?:\s+as\s+of\s+(?P<when>[^(\n]+))?(?:\s*\((?P<why>[^)\n]*))?", re.I)
 CLAUDE_TIME_RE = re.compile(
     r"^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+)?"
     r"(?:(?P<month>[a-z]{3,9})\.?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?,?\s*(?:at\s+)?)?"
@@ -920,6 +934,29 @@ def _claude_window(body: str, now: datetime | None = None, minutes: int | None =
     return used, reset
 
 
+def claude_saved_age(text: str) -> tuple[float, str] | None:
+    """(age in seconds, note for the user) when the page shows figures it had
+    before instead of the account's now; None for a loaded page. The age is
+    rounded up, so they never pass for newer than they are. Raises when the
+    page does not say how old they are."""
+    clean = clean_terminal_text(text)
+    saved = CLAUDE_SAVED_RE.search(clean)
+    if saved is None:
+        if CLAUDE_BUSY_RE.search(clean):
+            raise RuntimeError("Claude 用量页一直没有刷新完")
+        return None
+    limited = re.search(r"rate\s+limited(?:\s+until\s+(.+))?", saved["why"] or "", re.I)
+    note = ("Claude 用量页没能刷新" if limited is None else
+            "Claude 用量页暂时限流" + (f"，{limited[1].strip()} 后恢复" if limited[1] else ""))
+    when, units = saved["when"] or "", {"d": 86400, "h": 3600, "m": 60, "s": 1}
+    parts = [(int(count), units[unit.lower()]) for count, unit in re.findall(r"(\d+)\s*([dhms])", when, re.I)]
+    if parts:
+        return float(sum(count * size for count, size in parts) + min(size for _count, size in parts)), note
+    if re.search(r"just\s+now|moment", when, re.I):
+        return 60.0, note
+    raise RuntimeError(note)
+
+
 def claude_usage_complete(text: str) -> bool:
     """Both windows with their figures, and the reset of one in use: its line
     is drawn after the figure. (An unused window may have no reset.)"""
@@ -946,6 +983,9 @@ def parse_claude_usage(text: str) -> dict[str, Any]:
         "window_minutes": 300,
         "reset_card_until": parse_claude_card(text, now),
     }
+    saved = claude_saved_age(text)
+    if saved is not None:
+        result["age_seconds"], result["age_note"] = saved
     if week_used is not None:
         result.update({
             "secondary_used_percent": week_used,
@@ -983,6 +1023,7 @@ CLAUDE_PROBE = UsageProbe(
     failure="Claude 用量页暂时限流",
     detail="，{} 后恢复",
     screen=True,
+    busy=CLAUDE_BUSY_RE,
 )
 # No MCP servers, no IDE hookup: the session only needs to render /usage.
 # With bypassPermissions as the user's default, Claude Code first asks whether

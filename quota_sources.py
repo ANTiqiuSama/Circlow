@@ -427,9 +427,13 @@ def _claude_probe() -> QuotaSnapshot:
         return _unknown("claude", "Claude", 300, "未找到 Claude Code（claude.exe / claude.cmd），可设置 CIRCLOW_CLAUDE_EXE")
     try:
         parsed = cli_quota.read_usage(str(executable))
-        now = time.time()
+        # A page that could not refresh shows older figures: they count from
+        # when they were true, or a lower one would pass for an early reset.
+        age = parsed.get("age_seconds") or 0.0
+        now = time.time() - age
+        _CLAUDE_PROBE["note"] = parsed.get("age_note")
         return QuotaSnapshot("claude", "Claude Code", parsed["window_minutes"], parsed["used_percent"], parsed["remaining_percent"],
-                             parsed["resets_at"], now, False, None,
+                             parsed["resets_at"], now, age > CLAUDE_NATIVE_FRESH_SECONDS, None,
                              parsed.get("secondary_window_minutes"), parsed.get("secondary_used_percent"),
                              parsed.get("secondary_remaining_percent"), parsed.get("secondary_resets_at"),
                              changed_at=now, secondary_changed_at=now, reset_card_until=parsed.get("reset_card_until"))
@@ -440,8 +444,14 @@ def _claude_probe() -> QuotaSnapshot:
 def _claude_probe_cached(gap: float = CLAUDE_PROBE_GAP_SECONDS) -> QuotaSnapshot:
     with _CLAUDE_PROBE_LOCK:
         cached = _CLAUDE_PROBE.get("snapshot")
+        if _CLAUDE_PROBE.get("note"):
+            gap = max(gap, CLAUDE_PROBE_GAP_SECONDS)        # it could not refresh: asking sooner does not help
         if cached is None or time.time() - _CLAUDE_PROBE["at"] >= gap:
-            cached = _claude_probe()
+            _CLAUDE_PROBE.pop("note", None)
+            cached, good = _claude_probe(), _claude_last_good()
+            note = _CLAUDE_PROBE.get("note")
+            if note and cached.error is None and good is not None and (good.updated_at or 0) >= (cached.updated_at or 0):
+                cached = _unknown("claude", "Claude", 300, note)      # nothing newer than what was read before
             _CLAUDE_PROBE.update(snapshot=cached, at=time.time())
             if cached.error is None:
                 _CLAUDE_PROBE["good"] = cached
@@ -551,7 +561,12 @@ def _read_claude_quota(*, cached_at: float | None = None) -> QuotaSnapshot:
     else:
         gap = CLAUDE_PROBE_GAP_SECONDS
     probed = _claude_probe_cached(gap)
-    if probed.error is None:
+    error = probed.error
+    if error is None and cached_at and _CLAUDE_PROBE.get("note") and (probed.updated_at or 0) < cached_at:
+        error = _CLAUDE_PROBE["note"]            # older than the restored figures
+    if error is None:
+        if native is not None and _CLAUDE_PROBE.get("note") and (native.updated_at or 0) > (probed.updated_at or 0):
+            return claude_live(claude_newer(native, probed))
         # An old status line never outvotes a live /usage check.
         return claude_live(probed if native is None or native.stale else claude_newer(probed, native))
     # A failed read keeps the newest numbers seen, marked stale and with the
@@ -563,7 +578,7 @@ def _read_claude_quota(*, cached_at: float | None = None) -> QuotaSnapshot:
         return probed
     if native is not None and not native.stale:
         return claude_live(kept)
-    return replace(claude_live(kept), stale=True, error=probed.error)
+    return replace(claude_live(kept), stale=True, error=error)
 
 
 _MIMO_TRACKER = None
@@ -623,7 +638,8 @@ def _usage_shows_drop(before: float, reset: int, weekly: bool) -> bool:
     the window `reset` 5 points or more below `before` too: the account
     itself went down (the limit was reset early), not another session."""
     probe = _CLAUDE_PROBE.get("snapshot")
-    if probe is None or probe.error or time.time() - _CLAUDE_PROBE.get("at", 0.0) > CLAUDE_ACTIVE_VERIFY_SECONDS:
+    if (probe is None or probe.error or _CLAUDE_PROBE.get("note")
+            or time.time() - _CLAUDE_PROBE.get("at", 0.0) > CLAUDE_ACTIVE_VERIFY_SECONDS):
         return False
     used, probe_reset = (probe.secondary_used_percent, probe.secondary_resets_at) if weekly else         (probe.used_percent, probe.resets_at)
     return used is not None and probe_reset is not None and abs(probe_reset - reset) <= 180 and before - used >= 5
