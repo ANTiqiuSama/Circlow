@@ -519,8 +519,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         # Same order for every icon so the panel keeps its size and layout when switching.
         # Window columns are titled by the time left until their reset; the
         # window name stays as a fallback when no reset is scheduled. Model
-        # pools follow suit and name the model under the bar, or above their
-        # columns when each window has its own (the period is then under the bar).
+        # pools follow suit and name the model under the bar; the source's own
+        # pool has its name in the panel's title and gives the period there.
         windows = panel_windows(snapshot, now, getattr(self, "history", None), periods=self.pool_periods)
         deadline = reset_watch.planning_deadline(self, provider, now)
         if deadline:
@@ -532,14 +532,17 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         owners = {pool_series(provider, pool, window): slot for slot, pool in enumerate(pools)
                   for window in pool.get("windows") or (pool,)}
         slots = tuple(owners.get(row[4][0], index) for index, row in enumerate(windows)) if pooled else ()
-        groups = tuple(pools[slot].get("label") or pools[slot].get("key") or "额度" for slot in slots)
-        if len(set(slots)) == len(slots):       # one window per pool: its name fits under the bar
-            groups = ()
-        captions = [window_label(row[3]).replace("每周", "7 天") if groups else row[0] for row in windows]
+        titles, captions = [row[0] for row in windows], [row[0] for row in windows]
+        for index, slot in enumerate(slots if self.pool_periods else ()):
+            period = window_label(windows[index][3]).replace("每周", "7 天")
+            if period and pools[slot].get("windows"):
+                titles[index] = period
+                captions[index] = (period if pools[slot].get("key") == provider
+                                   else pools[slot].get("label") or pools[slot].get("key") or "额度")
         quota, tones = [], []
-        for index, (name, remaining, reset, _, _) in enumerate(windows):
-            countdown = reset_distance(reset, now)
-            quota.append((countdown or captions[index] or name, remaining, captions[index] if pooled and countdown else ""))
+        for index, (_, remaining, reset, _, _) in enumerate(windows):
+            title = reset_distance(reset, now) or titles[index]
+            quota.append((title, remaining, captions[index] if pooled and captions[index] != title else ""))
             if pooled:
                 tones.append("active" if pools[slots[index]].get("key") in in_use else "")
         state, empty = self.exhausted_state(provider)
@@ -644,7 +647,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                                       quota_resets=tuple(window[2] for window in windows),
                                       quota_minutes=tuple(window[3] for window in windows),
                                       plan_tokens=plan_tokens, quota_plan=plan,
-                                      quota_slots=slots, quota_groups=groups)
+                                      quota_slots=slots)
 
     def open_session(self, key: str) -> None:
         """A click on a bubble: open its session where the user can answer
