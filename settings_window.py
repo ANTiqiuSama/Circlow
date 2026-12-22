@@ -1492,7 +1492,7 @@ class SettingsWindow:
         keys = tray_positions(self.app.snapshots)
         names, active, metrics = view.overview_summary(
             self.app.snapshots, getattr(self.app, "history", None), self._events(), now, keys,
-            planning_deadline(self.app, "codex", now))
+            {key: planning_deadline(self.app, key, now) for key in keys})
         self._set_metrics(self.overview_metrics, metrics)
         hidden = int(getattr(self.app, "hidden_slots", 0) or 0)
         if hidden:
@@ -1856,7 +1856,7 @@ class SettingsWindow:
         elif self.detail_forecast.winfo_manager():
             self.detail_forecast.pack_forget()
 
-        notice = self.app.reset_detail(now) if provider == "codex" else ""
+        notice = self.app.reset_detail(now, provider) if provider in ("codex", "claude") else ""
         if notice:
             self.set_text(self.detail_reset, notice)
             if not self.detail_reset.winfo_manager():

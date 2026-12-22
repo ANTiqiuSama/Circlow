@@ -318,7 +318,7 @@ SPARE_AHEAD = 36 * 3600         # a weekly reset this close with this much to sp
 SPARE_PERCENT = 20.0
 
 
-def outlook(windows: Iterable[tuple], now: float, *, deadline: float | None = None) -> tuple[str, str]:
+def outlook(windows: Iterable[tuple], now: float, *, deadline: float | None = None, card: bool = False) -> tuple[str, str]:
     """One forecast line for a source's quota windows, each (label, Forecast,
     remaining %, resets_at, minutes), and its tone:
 
@@ -358,7 +358,8 @@ def outlook(windows: Iterable[tuple], now: float, *, deadline: float | None = No
     elif deadline is None and (minutes or 0) >= DAY_PACE_MINUTES and resets_at - now <= SPARE_AHEAD and left >= SPARE_PERCENT:
         text += "，可多用"
     if deadline and resets_at == deadline:
-        text = f"按预告时间，{name(label)}预计剩 {left:.0f}%" if left > LOW_SPARE_PERCENT else f"到预告重置时，{name(label)}预计仅剩 {left:.0f}%"
+        when = "到重置卡到期时" if card else "按预告时间" if left > LOW_SPARE_PERCENT else "到预告重置时"
+        text = f"{when}，{name(label)}预计{'' if left > LOW_SPARE_PERCENT else '仅'}剩 {left:.0f}%"
     tight = [(other_label, other_left) for (other_label, _f, _r, other_reset, _m), other_left in known
              if other_reset != resets_at and other_left <= LOW_SPARE_PERCENT]
     for other_label, other_left in tight[:1]:

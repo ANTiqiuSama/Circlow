@@ -323,15 +323,15 @@ def overview_view(tray, now: float, minutes: int, events, daily) -> dict:
     import settings_view as view
     from quota_charts import summary_windows
     keys = tray_positions(tray.snapshots)
-    deadline = planning_deadline(tray, "codex", now)
-    names, active, metrics = view.overview_summary(tray.snapshots, getattr(tray, "history", None), events, now, keys, deadline)
+    deadlines = {key: planning_deadline(tray, key, now) for key in keys}
+    names, active, metrics = view.overview_summary(tray.snapshots, getattr(tray, "history", None), events, now, keys, deadlines)
     sources = []
     for key in keys:
         snapshot = tray.snapshots[key]
         working = key in active
         note, warning = view.overview_source_note(snapshot, working, now)
         tones = window_tones(snapshot, now, getattr(tray, "history", None))
-        due = deadline if key == "codex" else None
+        due = deadlines[key]
         rows = [{"label": label, "value": "—" if remaining is None else view.percent(remaining),
                  "fraction": None if remaining is None else max(0.0, min(1.0, remaining / 100)),
                  "warn": remaining is not None and remaining <= 25, "tone": tones.get(series[0], "scheduled" if due else ""),

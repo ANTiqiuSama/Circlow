@@ -12,6 +12,7 @@ from forecast import Sample, current_window, duration_text, forecast, pace_text,
 from pricing import money
 from quota_charts import detail_windows
 from quota_windows import percent_number, window_tones, planned_reset
+from reset_watch import by_card
 from icon_art import AMBER, CLAY, accent
 
 # Window palette (Tk wants hex).
@@ -92,7 +93,7 @@ def detail_quota_rows(snapshot, now: float, deadline=None, history=None) -> list
         share = None if deadline or tone == "muted" else time_left_share(reset, minutes, now)
         note = "受周额度限制" if tone == "muted" else "低额度" if tone == "low" else pace_text(remaining, share)
         if reset != regular:
-            reset_label = "按预告估算 · " + reset_label
+            reset_label = ("按重置卡估算 · " if by_card(snapshot.provider) else "按预告估算 · ") + reset_label
         rows.append((label, remaining, " · ".join(filter(None, (reset_label, note))), share))
     return rows
 
@@ -172,14 +173,14 @@ class QuotaTrend:
 TREND_SECONDS = 1800
 
 
-def quota_trends(snapshots, history, names, now, codex_deadline=None) -> list[QuotaTrend]:
+def quota_trends(snapshots, history, names, now, deadlines=None) -> list[QuotaTrend]:
     """Every window with a fresh reading, as the overview tiles read them."""
     out = []
     for provider, snapshot in snapshots.items():
         if snapshot.stale or snapshot.error or snapshot.held:
             continue
         tones = window_tones(snapshot, now, history)
-        deadline = codex_deadline if provider == "codex" else None
+        deadline = (deadlines or {}).get(provider)
         for slot, (label, remaining, reset, minutes, series) in enumerate(detail_windows(snapshot, now)):
             if series and tones.get(series[0]) == "muted":
                 continue
@@ -206,7 +207,7 @@ def quota_trends(snapshots, history, names, now, codex_deadline=None) -> list[Qu
     return out
 
 
-def overview_metrics(snapshots, history, outputs, names, now, active=(), last=None, codex_deadline=None) -> tuple[OverviewMetric, ...]:
+def overview_metrics(snapshots, history, outputs, names, now, active=(), last=None, deadlines=None) -> tuple[OverviewMetric, ...]:
     """Which agent is in use comes first; output and limit changes are separate
     signals. Forecasts use that limit's own history."""
     leaders = [(provider, amount) for provider, amount in outputs.items() if amount > 0]
@@ -228,7 +229,7 @@ def overview_metrics(snapshots, history, outputs, names, now, active=(), last=No
                              (f"{ago_text(now - when)} · " if when else "") + f"近 30 分钟 {tokens_text(amount)} tokens",
                              INK, provider)
 
-    trends = quota_trends(snapshots, history, names, now, codex_deadline)
+    trends = quota_trends(snapshots, history, names, now, deadlines)
     # Every window with two readings in the 30 minutes: the biggest drop shows,
     # however small ("−0.4%"); none used reads "0%".
     drops = [(t.change, t.name, t.provider, t.first, t.last) for t in trends if t.change is not None]
@@ -251,19 +252,20 @@ def overview_metrics(snapshots, history, outputs, names, now, active=(), last=No
         reset, name, provider = min(resets, key=lambda item: item[0])
         stamp = time.localtime(reset)
         value = time.strftime("%H:%M" if stamp[:3] == time.localtime(now)[:3] else "%m/%d %H:%M", stamp)
-        label = "预告重置" if provider == "codex" and reset == codex_deadline else "下次重置"
+        planned = reset == (deadlines or {}).get(provider)
+        label = "下次重置" if not planned else "重置卡到期" if by_card(provider) else "预告重置"
         focus = OverviewMetric(label, value, name, provider=provider)
     else:
         focus = OverviewMetric("额度状态", "—", "等待读取")
     return top, drop, focus
 
 
-def overview_summary(snapshots, history, events, now, keys, codex_deadline=None):
+def overview_summary(snapshots, history, events, now, keys, deadlines=None):
     names = {key: PROVIDER_NAMES.get(key, key) for key in keys}
     recent = activity(events, now, 30, keys)
     last = last_output(events, keys, now)
     active = in_use(last, now)
-    metrics = overview_metrics(snapshots, history, dict(zip(keys, recent.totals)), names, now, active, last, codex_deadline)
+    metrics = overview_metrics(snapshots, history, dict(zip(keys, recent.totals)), names, now, active, last, deadlines)
     return names, active, metrics
 
 

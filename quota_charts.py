@@ -11,7 +11,7 @@ import agent_panel
 import forecast as forecast_module
 import providers as provider_registry
 import usage_store
-from reset_watch import planning_deadline
+from reset_watch import by_card, planning_deadline
 from quota_sources import mimo_tracker
 from quota_windows import LOW_BALANCE, binding_window, pool_series, window_series, window_tones, planned_reset, percent_number
 from tray_icons import locked_slots, locked_windows, quota_depleted, quota_exhausted
@@ -144,7 +144,7 @@ def _short_exhaustion(end, reset, now):
 def reset_plan(snapshot, windows, deadline, now, history, state):
     """Put the deadline in the quota heading. Keep the full notice and estimates
     for help and accessibility. The history still uses the real cycle."""
-    if (not deadline or deadline <= now or not windows or not snapshot or snapshot.provider != "codex"
+    if (not deadline or deadline <= now or not windows or not snapshot or snapshot.provider not in ("codex", "claude")
             or snapshot.stale or snapshot.held or snapshot.error or snapshot.pools
             or state not in (None, "near", "near_working")):
         return None
@@ -163,7 +163,8 @@ def reset_plan(snapshot, windows, deadline, now, history, state):
         period = "5h" if minutes == 300 else "每周"
         if reset == deadline:
             heading = period if shared else ("5h · " if minutes == 300 else "") + notice
-            hint = names[minutes] + " · 官方预告 " + notice
+            hint = names[minutes] + (f" · 重置卡 {_clock(deadline, now)} 前有效，需手动使用" if by_card(snapshot.provider)
+                                     else " · 官方预告 " + notice)
         else:
             regular = _clock(reset, now) + " 重置"
             heading = period + " · " + regular
@@ -522,6 +523,17 @@ class ChartData:
         if spare and all(left > SPARE_OTHER_EMPTY for _, left, *_ in rows):
             return spare[0]
         return ""
+
+    def claude_card_hint(self, now: float) -> str:
+        """Claude's reset card does nothing by itself: say so once it helps, or on its last day."""
+        item = self.snapshots.get("claude")
+        due = planning_deadline(self, "claude", now)
+        if (not due or item.error or item.stale or item.held or not item.updated_at
+                or not 0 <= now - item.updated_at <= SPARE_FRESH_SECONDS):
+            return ""
+        if any(quota_depleted(left) for left in (item.remaining_percent, item.secondary_remaining_percent)):
+            return f"Claude 额度已用完，可用重置卡恢复（{_clock(due, now)} 前有效）"
+        return f"Claude 重置卡还没用，{_clock(due, now)} 到期" if due - now <= 86400 else ""
 
     def spare_hints(self, now: float) -> tuple:
         """Hint rows (kind "spare", provider, text) for reset_spares: which

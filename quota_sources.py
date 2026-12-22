@@ -53,6 +53,7 @@ class QuotaSnapshot:
     today_count: float | None = None         # MiMo: the account's tokens on today_date; None when not known
     credits_balance: float | None = None     # Codex purchased credits left; None when not reported
     reset_credits: int | None = None         # Codex free full resets (5 h + weekly) available
+    reset_card_until: float | None = None    # Claude: when its unused reset card expires; 0 without one, None when not read
     held: bool = False                       # a doubtful reading set aside (not a failed read)
     # Claude: when each window's figure was last known to be new (a /usage
     # check: its read time; the status line: when the figure last changed,
@@ -431,7 +432,7 @@ def _claude_probe() -> QuotaSnapshot:
                              parsed["resets_at"], now, False, None,
                              parsed.get("secondary_window_minutes"), parsed.get("secondary_used_percent"),
                              parsed.get("secondary_remaining_percent"), parsed.get("secondary_resets_at"),
-                             changed_at=now, secondary_changed_at=now)
+                             changed_at=now, secondary_changed_at=now, reset_card_until=parsed.get("reset_card_until"))
     except Exception as exc:
         return _unknown("claude", "Claude", 300, f"读取 /usage 失败：{type(exc).__name__}: {exc}")
 
@@ -441,6 +442,14 @@ def _claude_probe_cached(gap: float = CLAUDE_PROBE_GAP_SECONDS) -> QuotaSnapshot
         cached = _CLAUDE_PROBE.get("snapshot")
         if cached is None or time.time() - _CLAUDE_PROBE["at"] >= gap:
             cached = _claude_probe()
+            before = _claude_last_good()
+            if cached.error is None and cached.reset_card_until == 0 and before is not None and before.reset_card_until:
+                # The page draws its notice on its own: one look without it does not spend the card.
+                if not _CLAUDE_PROBE.pop("card_kept", False):
+                    cached = replace(cached, reset_card_until=before.reset_card_until)
+                    _CLAUDE_PROBE["card_kept"] = True
+            elif cached.error is None:
+                _CLAUDE_PROBE.pop("card_kept", None)
             _CLAUDE_PROBE.update(snapshot=cached, at=time.time())
             if cached.error is None:
                 _CLAUDE_PROBE["good"] = cached
@@ -501,6 +510,16 @@ def claude_newer(first: QuotaSnapshot, second: QuotaSnapshot) -> QuotaSnapshot:
 
 
 def get_claude_quota(*, cached_at: float | None = None) -> QuotaSnapshot:
+    """Claude's quota, with the reset card of the last `/usage` page: the
+    status line does not mention it."""
+    snapshot = _read_claude_quota(cached_at=cached_at)
+    last = _claude_last_good()
+    if last is None or last.reset_card_until is None or snapshot.reset_card_until is not None:
+        return snapshot
+    return replace(snapshot, reset_card_until=last.reset_card_until)
+
+
+def _read_claude_quota(*, cached_at: float | None = None) -> QuotaSnapshot:
     """The status line while a CLI session keeps it live, checked against
     `/usage`: at once on each new hover, every CLAUDE_HOVER_PROBE_GAP_SECONDS
     while hovered once the status line is CLAUDE_HOVER_FRESH_SECONDS old,
@@ -773,6 +792,7 @@ def decode_snapshots(payload: dict, *, live=False) -> dict[str, QuotaSnapshot]:
             today_count=item.get("today_count"),
             credits_balance=float("inf") if item.get("credits_unlimited") is True else item.get("credits_balance"),
             reset_credits=item.get("reset_credits"),
+            reset_card_until=item.get("reset_card_until"),
             account=item.get("account") if isinstance(item.get("account"), str) else None,
         )
         result[snapshot.provider] = snapshot

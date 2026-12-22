@@ -377,7 +377,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             until = max(stamps) if all(stamp and stamp > now for stamp in stamps) else None
             back = f"{reset_distance(until, now)}后恢复" if until else "恢复时间未知"
             if deadline and until == deadline:
-                back = f"预告在 {reset_distance(until, now)}内重置"
+                back = (f"可用重置卡恢复（{reset_distance(until, now)}内有效）" if reset_watch.by_card(provider)
+                        else f"预告在 {reset_distance(until, now)}内重置")
             if state in ("near", "near_working"):
                 values = (snapshot.remaining_percent, snapshot.secondary_remaining_percent)
                 tones = window_tones(snapshot, now, getattr(self, "history", None))
@@ -388,7 +389,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                 until = max(stamps) if all(stamp and stamp > now for stamp in stamps) else None
                 reset = f"{reset_distance(until, now)}后重置" if until else "重置时间未知"
                 if deadline and until == deadline:
-                    reset = f"预告在 {reset_distance(until, now)}内重置"
+                    reset = (f"重置卡 {reset_distance(until, now)}内有效" if reset_watch.by_card(provider)
+                             else f"预告在 {reset_distance(until, now)}内重置")
                 return f"{low}，{'低额度' if low_slots else '接近用尽'}，{reset}", "warn"
             if state == "paid":
                 using = "正在用购买的额度" if self.source_working(provider) else "可用购买的额度继续"
@@ -405,7 +407,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             return "", "unknown"
         if provider == "codex" and self.codex_quota_mode():
             items = [item for item in items if item[0] == "每周"] or items
-        return forecast_module.outlook(items, now, deadline=reset_watch.planning_deadline(self, provider, now))
+        return forecast_module.outlook(items, now, deadline=reset_watch.planning_deadline(self, provider, now),
+                                       card=reset_watch.by_card(provider))
 
     POOL_FORECAST_FLOOR = 10.0   # % left: below this a pool's own run-out time is not announced
 
@@ -605,7 +608,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         plan = reset_plan(snapshot, windows, deadline, now, self.history, state)
         # On Windows the top strip belongs to AA. Codex owns the deadline.
         banner, alert, codex = "", "", self.snapshots.get("codex")
-        if not self.compact_resets and plan is None and reset_watch.ENABLED and codex is not None:
+        if not self.compact_resets and (plan is None or provider != "codex") and reset_watch.ENABLED and codex is not None:
             outlook = getattr(self, "reset_outlook", None)
             banner = reset_watch.panel_line(outlook, now)
             alert = reset_watch.badge(outlook, now)
@@ -618,10 +621,11 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         rows = advisor.lookup(hint_data) if advisor is not None else agent_hints.local_hint(hint_data)
         # Quota about to reset unused comes before MiMo's idea, after a stuck session.
         quota_hints = list(self.spare_hints(now))
-        if self.compact_resets and reset_watch.ENABLED:
-            note = self.codex_reset_hint(now)
-            if note:
-                quota_hints = [("spare", "codex", note)] + [row for row in quota_hints if row[1] != "codex"][:1]
+        notes = {"codex": self.codex_reset_hint(now) if self.compact_resets and reset_watch.ENABLED else "",
+                 "claude": self.claude_card_hint(now)}
+        if any(notes.values()):
+            quota_hints = ([("spare", key, note) for key, note in notes.items() if note]
+                           + [row for row in quota_hints if not notes.get(row[1])])[:2]
         rows = [row for row in rows if row[0] == "stuck"] + quota_hints + [row for row in rows if row[0] != "stuck"]
         hints = tuple((kind, provider_letter(source) if source else "M", text) for kind, source, text in rows)
         today_used = plan_tokens = None
@@ -744,7 +748,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
     def menu_reset(self, provider: str) -> str:
         due, announced = self._menu_time(provider)
         if announced:
-            return f"预告重置：{reset_text(due)} 前"
+            return f"{'重置卡有效期' if reset_watch.by_card(provider) else '预告重置'}：{reset_text(due)} 前"
         if not due and window_idle(self.snapshots[provider]):
             return "重置时间：窗口未开始（下次使用时开始计时）"
         return f"重置时间：{reset_text(due)}"
@@ -752,7 +756,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
     def menu_countdown(self, provider: str) -> str:
         due, announced = self._menu_time(provider)
         if announced:
-            return f"距预告时间：{reset_countdown(due)}"
+            return f"{'距重置卡到期' if reset_watch.by_card(provider) else '距预告时间'}：{reset_countdown(due)}"
         return f"距离重置：{'未开始' if not due and window_idle(self.snapshots[provider]) else reset_countdown(due)}"
 
     def menu_updated(self, provider: str) -> str:
@@ -775,9 +779,11 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if (snapshot.secondary_resets_at and 0 not in locked_slots(snapshot)
                 and window_tones(snapshot, time.time(), getattr(self, "history", None)).get(provider) != "muted"):
             due = planned_reset(snapshot.secondary_resets_at, reset_watch.planning_deadline(self, provider, time.time()))
-            kind = "预告重置" if due != snapshot.secondary_resets_at else "重置"
+            kind = ("重置" if due == snapshot.secondary_resets_at else "重置卡到期" if reset_watch.by_card(provider)
+                    else "预告重置")
             resets.append(f"{window_label(snapshot.secondary_window_minutes)}{kind}：{reset_text(due)}")
-        if provider == "codex" and getattr(self, "reset_outlook", None) and (notice := self.reset_detail(time.time())):
+        if ((provider == "claude" or provider == "codex" and getattr(self, "reset_outlook", None))
+                and (notice := self.reset_detail(time.time(), provider))):
             resets.append(notice)
         sections.append(("重置", resets))
         usage = getattr(self, "usage", None)
@@ -884,6 +890,10 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                     # Only the aggregate changes meaning. Pool keys include the
                     # model and period and remain valid across reordering/removal.
                     self.history.clear(provider, aggregate_only=True)
+            if (provider == "claude" and current is not None and not switched
+                    and snapshot.reset_card_until is None and current.reset_card_until is not None):
+                # The status line and older builds on other devices say nothing about the card.
+                snapshot = dataclasses.replace(snapshot, reset_card_until=current.reset_card_until)
             self.snapshots[provider] = snapshot
             if (self.history is not None and source != "ledger"
                     and self.history.record(snapshot)):
@@ -1221,7 +1231,10 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             return "unknown"
         return outlook.level(now) if outlook and reset_watch.ENABLED else "unknown"
 
-    def reset_detail(self, now: float) -> str:
+    def reset_detail(self, now: float, provider: str = "codex") -> str:
+        if reset_watch.by_card(provider):
+            due = reset_watch.planning_deadline(self, provider, now)
+            return f"重置卡未使用 · {datetime.fromtimestamp(due):%m/%d %H:%M} 前有效，需手动使用" if due else ""
         outlook = getattr(self, "reset_outlook", None)
         if not reset_watch.ENABLED or not outlook:
             return ""

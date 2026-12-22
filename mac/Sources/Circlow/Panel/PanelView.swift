@@ -154,7 +154,8 @@ struct PanelView: View {
                     .foregroundStyle(Palette.text2)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
-                    .help("官方预告 · 5h 限额和周额度同时重置")
+                    .help(model.provider == "claude" ? "重置卡 · 手动使用后 5h 限额和周额度同时重置"
+                                                     : "官方预告 · 5h 限额和周额度同时重置")
             }
             Spacer(minLength: 8)
             if !store.online {

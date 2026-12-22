@@ -808,6 +808,15 @@ CLAUDE_TIME_RE = re.compile(
     r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>am|pm)?",
     re.I,
 )
+# A reset card the user has not spent, on the same page: "plus a limit reset
+# to use by Dec 24 at clau.de/reset". A bare date runs to the end of that day
+# in Pacific time (Anthropic's terms). Resets of one model or of the 5 hours
+# alone are worded otherwise and not read.
+CLAUDE_CARD_RE = re.compile(
+    r"\b(?:limit|free|usage)\s+reset\s+to\s+use\s+by\s+([a-z]{3,9})\.?\s+(\d{1,2})\b"
+    r"(?:,?\s+(?:at\s+)?(\d{1,2}(?::\d{2})?\s*[ap]m)\b)?", re.I)
+CLAUDE_CARD_ZONE = "America/Los_Angeles"
+CLAUDE_CARD_AHEAD = 60 * 86400          # further off: last year's date read as the next one
 MONTHS = {name: index for index, name in enumerate(
     ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1)}
 
@@ -861,6 +870,16 @@ def parse_claude_reset(value: str, now: datetime | None = None, within: float | 
                 within is None or moment + timedelta(days=1) - current <= timedelta(seconds=within)):
             moment += timedelta(days=1)
     return int(moment.timestamp())
+
+
+def parse_claude_card(text: str, now: datetime | None = None) -> float:
+    """When the unused reset card on the /usage page expires; 0.0 without one."""
+    match = CLAUDE_CARD_RE.search(clean_terminal_text(text))
+    if match is None or _zone(CLAUDE_CARD_ZONE) is None:
+        return 0.0
+    now = now or datetime.now(timezone.utc)
+    until = parse_claude_reset(f"{match[1]} {match[2]}, {match[3] or '11:59pm'} ({CLAUDE_CARD_ZONE})", now)
+    return float(until) if until and 0 < until - now.timestamp() <= CLAUDE_CARD_AHEAD else 0.0
 
 
 def _claude_sections(text: str) -> dict[str, str]:
@@ -924,6 +943,7 @@ def parse_claude_usage(text: str) -> dict[str, Any]:
         "remaining_percent": None if session_used is None else 100.0 - session_used,
         "resets_at": session_reset,
         "window_minutes": 300,
+        "reset_card_until": parse_claude_card(text, now),
     }
     if week_used is not None:
         result.update({

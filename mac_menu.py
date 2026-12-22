@@ -47,7 +47,7 @@ from quota_sources import QuotaSnapshot, collect, load_cached_snapshots, mimo_sn
 from refresh_scheduler import RefreshScheduler
 from tps_sources import TpsMonitor, save_performance
 from quota_windows import percent_number, window_tones, planned_reset
-from reset_watch import planning_deadline
+from reset_watch import by_card, planning_deadline
 from tray_icons import locked_slots, make_display_icon, quota_depleted, reset_clock, stale_note, used_up_until
 
 
@@ -97,7 +97,8 @@ def quota_rows(snapshot: QuotaSnapshot, now: float | None = None, deadline=None,
         if paid and quota_depleted(remaining):
             value = f"已用完 · {paid_text(snapshot)}"
         target = planned_reset(reset, deadline)
-        timing = f"预告 {reset_distance(target, now)}内重置" if target != reset else countdown(reset, now)
+        ahead = f"重置卡 {reset_distance(target, now)}内有效" if by_card(snapshot.provider) else f"预告 {reset_distance(target, now)}内重置"
+        timing = ahead if target != reset else countdown(reset, now)
         return f"{label} · {value} · {timing}"
 
     tones = window_tones(snapshot, now, history)

@@ -315,8 +315,39 @@ def reported(outlook: ResetOutlook | None, now: float) -> bool:
                 and 0 <= now - outlook.last_reset_at < CONFIRM_SECONDS and not announced(outlook, now))
 
 
+CARD_DROP, CARD_EMPTY = 10.0, 5.0       # a spent card: the week falls this much, to this or less
+
+
+def _card_spent(history, resets_at) -> bool:
+    """Whether the week already fell back inside its own window: the page may
+    go on naming a card after it was used, and a card moves no reset time."""
+    samples = history.samples("claude:secondary") if history is not None else []
+    used = [s.used for s in samples if s.resets_at and resets_at and abs(s.resets_at - resets_at) <= 600]
+    return any(a - b >= CARD_DROP and b <= CARD_EMPTY for a, b in zip(used, used[1:]))
+
+
+def card_deadline(tray, now: float) -> float | None:
+    """When Claude's unused reset card expires, if that is before a regular
+    reset: the user will have spent it by then."""
+    item = (getattr(tray, "snapshots", None) or {}).get("claude")
+    until = getattr(item, "reset_card_until", None)
+    if not until or until <= now:
+        return None
+    if not any(reset and reset > until for reset in (item.resets_at, item.secondary_resets_at)):
+        return None
+    return None if _card_spent(getattr(tray, "history", None), item.secondary_resets_at) else until
+
+
+def by_card(provider: str) -> bool:
+    """Whether a source's planning deadline is a reset card, spent by hand, rather than an announcement."""
+    return provider == "claude"
+
+
 def planning_deadline(tray, provider: str, now: float) -> float | None:
-    """Forecast against an announced automatic reset, never a probability or a banked grant."""
+    """Forecast against an announced automatic reset or Claude's dated reset
+    card, never a probability or a grant without a date."""
+    if by_card(provider):
+        return card_deadline(tray, now)
     if not ENABLED or provider != "codex":
         return None
     outlook = getattr(tray, "reset_outlook", None)

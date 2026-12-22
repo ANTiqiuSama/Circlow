@@ -95,7 +95,7 @@ empty string, empty list and null.
     // name: the window's own name, omitted when it equals label;
     // reset_at: when it resets, omitted when unknown. The ring prioritizes empty and low
     // windows and skips muted ones. Low, muted and scheduled bars show remaining balance directly.
-    // For an announced automatic Codex reset, reset_at uses the earlier of the
+    // For an announced automatic Codex reset, or Claude's dated reset card, reset_at uses the earlier of the
     // account reset and the announcement deadline. This does not change history.
     // plan_label replaces the usual caption. With a shared reset it names the window instead.
     // Only estimate_short is printed beside the amount. A missing string leaves no extra space.

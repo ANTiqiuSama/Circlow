@@ -197,7 +197,7 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.assertIsNone(rows[0][3])
         self.assertIn("预告", rows[0][2])
         self.assertNotIn("超前", rows[0][2])
-        trend = settings_view.quota_trends(self.tray.snapshots, self.history, {}, NOW, due)[0]
+        trend = settings_view.quota_trends(self.tray.snapshots, self.history, {}, NOW, {"codex": due})[0]
         self.assertEqual(trend.reset, due)
         self.assertFalse(trend.runs_out)
         self.assertEqual(self.tray.snapshots["codex"].resets_at, regular)
