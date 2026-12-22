@@ -208,7 +208,7 @@ class PanelModel:
         """Static part of the panel (cached background). Quota figures, bars,
         TPS and the burn chart are drawn per frame; the reset line is cached here."""
         def title(slot, label):
-            if self.quota_plan and slot < len(self.quota_plan.rows):
+            if self.quota_plan and slot < len(self.quota_plan.rows) and self.quota_plan.rows[slot].heading:
                 row = self.quota_plan.rows[slot]
                 if self.quota_plan.shared:
                     return f"{row.heading} · {self.quota_plan.notice}"

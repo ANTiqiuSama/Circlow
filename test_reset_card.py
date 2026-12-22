@@ -120,12 +120,21 @@ class CardPlanTests(PanelFixture, unittest.TestCase):
             model = self.tray.panel("claude")
             self.assertEqual(model.quota_resets, (SHORT, CARD))
             self.assertEqual(model.quota_tones, ("scheduled", "scheduled"))
-            self.assertIn("前重置", model.quota_plan.rows[1].heading)
+            self.assertEqual([title for title, *_ in model.header[5]], ["2小时", "2天23小时"])       # a countdown, not a date
+            self.assertFalse(model.quota_plan.shared)
             self.assertIn("重置卡", model.quota_plan.rows[1].hint)
             self.assertNotIn("官方预告", repr(model.quota_plan))
             wire = mac_engine.panel_view(model, NOW)
             self.assertEqual([column["reset_at"] for column in wire["columns"]], [SHORT, CARD])
+            self.assertEqual([column["plan_label"] for column in wire["columns"]], ["", ""])
         self.assertEqual(self.tray.snapshots["claude"].secondary_resets_at, WEEK)      # the account's own time stays
+
+    def test_both_windows_count_down_to_a_card_that_ends_before_either(self, _clock):
+        soon = NOW + 3600
+        self.tray.snapshots["claude"] = claude(soon)
+        model = self.tray.panel("claude")
+        self.assertEqual([title for title, *_ in model.header[5]], ["1小时", "1小时"])
+        self.assertFalse(mac_engine.panel_view(model, NOW)["shared_reset"])
 
     def test_menus_and_settings_name_the_card(self, _clock):
         item = self.tray.snapshots["claude"]

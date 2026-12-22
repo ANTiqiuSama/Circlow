@@ -143,7 +143,9 @@ def _short_exhaustion(end, reset, now):
 
 def reset_plan(snapshot, windows, deadline, now, history, state):
     """Put the deadline in the quota heading. Keep the full notice and estimates
-    for help and accessibility. The history still uses the real cycle."""
+    for help and accessibility. The history still uses the real cycle.
+    A reset card resets nothing by itself: its headings stay empty, which
+    leaves each column its usual countdown (to the card's last moment)."""
     if (not deadline or deadline <= now or not windows or not snapshot or snapshot.provider not in ("codex", "claude")
             or snapshot.stale or snapshot.held or snapshot.error or snapshot.pools
             or state not in (None, "near", "near_working")):
@@ -157,13 +159,14 @@ def reset_plan(snapshot, windows, deadline, now, history, state):
         return None
     scope = "、".join(affected) + " · " if len(affected) < len(windows) else ""
     notice = _clock(deadline, now) + " 前重置"
-    shared = len(affected) > 1
+    card = by_card(snapshot.provider)
+    shared = len(affected) > 1 and not card
     rows, runouts = [], []
     for _, left, reset, minutes, series in windows:
         period = "5h" if minutes == 300 else "每周"
         if reset == deadline:
             heading = period if shared else ("5h · " if minutes == 300 else "") + notice
-            hint = names[minutes] + (f" · 重置卡 {_clock(deadline, now)} 前有效，需手动使用" if by_card(snapshot.provider)
+            hint = names[minutes] + (f" · 重置卡 {_clock(deadline, now)} 前有效，需手动使用" if card
                                      else " · 官方预告 " + notice)
         else:
             regular = _clock(reset, now) + " 重置"
@@ -183,7 +186,7 @@ def reset_plan(snapshot, windows, deadline, now, history, state):
                 estimate = f"重置时约剩 {value}%"
                 if value != percent_number(left):
                     short = f"届时约剩 {value}%"
-        rows.append(agent_panel.PlanReading(heading, hint, short, estimate))
+        rows.append(agent_panel.PlanReading("" if card else heading, hint, short, estimate))
     return agent_panel.QuotaPlan(scope + notice, tuple(rows), shared, min(runouts)[1] if runouts else None)
 
 
