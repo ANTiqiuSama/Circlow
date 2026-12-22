@@ -801,14 +801,14 @@ class AgentPanelTests(PanelFixture, unittest.TestCase):
         self.tray.snapshots["gemini"] = self.two_window_pools(now)
         self.tray.agents = [dict(self.tray.agents[0], provider="gemini", live=True, model="gemini-3.8-flash")]
         model = self.tray.panel("gemini")
-        self.assertEqual([item[1] for item in model.quota], [31, 69, 32, 70])
-        self.assertEqual([item[2] for item in model.quota], ["5 小时", "7 天"] * 2)
-        self.assertEqual(model.quota_groups, ("Claude/GPT",) * 2 + ("Gemini",) * 2)
-        self.assertEqual(model.quota_slots, (0, 0, 1, 1))              # a pool's columns and chart line share a colour
-        self.assertEqual(model.quota_minutes, (300, 10080) * 2)
-        self.assertEqual(model.quota_tones, ("", "", "active", "active"))
+        self.assertEqual([item[1] for item in model.quota], [31, 32, 70])       # Claude/GPT: only its 5 hours
+        self.assertEqual([item[2] for item in model.quota], ["5 小时", "5 小时", "7 天"])
+        self.assertEqual(model.quota_groups, ("Claude/GPT", "Gemini", "Gemini"))
+        self.assertEqual(model.quota_slots, (0, 1, 1))                 # a pool's columns and chart line share a colour
+        self.assertEqual(model.quota_minutes, (300, 300, 10080))
+        self.assertEqual(model.quota_tones, ("", "active", "active"))
         columns = model.columns()
-        self.assertEqual(len(columns), 4)
+        self.assertEqual(len(columns), 3)
         self.assertLessEqual(columns[-1][1], agent_panel.WIDTH - agent_panel.PAD)
         # The card is as tall as with one column per pool: no jump between icons.
         self.tray.pool_periods = False
@@ -822,6 +822,18 @@ class AgentPanelTests(PanelFixture, unittest.TestCase):
             for scale in (1, 1.25, 1.5):
                 self.assertIsNotNone(scene.render(scale))
 
+    def test_claude_gpt_chart_line_is_the_window_in_the_header(self):
+        from pathlib import Path
+        from forecast import QuotaHistory
+        now = time.time()
+        self.tray.history = QuotaHistory(Path(self.folder.name) / "short-only.json")
+        snapshot = self.tray.snapshots["gemini"] = self.two_window_pools(now)
+        snapshot.pools[0]["windows"][0]["remaining_percent"] = 100.0      # above its week
+        for periods, left in ((True, 100), (False, 69)):                  # the Mac keeps the lowest window
+            self.tray.pool_periods = periods
+            line = next(s for s in self.tray.burn_chart("gemini", now).series if "Claude/GPT" in s.label)
+            self.assertEqual(round(line.points[-1][1]), left)
+
     def test_gemini_panel_leaves_out_windows_that_cannot_be_used_or_shown(self):
         now = time.time()
         self.tray.pool_periods = True
@@ -830,6 +842,13 @@ class AgentPanelTests(PanelFixture, unittest.TestCase):
         model = self.tray.panel("gemini")
         self.assertEqual([(group, item[1], item[2]) for group, item in zip(model.quota_groups, model.quota)],
                          [("Claude/GPT", 0, "7 天"), ("Gemini", 32, "5 小时"), ("Gemini", 70, "7 天")])
+        # With one window left in the other pool too, it is still the 5 hours of this one.
+        snapshot = self.tray.snapshots["gemini"] = self.two_window_pools(now)
+        snapshot.pools[0]["windows"][0]["remaining_percent"] = 100.0
+        snapshot.pools[1]["windows"][1]["remaining_percent"] = 0.0
+        self.assertEqual([item[1] for item in self.tray.panel("gemini").quota], [100, 0])
+        snapshot.pools[0]["windows"][1]["remaining_percent"] = 4.0        # the week is what limits it: shown instead
+        self.assertEqual([item[1] for item in self.tray.panel("gemini").quota], [4, 0])
         snapshot = self.tray.snapshots["gemini"] = self.two_window_pools(now)
         snapshot.pools[0]["windows"][0]["resets_at"] = None               # not started: its period is the title
         self.assertEqual(self.tray.panel("gemini").quota[0], ("5 小时", 31, ""))

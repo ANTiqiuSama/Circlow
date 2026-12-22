@@ -79,17 +79,30 @@ def summary_windows(snapshot, now, history=None):
     return [row for row in detail_windows(snapshot, now) if tones.get(row[4][0]) != "muted"]
 
 
-def pool_period_rows(snapshot, now, tones) -> list[tuple]:
-    """Every usable window of every pool. Empty when the panel has no room for
-    them all, or when no pool has a second one to add."""
-    rows = [pool_row(snapshot.provider, pool, window, detail=True) for pool in snapshot.pools
-            for window in pool_windows(pool, now) if tones.get(pool_series(snapshot.provider, pool, window)) != "muted"]
-    return rows if len(snapshot.pools) < len(rows) <= agent_panel.MAX_COLUMNS else []
+SHORT_ONLY_POOLS = {"claude_gpt"}     # the user wants only the 5 hours of these on the panel
+
+
+def shown_windows(provider, pool, tones, now) -> list[dict]:
+    """The windows of a pool the Windows panel shows: the usable ones, or only
+    the 5 hours. Its week still takes over once that is what stops the work."""
+    usable = [w for w in pool_windows(pool, now) if tones.get(pool_series(provider, pool, w)) != "muted"]
+    if pool.get("key") in SHORT_ONLY_POOLS:
+        return [w for w in usable if w.get("window_minutes") == 300 and w.get("remaining_percent") is not None] or usable
+    return usable
+
+
+def pool_columns(snapshot, now, tones) -> list[tuple]:
+    """A column per shown window of every pool; the lowest of each pool when
+    they do not all fit."""
+    shown = [(pool, shown_windows(snapshot.provider, pool, tones, now)) for pool in snapshot.pools]
+    if len(shown) < sum(len(windows) for _, windows in shown) <= agent_panel.MAX_COLUMNS:
+        return [pool_row(snapshot.provider, pool, window, detail=True) for pool, windows in shown for window in windows]
+    return [pool_row(snapshot.provider, pool, binding_window({"windows": windows})) for pool, windows in shown[:3]]
 
 
 def panel_windows(snapshot, now=None, history=None, *, periods=False) -> list[tuple]:
     """One column per independent pool, or the source's ordinary windows.
-    `periods`: a column for each of a pool's windows where they fit."""
+    `periods`: a column for each of a pool's shown windows where they fit."""
     if snapshot is None:
         return []
     if snapshot.provider == "mimo":
@@ -97,8 +110,8 @@ def panel_windows(snapshot, now=None, history=None, *, periods=False) -> list[tu
     now = time.time() if now is None else now
     if snapshot.pools:
         tones = window_tones(snapshot, now, history)
-        if periods and (rows := pool_period_rows(snapshot, now, tones)):
-            return rows
+        if periods:
+            return pool_columns(snapshot, now, tones)
         return [pool_row(snapshot.provider, pool, binding_window({"windows": chart_windows(snapshot.provider, pool, tones)}))
                 for pool in snapshot.pools[:3]]
     rows = summary_windows(snapshot, now, history)
@@ -313,7 +326,9 @@ class ChartData:
             for slot, pool in enumerate(snapshot.pools):
                 visible = [w for w in pool_windows(pool, now)
                            if tones.get(pool_series(provider, pool, w)) != "muted"]
-                binding = binding_window({"windows": visible})
+                # The overview's line is a window the header shows too.
+                header = shown_windows(provider, pool, tones, now) if getattr(self, "pool_periods", False) else visible
+                binding = binding_window({"windows": header})
                 for w in visible:
                     row = pool_row(provider, pool, w)
                     name = row[0]
