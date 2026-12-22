@@ -56,7 +56,7 @@ import codex_upkeep
 from local_sync import LocalSync, PERFORMANCE_SAVE_SECONDS  # noqa: F401
 from quota_charts import (ChartData, detail_windows, menu_summary, panel_windows, provider_letter, reset_plan,
                           weekly_series_name, window_label)  # noqa: F401
-from quota_windows import percent_number, planned_reset, quota_depleted, quota_low, window_series, window_tones
+from quota_windows import percent_number, planned_reset, pool_series, quota_depleted, quota_low, window_series, window_tones
 from tray_slots import IconSlots, REORDER_MIN_SECONDS  # noqa: F401
 import mimo_usage
 import providers as provider_registry
@@ -250,6 +250,7 @@ def relaunch(*arguments: str) -> None:
 class QuotaTray(ChartData, LocalSync, IconSlots):
     # The native Mac menu still consumes its own banner and alert protocol.
     compact_resets = sys.platform != "darwin"
+    pool_periods = sys.platform != "darwin"      # the Mac card has no room for both windows of each model pool
     # Class-level so test doubles built with __new__ share the same guarantees.
     ui_lock = threading.RLock()
     refresh_lock = threading.Lock()
@@ -518,21 +519,29 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         # Same order for every icon so the panel keeps its size and layout when switching.
         # Window columns are titled by the time left until their reset; the
         # window name stays as a fallback when no reset is scheduled. Model
-        # pools follow suit and name the model under the bar.
-        windows = panel_windows(snapshot, now, getattr(self, "history", None))
+        # pools follow suit and name the model under the bar, or above their
+        # columns when each window has its own (the period is then under the bar).
+        windows = panel_windows(snapshot, now, getattr(self, "history", None), periods=self.pool_periods)
         deadline = reset_watch.planning_deadline(self, provider, now)
         if deadline:
             windows = [(name, left, planned_reset(reset, deadline), minutes, keys)
                        for name, left, reset, minutes, keys in windows]
-        pools = snapshot.pools if snapshot is not None and provider != "mimo" else ()
+        pools = (snapshot.pools or ()) if snapshot is not None and provider != "mimo" else ()
         pooled = bool(pools)
         in_use = self.pool_keys(self.live_models(provider)) if pooled and self.source_working(provider) else set()
+        owners = {pool_series(provider, pool, window): slot for slot, pool in enumerate(pools)
+                  for window in pool.get("windows") or (pool,)}
+        slots = tuple(owners.get(row[4][0], index) for index, row in enumerate(windows)) if pooled else ()
+        groups = tuple(pools[slot].get("label") or pools[slot].get("key") or "额度" for slot in slots)
+        if len(set(slots)) == len(slots):       # one window per pool: its name fits under the bar
+            groups = ()
+        captions = [window_label(row[3]).replace("每周", "7 天") if groups else row[0] for row in windows]
         quota, tones = [], []
         for index, (name, remaining, reset, _, _) in enumerate(windows):
             countdown = reset_distance(reset, now)
-            quota.append((countdown or name, remaining, name if pooled and countdown else ""))
+            quota.append((countdown or captions[index] or name, remaining, captions[index] if pooled and countdown else ""))
             if pooled:
-                tones.append("active" if pools[index].get("key") in in_use else "")
+                tones.append("active" if pools[slots[index]].get("key") in in_use else "")
         state, empty = self.exhausted_state(provider)
         figures: list = [None] * len(quota)
         if state:
@@ -557,13 +566,13 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if display:
             if not tones:
                 tones = [""] * len(windows)
-            for i, (name, _, _, _, keys) in enumerate(windows):
+            for i, (_, _, _, _, keys) in enumerate(windows):
                 effect = display.get(keys[0])
                 if not effect or tones[i] == "paid":
                     continue
                 tones[i] = effect
                 caption = "受周额度限制" if effect == "muted" else "低额度"
-                quota[i] = quota[i][:2] + (name if pooled else caption,)
+                quota[i] = quota[i][:2] + (captions[i] if pooled else caption,)
         data = self.performance["providers"].get(provider, {})
         if snapshot is not None and (snapshot.stale or snapshot.held):
             status, tone = "待核对" if snapshot.held else "旧数据", "stale"
@@ -634,7 +643,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                                       quota_names=tuple(window[0] for window in windows),
                                       quota_resets=tuple(window[2] for window in windows),
                                       quota_minutes=tuple(window[3] for window in windows),
-                                      plan_tokens=plan_tokens, quota_plan=plan)
+                                      plan_tokens=plan_tokens, quota_plan=plan,
+                                      quota_slots=slots, quota_groups=groups)
 
     def open_session(self, key: str) -> None:
         """A click on a bubble: open its session where the user can answer

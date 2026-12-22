@@ -79,8 +79,17 @@ def summary_windows(snapshot, now, history=None):
     return [row for row in detail_windows(snapshot, now) if tones.get(row[4][0]) != "muted"]
 
 
-def panel_windows(snapshot, now=None, history=None) -> list[tuple]:
-    """One column per independent pool, or the source's ordinary windows."""
+def pool_period_rows(snapshot, now, tones) -> list[tuple]:
+    """Every usable window of every pool. Empty when the panel has no room for
+    them all, or when no pool has a second one to add."""
+    rows = [pool_row(snapshot.provider, pool, window, detail=True) for pool in snapshot.pools
+            for window in pool_windows(pool, now) if tones.get(pool_series(snapshot.provider, pool, window)) != "muted"]
+    return rows if len(snapshot.pools) < len(rows) <= agent_panel.MAX_COLUMNS else []
+
+
+def panel_windows(snapshot, now=None, history=None, *, periods=False) -> list[tuple]:
+    """One column per independent pool, or the source's ordinary windows.
+    `periods`: a column for each of a pool's windows where they fit."""
     if snapshot is None:
         return []
     if snapshot.provider == "mimo":
@@ -88,6 +97,8 @@ def panel_windows(snapshot, now=None, history=None) -> list[tuple]:
     now = time.time() if now is None else now
     if snapshot.pools:
         tones = window_tones(snapshot, now, history)
+        if periods and (rows := pool_period_rows(snapshot, now, tones)):
+            return rows
         return [pool_row(snapshot.provider, pool, binding_window({"windows": chart_windows(snapshot.provider, pool, tones)}))
                 for pool in snapshot.pools[:3]]
     rows = summary_windows(snapshot, now, history)

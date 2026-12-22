@@ -33,6 +33,7 @@ GAP = 10.0                  # Clearance between neighbouring bubble boxes.
 LABEL = 20.0                # Caption height under a bubble.
 SUPERSAMPLE = 3
 MAX_BUBBLES = 9
+MAX_COLUMNS = 4             # quota windows side by side: two model pools with two each
 CAPTION_SPARE = 24.0        # Caption may be this much wider than its bubble.
 LIVE_HOLD = 1.5             # A live/idle flip must persist this long before it shows.
 
@@ -157,6 +158,14 @@ class PanelModel:
     quota_minutes: tuple = ()                    # per column: the window's length, None when unknown
     plan_tokens: float | None = None             # MiMo: the account's tokens today, shown before its Credits; None when unknown
     quota_plan: QuotaPlan | None = None
+    quota_slots: tuple = ()                      # per column: its colour's index (the pool's), else the column's own
+    quota_groups: tuple = ()                     # per column: the model pool, named once above its columns
+
+    def slot_of(self, column: int) -> int:
+        return self.quota_slots[column] if column < len(self.quota_slots) else column
+
+    def group_of(self, column: int) -> str:
+        return self.quota_groups[column] if column < len(self.quota_groups) else ""
 
     def figure_of(self, slot: int) -> tuple[str, str] | None:
         return self.quota_figures[slot] if slot < len(self.quota_figures) else None
@@ -165,7 +174,7 @@ class PanelModel:
         return self.quota_tones[slot] if slot < len(self.quota_tones) else ""
 
     def columns(self):
-        return meter_columns(min(3, len(self.quota)) + (self.provider == "mimo"),
+        return meter_columns(min(MAX_COLUMNS, len(self.quota)) + (self.provider == "mimo"),
                              self.provider != "gemini", bool(self.column_iq))
 
     def time_left_of(self, slot: int, now: float) -> float | None:
@@ -219,8 +228,8 @@ class PanelModel:
                 return f"{period} · {label}"
             return label
         return (self.letter, self.title, self.status, self.status_tone, self.tokens_text,
-                tuple((title(slot, item[0]), item[2] if len(item) > 2 else "", self.tone_of(slot))
-                      for slot, item in enumerate(self.quota[:3])),
+                tuple((title(slot, item[0]), item[2] if len(item) > 2 else "", self.tone_of(slot), self.group_of(slot))
+                      for slot, item in enumerate(self.quota[:MAX_COLUMNS])),
                 (self.banner, self.banner_alert, self.intel, self.intel_note),
                 (self.forecast, self.forecast_tone, self.quota_plan), self.today_label, chart_extra_for(self),
                 self.column_iq, self.tps_label, hint_height(self, scale))
@@ -254,6 +263,10 @@ FIGURE_Y = 41
 BAR_MID = 56                # the bar is as thick as LumaCenter's, with a taller mark in the middle
 BAR_H, BAR_MARK = 4, 8
 RESET_Y = 64
+# Columns grouped by model pool: the pool's name goes in the gap above, the
+# rest moves a little into the gap below. The card keeps its height, so it
+# does not jump when the pointer moves on to another icon.
+GROUP_Y, GROUP_TITLE_Y, GROUP_SHIFT = -6, 9, 5
 LABEL_FONT, SMALL_FONT = 12, 12
 FIGURE_FONT, FIGURE_UNIT_FONT = 26, 13      # the big figure and its unit ("%", "tok/s")
 FOOTER_FIRST = 18           # Field bottom to the centre of the first visible line.
@@ -625,7 +638,7 @@ class Scene:
         previous = self._source
         self._source = (model.provider, model.letter)
         switched = not first and previous != self._source
-        values = [item[1] for item in model.quota[:3]]
+        values = [item[1] for item in model.quota[:MAX_COLUMNS]]
         old = self.meters
         if switched:
             # Snapshot the visible lengths, even mid-switch. Two identical
@@ -989,10 +1002,10 @@ class Scene:
         """Animated header: counting quota figures and bars, easing TPS, a sonar
         ping on the title dot while agents work, drifting shells when idle."""
         draw = ImageDraw.Draw(frame)
-        meter_top = METER_TOP + header_offset(model)
+        meter_top = METER_TOP + header_offset(model) + (GROUP_SHIFT if model.quota_groups else 0)
         columns = model.columns()
         now = time.time()
-        for slot, ((x, end), spring, item) in enumerate(zip(columns, self.meters, model.quota[:3])):
+        for slot, ((x, end), spring, item) in enumerate(zip(columns, self.meters, model.quota[:MAX_COLUMNS])):
             value = item[1]
             tone = model.tone_of(slot)
             paid = tone == "paid"     # used up but covered by purchased credits: a full gold bar
@@ -1038,7 +1051,7 @@ class Scene:
                                            fill=CLAY if tone == "low" else shade)
                 continue
             reach = max(height, round(width * filled)) if drawn else 0
-            frame.alpha_composite(pace_sprite(width, height, middle, reach, quota_shade(model.letter, slot, value, pooled(model))),
+            frame.alpha_composite(pace_sprite(width, height, middle, reach, quota_shade(model.letter, model.slot_of(slot), value, pooled(model))),
                                   (left_px, top))
             if drawn:
                 thick, rise = max(2, round(1.5 * scale)), round((BAR_MARK - BAR_H) / 2 * scale)
@@ -2084,10 +2097,10 @@ def background(header: tuple, field_px: int, scale: float) -> Image.Image:
 
 def _header_model(header: tuple) -> PanelModel:
     letter, title, status, tone, _tokens, meters, (banner, alert, intel, note), forecast, daily, chart_padding, _iq, show_tps, hints = header
-    return PanelModel("mimo" if daily else "" if show_tps else "gemini", letter, title, status, tuple((label, None, reset) for label, reset, _ in meters), None, (),
+    return PanelModel("mimo" if daily else "" if show_tps else "gemini", letter, title, status, tuple((label, None, reset) for label, reset, *_ in meters), None, (),
                       tone, banner, forecast[0], forecast[1], banner_alert=alert, quota_plan=forecast[2],
                       intel=intel, intel_note=note, chart_padding=chart_padding,
-                      quota_tones=tuple(column_tone for _, _, column_tone in meters), hint_space=hints)
+                      quota_tones=tuple(meter[2] for meter in meters), hint_space=hints)
 
 
 @lru_cache(maxsize=8)
@@ -2231,9 +2244,11 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     y = METER_TOP + header_offset(model)
     label_font, small = ui_font(px(LABEL_FONT)), ui_font(px(SMALL_FONT))
     columns = meter_columns(len(meters) + bool(daily), bool(show_tps), bool(column_iq))
-    labels = tuple(meters) + (((daily, "", ""),) if daily else ()) + (((show_tps, "", "tps"),) if show_tps else ())
+    labels = tuple(meters) + (((daily, "", "", ""),) if daily else ()) + (((show_tps, "", "tps", ""),) if show_tps else ())
     plan = model.quota_plan
-    for slot_index, ((x, end), (label, reset, column_tone)) in enumerate(zip(columns, labels)):
+    grouped = any(group for *_, group in labels)
+    named = ""
+    for slot_index, ((x, end), (label, reset, column_tone, group)) in enumerate(zip(columns, labels)):
         if plan and slot_index < len(plan.rows):
             row = plan.rows[slot_index]
             for value, pos, ink in ((label, y, MUTED_TEXT),
@@ -2245,12 +2260,19 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
                             break
                     draw.text((px(x), px(pos)), value, font=face, fill=ink, anchor="lt")
             continue
-        draw.text((px(x), px(y)), label, font=label_font, fill=MUTED_TEXT, anchor="lt")
+        if group and group != named:
+            using = any(tone == "active" and name == group for _, _, tone, name in labels)
+            draw.text((px(x), px(y + GROUP_Y)), group, font=ui_font(px(LABEL_FONT), "bold"),
+                      fill=accent(letter) if using else SECONDARY_TEXT, anchor="lt")
+            named = group
+        if grouped and column_tone == "active":
+            column_tone = ""                    # said once, by the pool's name
+        draw.text((px(x), px(y + (GROUP_TITLE_Y if grouped else 0))), label, font=label_font, fill=MUTED_TEXT, anchor="lt")
         if column_tone != "tps":
             if reset:
                 ink = {"active": accent(letter), "paid": PAID, "blocked": CLAY, "low": CLAY, "warning": CLAY}.get(column_tone, MUTED_TEXT)
                 face = ui_font(px(SMALL_FONT), "bold") if column_tone == "active" else small
-                draw.text((px(x), px(y + RESET_Y)), reset, font=face, fill=ink, anchor="lt")
+                draw.text((px(x), px(y + RESET_Y + (GROUP_SHIFT if grouped else 0))), reset, font=face, fill=ink, anchor="lt")
     if column_iq:
         slot = spare_slot(len(meters) + bool(daily), show_tps)
         if slot:

@@ -786,6 +786,64 @@ class AgentPanelTests(PanelFixture, unittest.TestCase):
         self.assertIn("Claude/GPT 40%", tray_app.quota_line(snapshot))
         self.assertEqual(len(tray_app.pool_lines(snapshot)), 3)
 
+    @staticmethod
+    def two_window_pools(now, *, week=69.0, keys=(("claude_gpt", "Claude/GPT"), ("gemini", "Gemini"))):
+        pools = []
+        for index, (key, label) in enumerate(keys):
+            windows = [{"window_minutes": 300, "remaining_percent": 31.0 + index, "resets_at": now + 7200 + 30},
+                       {"window_minutes": 10080, "remaining_percent": week + index, "resets_at": now + 5 * 86400 + 30}]
+            pools.append({"key": key, "label": label, "windows": windows, **windows[0]})
+        return tray_app.QuotaSnapshot("gemini", "Gemini", 300, 69.0, 31.0, now + 7230, now, False, None, pools=pools)
+
+    def test_gemini_panel_shows_both_windows_of_each_pool(self):
+        now = time.time()
+        self.tray.pool_periods = True              # Windows; also checked on the Mac's CI
+        self.tray.snapshots["gemini"] = self.two_window_pools(now)
+        self.tray.agents = [dict(self.tray.agents[0], provider="gemini", live=True, model="gemini-3.8-flash")]
+        model = self.tray.panel("gemini")
+        self.assertEqual([item[1] for item in model.quota], [31, 69, 32, 70])
+        self.assertEqual([item[2] for item in model.quota], ["5 小时", "7 天"] * 2)
+        self.assertEqual(model.quota_groups, ("Claude/GPT",) * 2 + ("Gemini",) * 2)
+        self.assertEqual(model.quota_slots, (0, 0, 1, 1))              # a pool's columns and chart line share a colour
+        self.assertEqual(model.quota_minutes, (300, 10080) * 2)
+        self.assertEqual(model.quota_tones, ("", "", "active", "active"))
+        columns = model.columns()
+        self.assertEqual(len(columns), 4)
+        self.assertLessEqual(columns[-1][1], agent_panel.WIDTH - agent_panel.PAD)
+        # The card is as tall as with one column per pool: no jump between icons.
+        self.tray.pool_periods = False
+        single = self.tray.panel("gemini")
+        self.assertEqual([item[2] for item in single.quota], ["Claude/GPT", "Gemini"])
+        self.assertEqual((single.quota_groups, single.quota_slots), ((), (0, 1)))
+        self.assertEqual(agent_panel.field_top(model), agent_panel.field_top(single))
+        scene = agent_panel.Scene()
+        for step, shown in enumerate((single, model, self.tray.panel("codex"), model)):
+            scene.set_model(shown, step)
+            for scale in (1, 1.25, 1.5):
+                self.assertIsNotNone(scene.render(scale))
+
+    def test_gemini_panel_leaves_out_windows_that_cannot_be_used_or_shown(self):
+        now = time.time()
+        self.tray.pool_periods = True
+        snapshot = self.tray.snapshots["gemini"] = self.two_window_pools(now)
+        snapshot.pools[0]["windows"][1]["remaining_percent"] = 0.0        # the used-up week locks its 5 hours
+        model = self.tray.panel("gemini")
+        self.assertEqual([(group, item[1], item[2]) for group, item in zip(model.quota_groups, model.quota)],
+                         [("Claude/GPT", 0, "7 天"), ("Gemini", 32, "5 小时"), ("Gemini", 70, "7 天")])
+        snapshot = self.tray.snapshots["gemini"] = self.two_window_pools(now)
+        snapshot.pools[0]["windows"][0]["resets_at"] = None               # not started: its period is the title
+        self.assertEqual(self.tray.panel("gemini").quota[0], ("5 小时", 31, ""))
+        # Six windows do not fit: one column per pool, as before.
+        three = (("argon", "Argon"), ("claude_gpt", "Claude/GPT"), ("gemini", "Gemini"))
+        self.tray.snapshots["gemini"] = self.two_window_pools(now, keys=three)
+        model = self.tray.panel("gemini")
+        self.assertEqual([item[2] for item in model.quota], ["Argon", "Claude/GPT", "Gemini"])
+        self.assertEqual(model.quota_groups, ())
+        for pool in self.tray.snapshots["gemini"].pools:                  # nothing known yet: still a panel
+            for window in pool["windows"]:
+                window["remaining_percent"] = None
+        self.assertEqual([item[1] for item in self.tray.panel("gemini").quota], [None] * 3)
+
     def test_codex_at_zero_shows_its_purchased_credits_instead_of_zero_percent(self):
         now = time.time()
         codex = tray_app.QuotaSnapshot("codex", "Codex", 300, 100.0, 0.0, int(now + 3600), now, False, None,
