@@ -333,7 +333,8 @@ def overview_view(tray, now: float, minutes: int, events, daily) -> dict:
         note, warning = view.overview_source_note(snapshot, working, now)
         tones = window_tones(snapshot, now, getattr(tray, "history", None))
         due = deadlines[key]
-        rows = [{"label": " · ".join(filter(None, (label, deadline_tag(key, planned_reset(reset_at, due), due)))), "value": "—" if remaining is None else view.percent(remaining),
+        rows = [{"label": label, "tag": deadline_tag(key, planned_reset(reset_at, due), due),
+                 "value": "—" if remaining is None else view.percent(remaining),
                  "fraction": None if remaining is None else max(0.0, min(1.0, remaining / 100)),
                  "warn": remaining is not None and remaining <= 25, "tone": tones.get(series[0], "scheduled" if due else ""),
                  "reset_at": future_time(planned_reset(reset_at, due), now), "window_seconds": window_seconds(minutes)}

@@ -208,9 +208,12 @@ class PanelModel:
     def render_header(self, scale: float) -> tuple:
         """Static part of the panel (cached background). Quota figures, bars,
         TPS and the burn chart are drawn per frame; the reset line is cached here."""
+        def tag(slot):
+            return self.quota_tags[slot] if slot < len(self.quota_tags) else ""
+
         def title(slot, label):
-            if slot < len(self.quota_tags) and self.quota_tags[slot]:
-                return f"{self.quota_tags[slot]} · {label}"
+            if tag(slot):
+                return label
             if self.quota_plan and slot < len(self.quota_plan.rows) and self.quota_plan.rows[slot].heading:
                 row = self.quota_plan.rows[slot]
                 if self.quota_plan.shared:
@@ -225,7 +228,7 @@ class PanelModel:
                 return f"{self.quota_names[0]} · {label}"
             return label
         return (self.letter, self.title, self.status, self.status_tone, self.tokens_text,
-                tuple((title(slot, item[0]), item[2] if len(item) > 2 else "", self.tone_of(slot))
+                tuple((title(slot, item[0]), item[2] if len(item) > 2 else "", self.tone_of(slot), tag(slot))
                       for slot, item in enumerate(self.quota[:MAX_COLUMNS])),
                 (self.banner, self.banner_alert, self.intel, self.intel_note),
                 (self.forecast, self.forecast_tone, self.quota_plan), self.today_label, chart_extra_for(self),
@@ -1964,6 +1967,22 @@ def _trend(draw, x, cy, s, color, stroke):
     draw.polygon([(x + 11 * s, cy - 5 * s), (x + 12.5 * s, cy - 1.2 * s), (x + 8.6 * s, cy - 2.6 * s)], fill=color)
 
 
+def _bars(draw, x, cy, s, color):
+    """Three rising bars, 9 wide: the model scores' glyph."""
+    for index, height in enumerate((4, 6.5, 9)):
+        left = x + 3.5 * index * s
+        draw.rectangle((round(left), round(cy + (4.5 - height) * s), round(left + 2 * s) - 1, round(cy + 4.5 * s) - 1), fill=color)
+
+
+def _tag(draw, px, s, x, y, text, color) -> float:
+    """A word on a rounded tint before a column's title; the width it takes."""
+    face = ui_font(px(10), "bold")
+    width = draw.textlength(text, font=face) / s + 10
+    draw.rounded_rectangle((px(x), px(y - 2), px(x + width), px(y + 14)), radius=px(5), fill=_with_alpha(color, 46))
+    draw.text((px(x + width / 2), px(y + 6)), text, font=face, fill=color, anchor="mm")
+    return width + 5
+
+
 PILL_TONES = {"low": ((229, 168, 75, 46), (247, 190, 95, 255)), "stale": ((229, 168, 75, 46), (229, 168, 75, 255)), "error": ((226, 92, 92, 46), (226, 92, 92, 255)),
               "paid": (PAID[:3] + (46,), PAID), "blocked": ((226, 92, 92, 46), (226, 92, 92, 255)),
               "idle": ((240, 238, 230, 20), SECONDARY_TEXT)}
@@ -2090,10 +2109,10 @@ def background(header: tuple, field_px: int, scale: float) -> Image.Image:
 
 def _header_model(header: tuple) -> PanelModel:
     letter, title, status, tone, _tokens, meters, (banner, alert, intel, note), forecast, daily, chart_padding, _iq, show_tps, hints = header
-    return PanelModel("mimo" if daily else "" if show_tps else "gemini", letter, title, status, tuple((label, None, reset) for label, reset, _ in meters), None, (),
+    return PanelModel("mimo" if daily else "" if show_tps else "gemini", letter, title, status, tuple((label, None, reset) for label, reset, *_ in meters), None, (),
                       tone, banner, forecast[0], forecast[1], banner_alert=alert, quota_plan=forecast[2],
                       intel=intel, intel_note=note, chart_padding=chart_padding,
-                      quota_tones=tuple(column_tone for _, _, column_tone in meters), hint_space=hints)
+                      quota_tones=tuple(column_tone for _, _, column_tone, _ in meters), hint_space=hints)
 
 
 @lru_cache(maxsize=8)
@@ -2136,8 +2155,8 @@ def _banner(draw, px, s, banner: str, alert: str, intel: tuple, note: str, lette
             draw.rounded_rectangle((px(bx), px(mid - 7), px(bx + badge_w), px(mid + 7)), radius=px(5), fill=RESET_TINT)
             draw.text((px(bx + badge_w / 2), px(mid)), alert, font=badge, fill=(28, 30, 36, 255), anchor="mm")
         x = end + 6 + 8                                  # pill edge, then the gap between the two pills
-    # Right pill, right-aligned in order; when space is short the "智商" label
-    # goes first, then models are dropped from the end.
+    # Right pill, right-aligned in order, a glyph before it; when space is
+    # short, models are dropped from the end.
     gap = 9
 
     def fit(room):
@@ -2157,23 +2176,19 @@ def _banner(draw, px, s, banner: str, alert: str, intel: tuple, note: str, lette
         return chosen, width
 
     space = right + 1 - (x + 6)                          # inside the right pill's padding
-    label = note if intel and note else "智商"
-    label_w = max(60 if not banner else 0, draw.textlength(label, font=small) / s + 7)
+    old = note.partition(" · ")[2] if intel else ""       # "AA 智能 · 旧": the glyph stands for the source
+    label_w = 15 + (draw.textlength(old, font=small) / s + 7 if old else 0)
     pieces, total = fit(space - label_w)
-    labelled = True
-    if not note and len(pieces) < len(intel):
-        bare = fit(space)
-        if len(bare[0]) > len(pieces):
-            (pieces, total), labelled = bare, False
     if not pieces:
         if intel or not note or draw.textlength(note, font=small) / s > space - label_w:
             return
         total = draw.textlength(note, font=small) / s
-    start = right + 1 - total if banner else PAD + (label_w if labelled else 0)
-    left_edge = start - (label_w if labelled or not pieces else 0) - 6
+    start = right + 1 - total if banner else PAD + label_w
+    left_edge = start - label_w - 6
     draw.rounded_rectangle((px(left_edge), px(y0), px(x1), px(y1)), radius=px(7), fill=calm_fill, outline=calm_edge, width=edge)
-    if labelled or not pieces:
-        draw.text((px(start - 7 if banner else PAD), px(mid)), label, font=small, fill=MUTED_TEXT, anchor="rm" if banner else "lm")
+    _bars(draw, px(start - label_w), px(mid), s, MUTED_TEXT)
+    if old:
+        draw.text((px(start - 7), px(mid)), old, font=small, fill=MUTED_TEXT, anchor="rm")
     if not pieces:
         draw.text((px(start), px(mid)), note, font=small, fill=MUTED_TEXT, anchor="lm")
         return
@@ -2237,21 +2252,22 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     y = METER_TOP + header_offset(model)
     label_font, small = ui_font(px(LABEL_FONT)), ui_font(px(SMALL_FONT))
     columns = meter_columns(len(meters) + bool(daily), bool(show_tps), bool(column_iq))
-    labels = tuple(meters) + (((daily, "", ""),) if daily else ()) + (((show_tps, "", "tps"),) if show_tps else ())
+    labels = tuple(meters) + (((daily, "", "", ""),) if daily else ()) + (((show_tps, "", "tps", ""),) if show_tps else ())
     plan = model.quota_plan
-    for slot_index, ((x, end), (label, reset, column_tone)) in enumerate(zip(columns, labels)):
+    for slot_index, ((x, end), (label, reset, column_tone, tag)) in enumerate(zip(columns, labels)):
+        indent = _tag(draw, px, s, x, y, tag, quota_shade(letter, slot_index, 100)) if tag else 0
         if plan and slot_index < len(plan.rows):
             row = plan.rows[slot_index]
-            for value, pos, ink in ((label, y, MUTED_TEXT),
-                                    (row.compact or reset, y + RESET_Y, AMBER if slot_index == plan.urgent else MUTED_TEXT)):
+            for value, left, pos, ink in ((label, x + indent, y, MUTED_TEXT),
+                                          (row.compact or reset, x, y + RESET_Y, AMBER if slot_index == plan.urgent else MUTED_TEXT)):
                 if value:
                     for size in (12, 11, 10, 9, 8):
                         face = ui_font(px(size))
-                        if draw.textlength(value, font=face) <= px(end - x + 8):
+                        if draw.textlength(value, font=face) <= px(end - left + 8):
                             break
-                    draw.text((px(x), px(pos)), value, font=face, fill=ink, anchor="lt")
+                    draw.text((px(left), px(pos)), value, font=face, fill=ink, anchor="lt")
             continue
-        draw.text((px(x), px(y)), label, font=label_font, fill=MUTED_TEXT, anchor="lt")
+        draw.text((px(x + indent), px(y)), label, font=label_font, fill=MUTED_TEXT, anchor="lt")
         if column_tone != "tps":
             if reset:
                 ink = {"active": accent(letter), "paid": PAID, "blocked": CLAY, "low": CLAY, "warning": CLAY}.get(column_tone, MUTED_TEXT)

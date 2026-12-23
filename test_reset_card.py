@@ -122,7 +122,8 @@ class CardPlanTests(PanelFixture, unittest.TestCase):
             model = self.tray.panel("claude")
             self.assertEqual(model.quota_resets, (SHORT, CARD))
             self.assertEqual(model.quota_tones, ("scheduled", "scheduled"))
-            self.assertEqual([title for title, *_ in model.header[5]], ["2小时", "重置卡 · 2天23小时"])
+            self.assertEqual([title for title, *_ in model.header[5]], ["2小时", "2天23小时"])
+            self.assertEqual([tag for *_, tag in model.header[5]], ["", "重置卡"])
             self.assertFalse(model.quota_plan.shared)
             self.assertIn("重置卡", model.quota_plan.rows[1].hint)
             self.assertNotIn("官方预告", repr(model.quota_plan))
@@ -135,7 +136,7 @@ class CardPlanTests(PanelFixture, unittest.TestCase):
         soon = NOW + 3600
         self.tray.snapshots["claude"] = claude(soon)
         model = self.tray.panel("claude")
-        self.assertEqual([title for title, *_ in model.header[5]], ["重置卡 · 1小时"] * 2)
+        self.assertEqual([(title, tag) for title, *_, tag in model.header[5]], [("1小时", "重置卡")] * 2)
         self.assertFalse(mac_engine.panel_view(model, NOW)["shared_reset"])
 
     def test_five_hours_not_started_are_not_named_after_the_card(self, _clock):
@@ -144,7 +145,7 @@ class CardPlanTests(PanelFixture, unittest.TestCase):
         for compact in (True, False):                                      # Windows, Mac
             self.tray.compact_resets = compact
             model = self.tray.panel("claude")
-            self.assertEqual([title for title, *_ in model.header[5]], ["5 小时", "重置卡 · 2天23小时"])
+            self.assertEqual([(title, tag) for title, *_, tag in model.header[5]], [("5 小时", ""), ("2天23小时", "重置卡")])
             self.assertEqual(model.quota_plan.notice, f"周额度 · {datetime.fromtimestamp(CARD):%m/%d %H:%M} 前重置")
             columns = mac_engine.panel_view(model, NOW)["columns"]
             self.assertEqual([column["tag"] for column in columns], ["", "重置卡"])
@@ -153,14 +154,14 @@ class CardPlanTests(PanelFixture, unittest.TestCase):
         self.assertEqual(settings_view.detail_quota_rows(item, NOW, CARD)[0][2], "重置尚未排定")
 
     def test_the_tag_stays_when_the_week_is_used_up_and_goes_with_the_card(self, _clock):
-        for item, title in ((claude(week=0.0), "重置卡 · 2天23小时"), (claude(short=0.0), "重置卡 · 2天23小时"),
-                            (claude(0.0), "5天4小时")):
+        for item, title, tag in ((claude(week=0.0), "2天23小时", "重置卡"), (claude(short=0.0), "2天23小时", "重置卡"),
+                                 (claude(0.0), "5天4小时", "")):
             self.tray.snapshots["claude"] = item
-            self.assertEqual(self.tray.panel("claude").header[5][-1][0], title)
+            self.assertEqual(self.tray.panel("claude").header[5][-1][::3], (title, tag))
 
     def test_the_macs_overview_names_the_card(self, _clock):
         rows = next(s for s in mac_engine.overview_view(self.tray, NOW, 30, [], None)["sources"] if s["key"] == "claude")["rows"]
-        self.assertEqual([row["label"] for row in rows], ["5 小时", "每周 · 重置卡"])
+        self.assertEqual([(row["label"], row["tag"]) for row in rows], [("5 小时", ""), ("每周", "重置卡")])
 
     def test_menus_and_settings_name_the_card(self, _clock):
         item = self.tray.snapshots["claude"]

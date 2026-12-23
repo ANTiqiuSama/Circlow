@@ -228,6 +228,7 @@ struct RowReading: View {
                     .foregroundStyle(Palette.text2)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if !row.tag.isEmpty { TintCapsule(text: row.tag, color: color, small: true) }
                 Spacer(minLength: 6)
                 if row.tone.isEmpty {
                     PaceNote(value: row.fraction, resetAt: row.resetAt, windowSeconds: row.windowSeconds, size: compact ? 10.5 : 11)

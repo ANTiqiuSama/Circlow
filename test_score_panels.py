@@ -84,8 +84,8 @@ class ScorePanels(unittest.TestCase):
             with patch.object(agent_panel.ImageDraw.ImageDraw, "text", collect):
                 scene.render(scale)
             self.assertNotIn("LiveBench", texts)
-            for value in ("AA 智能", "61"):
-                self.assertEqual(texts.count(value), 1, (value, scale))
+            for value, times in (("AA 智能", 0), ("61", 1)):                # a glyph stands for the source
+                self.assertEqual(texts.count(value), times, (value, scale))
         for offset in (0, 24):
             point = (150, agent_panel.PAD + 8 + offset)
             scene.step(1+offset, point, True, False)

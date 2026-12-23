@@ -221,9 +221,11 @@ struct ReadingColumn: View {
         let active = column.tone == "active"
         return ZStack(alignment: .topLeading) {
             TimelineView(.periodic(from: .now, by: 10)) { context in
+                let now = context.date.timeIntervalSince1970
                 HStack(spacing: 5) {
                     Circle().fill(auxiliary ? Palette.text3 : color).frame(width: 6, height: 6)
-                    caption(now: context.date.timeIntervalSince1970)
+                    if tagged(now: now) { TintCapsule(text: column.tag, color: color, small: true) }
+                    caption(now: now)
                         .font(.system(size: 12, weight: active ? .semibold : .regular))
                         .foregroundStyle(muted ? Palette.text3 : active ? Palette.text : Palette.text2)
                         .lineLimit(1)
@@ -274,17 +276,22 @@ struct ReadingColumn: View {
         .frame(height: PanelTop.height - 1, alignment: .topLeading)
     }
 
+    /// Whether the countdown is named by the column's tag, on a tint before it.
+    private func tagged(now: Double) -> Bool {
+        !column.tag.isEmpty && column.planLabel.isEmpty && column.tone != "muted" && (column.resetAt ?? 0) > now
+    }
+
     /// How long until the window resets, counting down ("4小时20分钟"),
     /// then a note from the engine (bought credit); without a reset time,
     /// the window's name.
     private func caption(now: Double) -> Text {
         if !column.planLabel.isEmpty { return Text(column.planLabel) }
         let countdown = column.resetAt.flatMap { ResetText.distance($0 - now) }
-        let tagged = !column.tag.isEmpty
-        let name = tagged ? column.tag : column.name.isEmpty ? column.label : column.name
-        if column.tone == "muted" { return Text("\(column.name.isEmpty ? column.label : column.name) · 受周额度限制") }
-        if column.tone == "low" { return Text(countdown.map { "\(name) · \($0)" } ?? name) }
-        let showName = tagged || (namesWeek && column.windowSeconds == 7 * 86400) || (column.note == column.name && !column.name.isEmpty)
+        let name = column.name.isEmpty ? column.label : column.name
+        if column.tone == "muted" { return Text("\(name) · 受周额度限制") }
+        if column.tone == "low", !tagged(now: now) { return Text(countdown.map { "\(name) · \($0)" } ?? name) }
+        let showName = !tagged(now: now) && ((namesWeek && column.windowSeconds == 7 * 86400)
+            || (column.note == column.name && !column.name.isEmpty))
         let head = countdown.map { showName ? "\(name) · \($0)" : $0 } ?? name
         let note = column.note == column.name || column.note == column.label ? "" : column.note
         guard !note.isEmpty else { return Text(head) }

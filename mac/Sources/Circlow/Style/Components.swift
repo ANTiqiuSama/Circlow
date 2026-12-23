@@ -167,13 +167,15 @@ struct TintCapsule: View {
     var text: String
     var color: Color
     var strong = false
+    /// Beside a caption: no taller than its line.
+    var small = false
 
     var body: some View {
         Text(text)
             .font(.system(size: 10.5, weight: .semibold))
             .lineLimit(1)
-            .padding(.horizontal, 7)
-            .frame(height: 18)
+            .padding(.horizontal, small ? 6 : 7)
+            .frame(height: small ? 16 : 18)
             .foregroundStyle(strong ? Color.black.opacity(0.85) : color)
             .background(Capsule().fill(strong ? color : color.opacity(0.15)))
             .fixedSize()

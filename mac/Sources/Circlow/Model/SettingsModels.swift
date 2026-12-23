@@ -100,6 +100,8 @@ struct SourceQuota: Equatable, ListModel {
 struct QuotaRow: Equatable, ListModel {
     var id = 0
     var label: String
+    /// What the countdown runs to when it is not the window's reset ("重置卡").
+    var tag: String
     var value: String
     var fraction: Double?
     var warn: Bool
@@ -111,6 +113,7 @@ struct QuotaRow: Equatable, ListModel {
 
     init(_ j: JSON) {
         label = j["label"].string
+        tag = j["tag"].string
         value = j["value"].string
         fraction = j["fraction"].double.map { min(max($0, 0), 1) }
         warn = j["warn"].bool

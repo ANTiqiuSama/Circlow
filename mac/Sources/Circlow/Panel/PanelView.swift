@@ -329,8 +329,10 @@ struct Insight: Equatable, Identifiable {
             let scores = Array(model.intel.prefix(2))
             let source = model.intelNote.isEmpty ? "AA 智能" : model.intelNote
             let text = ([source] + scores.map { "\($0.name) \($0.score)" }).joined(separator: " · ")
+            // The glyph says whose scores they are; only their age ("AA 智能 · 旧") or a missing key is worth words.
+            let badge = scores.isEmpty ? source : source.components(separatedBy: " · ").dropFirst().joined(separator: " · ")
             visible.append(Insight(id: "iq", symbol: "chart.bar.fill", color: Palette.text3,
-                                   text: text, badge: source, scores: scores))
+                                   text: text, badge: badge, scores: scores))
         }
         return visible
     }
@@ -383,7 +385,7 @@ private struct ScoreRow: View {
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(hovering ? Palette.text : item.color)
                 .frame(width: 15)
-            TintCapsule(text: item.badge, color: Palette.text2)
+            if !item.badge.isEmpty { TintCapsule(text: item.badge, color: Palette.text2) }
             ForEach(item.scores) { model in
                 HStack(spacing: 4) {
                     Text(model.name)

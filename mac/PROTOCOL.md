@@ -82,7 +82,7 @@ empty string, empty list and null.
   "banner_alert": "",               // non-empty: the banner is highlighted, this is its badge
   "intel": [{"name": "GPT-5.5", "score": "71", "color": "#…", "running": true}],
                                     // the two best AA Intelligence Index scores among usable makers, one per maker
-  "intel_note": "AA 智能",            // source or setup status when scores are unavailable
+  "intel_note": "AA 智能",            // source (the panel shows a glyph, and "旧" after " · "), or status when scores are unavailable
   "quota_reset": "明天 08:00 前重置",  // an announced deadline replaces the generic notice
   "shared_reset": false,            // true only if two windows share one deadline beside the source title
   "columns": [                      // quota windows, at most 3, then TPS
@@ -98,7 +98,7 @@ empty string, empty list and null.
     // For an announced automatic Codex reset, or Claude's dated reset card, reset_at uses the earlier of the
     // account reset and the announcement deadline. This does not change history.
     // plan_label replaces the usual caption (empty for a reset card: the countdown stays).
-    // tag: "重置卡" when the countdown runs to a reset card's last moment; it stands before the countdown.
+    // tag: "重置卡" when the countdown runs to a reset card's last moment; drawn on a rounded tint before the countdown.
     // With a shared reset it names the window instead.
     // Only estimate_short is printed beside the amount. A missing string leaves no extra space.
     // plan_hint and estimate provide full hover and accessibility text. estimate_first marks
@@ -144,7 +144,7 @@ Sent only while the window is open. `page` echoes what the app asked for.
     "sources": [                                      // 剩余额度, one row per source
       {"key": "codex", "name": "Codex", "color": "#…", "working": true,
        "note": "使用中", "warn": false,
-       "rows": [{"label": "5 小时", "value": "62%", "fraction": 0.62, "warn": false,
+       "rows": [{"label": "5 小时", "tag": "", "value": "62%", "fraction": 0.62, "warn": false,
                  "reset_at": 1764667800.0, "window_seconds": 18000}]}   // both omitted when unknown
     ],
     "activity": {                                     // output tokens, stacked by source
