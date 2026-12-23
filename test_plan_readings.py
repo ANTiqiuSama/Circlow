@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import agent_panel as panel
 import mac_engine
 from forecast import Forecast, reset_distance
-from quota_charts import panel_windows, reset_plan
+from quota_charts import _short_exhaustion, panel_windows, reset_plan
 from quota_sources import QuotaSnapshot
 
 
@@ -95,7 +95,7 @@ class PlanReadingTests(unittest.TestCase):
         self.assertTrue(view["shared_reset"])
         short, week = view["columns"]
         self.assertEqual((short["estimate_short"], short["estimate"]), ("约 00:10 用完", "预计明天 00:10 用完"))
-        self.assertEqual(week["estimate_short"], "今天 23:50 左右用完")
+        self.assertEqual(week["estimate_short"], "约 23:50 用完")
         self.assertEqual((short["estimate_first"], week["estimate_first"]), (False, True))
         scene = panel.Scene()
         scene.set_model(model, 0)
@@ -107,6 +107,12 @@ class PlanReadingTests(unittest.TestCase):
             for i, title in enumerate(("5h · 明天 00:30 前重置", "每周 · 明天 00:30 前重置")):
                 box = words[title][0][0]
                 self.assertLess(box[2], model.columns()[i+1][0] * scale)
+
+    def test_a_runout_names_its_day_only_when_it_is_not_today(self):
+        for end, reset, text in ((1200, 3 * 86400, "约 23:50 用完"), (1200, 3600, "约 23:50 用完"),
+                                 (2400, 3600, "约 00:10 用完"), (2400, 3 * 86400, "明天 00:10 左右用完")):
+            with self.subTest(end=end, reset=reset):
+                self.assertEqual(_short_exhaustion(NOW + end, NOW + reset, NOW), text)
 
     def test_stale_or_unaffected_week_retains_ordinary_countdown(self):
         for item in (replace(WEEK, stale=True), replace(WEEK, resets_at=NOW + 1200)):
@@ -137,7 +143,7 @@ class PlanReadingTests(unittest.TestCase):
                 words = render(scene, scale)
                 self.assertEqual(len(words["明天 00:30 前重置"]), 1)
                 self.assertIn(model.forecast, words)
-                ((box, ink),) = words["今天 23:50 左右用完"]
+                ((box, ink),) = words["约 23:50 用完"]
                 self.assertEqual(ink, panel.AMBER)
                 left, right = panel.meter_columns(1)[0]
                 self.assertAlmostEqual(box[0], round(left * scale), delta=1)

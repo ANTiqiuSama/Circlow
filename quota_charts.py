@@ -129,16 +129,16 @@ def _clock(stamp, now):
 
 
 def _short_exhaustion(end, reset, now):
-    """Reuse the heading's date only when the clock unambiguously identifies it."""
+    """A bare clock is the next time it reads so: today, or the day of the reset
+    in the heading within 24 hours. Any other day is named."""
     if end - now < 60:
         return "即将用完"
     at = datetime.fromtimestamp(end)
     today = datetime.fromtimestamp(now)
     same_day = at.date() == datetime.fromtimestamp(reset).date()
-    if same_day and (at.date() == today.date() or (end - now < 86400 and at.time() < today.time())):
+    if at.date() == today.date() or (same_day and end - now < 86400 and at.time() < today.time()):
         return "约 " + at.strftime("%H:%M") + " 用完"
-    day = "今天 " if at.date() == today.date() else ""
-    return day + _clock(end, now) + " 左右用完"
+    return _clock(end, now) + " 左右用完"
 
 
 def reset_plan(snapshot, windows, deadline, now, history, state):
