@@ -145,7 +145,7 @@ class CardPlanTests(PanelFixture, unittest.TestCase):
             self.tray.compact_resets = compact
             model = self.tray.panel("claude")
             self.assertEqual([title for title, *_ in model.header[5]], ["5 小时", "重置卡 · 2天23小时"])
-            self.assertEqual(model.quota_plan.notice, "周额度 · 12/25 15:59 前重置")
+            self.assertEqual(model.quota_plan.notice, f"周额度 · {datetime.fromtimestamp(CARD):%m/%d %H:%M} 前重置")
             columns = mac_engine.panel_view(model, NOW)["columns"]
             self.assertEqual([column["tag"] for column in columns], ["", "重置卡"])
             self.assertIsNone(columns[0]["reset_at"])
