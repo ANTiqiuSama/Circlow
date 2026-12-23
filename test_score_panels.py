@@ -38,7 +38,7 @@ class ScorePanels(unittest.TestCase):
     def test_asl_sync_and_old_livebench_cache_cannot_replace_aa(self):
         tray = self.tray
         scores, source = tray.panel_intel(self.now, ["gpt-6.2-astra"])
-        self.assertEqual((source, scores[0]), ("AA 智能", ("GPT-6.3 Astra Max", "61", "ok", False)))
+        self.assertEqual((source, scores[0]), ("AA 智能", ("GPT-6.3 Astra", "61", "ok", False)))
         new = model_iq.ModelScore("new", "gpt-6.3-astra", "openai", 96)
         self.assertTrue(model_iq.adopt(tray.iq_state, {"fetched_at": self.now+2, "models": [vars(self.asl), vars(new)]}, "Win"))
         self.assertEqual(tray.panel_intel(self.now+3), (scores, source))
@@ -59,13 +59,20 @@ class ScorePanels(unittest.TestCase):
             self.assertEqual(tray.panel_intel(self.now), ((), "AA 读取失败"))
             self.assertEqual(aa_iq.grok_column(tray.aa_state, self.now), ())
 
-    def test_raw_intelligence_and_numeric_tie_break_include_reasoning_mode(self):
+    def test_raw_intelligence_and_numeric_tie_break_leave_out_the_reasoning_mode(self):
         state = self.tray.aa_state
         for version, score in [("6.4", 60.9), ("6.10", 61), ("6.11", 60.99)]:
             state.rows.append(dict(state.rows[0], slug="gpt-" + version, name=f"GPT-{version} Astra (Max)", intelligence=score))
         state.rows.append(dict(slug="grok-4-7", name="Grok 4.7 (Xhigh)", provider="SpaceXAI", intelligence=34))
-        self.assertEqual(aa_iq.panel(state, self.now)[0][0][:2], ("GPT-6.10 Astra Max", "61"))
-        self.assertEqual(aa_iq.grok_column(state, self.now), ("AA 智能", "34", "Grok 4.7 Xhigh", ""))
+        self.assertEqual(aa_iq.panel(state, self.now)[0][0][:2], ("GPT-6.10 Astra", "61"))
+        column = aa_iq.grok_column(state, self.now)
+        self.assertEqual(column, ("AA 智能", "34", "Grok 4.7", ""))
+        self.assertEqual(agent_panel.score_title(column), "Grok 4.7")
+        self.assertEqual(agent_panel.score_title(aa_iq.grok_column(state, self.now + 90000)), "Grok 4.7 · 旧")
+        model = agent_panel.PanelModel("grok", "X", "Grok", "空闲", (("5天11小时", 78, ""),), 0, (), column_iq=column)
+        extra = mac_engine.panel_view(model, self.now)["extra"]
+        self.assertEqual((extra["label"], extra["name"], extra["glyph"], extra["value"]),
+                         ("Grok 4.7", "AA 智能 · Grok 4.7", "scores", "34"))
 
     def test_one_aa_row_and_hit_targets_at_four_dpis(self):
         tray = self.tray

@@ -326,7 +326,7 @@ struct Insight: Equatable, Identifiable {
         }
         var visible = Array(out.prefix(2))
         if !model.intel.isEmpty || !model.intelNote.isEmpty {
-            let scores = Array(model.intel.prefix(2))
+            let scores = Array(model.intel.prefix(3))
             let source = model.intelNote.isEmpty ? "AA 智能" : model.intelNote
             let text = ([source] + scores.map { "\($0.name) \($0.score)" }).joined(separator: " · ")
             // The glyph says whose scores they are; only their age ("AA 智能 · 旧") or a missing key is worth words.
@@ -373,7 +373,7 @@ struct InsightList: View {
     }
 }
 
-/// Let long model names shrink independently and keep both scores readable.
+/// Let long model names shrink independently and keep every score readable.
 private struct ScoreRow: View {
     let item: Insight
     @Environment(\.appActions) private var actions

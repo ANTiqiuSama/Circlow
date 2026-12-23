@@ -149,7 +149,7 @@ class PanelTest(unittest.TestCase):
         fresh = SimpleNamespace(stale=False, error=None)
         self.assertEqual(mac_engine.panel_view(self.model(), 1000.0, fresh)["forecast"], "按当前速度可用到重置")
 
-    def test_iq_line_keeps_the_two_best_usable_makers(self):
+    def test_iq_line_keeps_the_three_best_usable_makers(self):
         import model_iq
         scores = [model_iq.ModelScore("a", "claude-opus-5.5", "anthropic", 96.0),
                   model_iq.ModelScore("b", "gpt-6.2-astra", "openai", 97.0),
@@ -170,7 +170,9 @@ class PanelTest(unittest.TestCase):
         view = mac_engine.panel_view(model, 1000.0, None, intel)
         self.assertEqual([item["name"] for item in view["intel"]], ["Opus 5.5", "Gemini 4 Pro"])
         states["codex"] = "paid"                    # bought credit: GPT can be used
-        self.assertEqual([item["name"] for item in mac_engine.usable_intel(tray, model)], ["GPT-6.2 Astra", "Opus 5.5"])
+        self.assertEqual([item["name"] for item in mac_engine.usable_intel(tray, model)], ["GPT-6.2 Astra", "Opus 5.5", "Gemini 4 Pro"])
+        tray.snapshots["grok"].error = None         # signed in again, but fourth
+        self.assertEqual(len(mac_engine.usable_intel(tray, model)), 3)
         self.assertIsNone(mac_engine.usable_intel(tray, self.model()))     # nothing read yet: tray_app's note stays
 
     def test_chart_carries_the_pace_forward_to_empty_or_reset(self):

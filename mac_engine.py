@@ -182,7 +182,7 @@ def panel_forecast(model, snapshot) -> tuple[str, str]:
 # Each source's models, by the IQ board's maker names (model_iq.maker).
 SOURCE_MAKERS = {"claude": ("anthropic",), "codex": ("openai",), "gemini": ("google",), "grok": ("xai",),
                  "mimo": ("xiaomi",)}
-INTEL_SHOWN = 2        # models on the panel's IQ line
+INTEL_SHOWN = 3        # models on the panel's IQ line, as on Windows
 
 
 def usable_makers(tray) -> set[str]:
@@ -260,7 +260,8 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
         extra = {"label": model.today_label, "value": number, "unit": unit, "note": model.today_note}
     elif model.column_iq:
         label, figure, caption, unit = (tuple(model.column_iq) + ("", "", "", ""))[:4]
-        extra = {"label": label, "value": figure, "unit": unit, "note": caption}
+        extra = {"label": agent_panel.score_title(model.column_iq), "name": " · ".join(filter(None, (label, caption))),
+                 "glyph": "scores", "value": figure, "unit": unit, "note": ""}
     if intel is None:
         intel = [{"name": name, "score": score, "color": view.GREEN if running else view.INK_2, "running": bool(running)}
                  for name, score, _tone, running in ((tuple(item) + ("", "", "", False))[:4] for item in model.intel)]

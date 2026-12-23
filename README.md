@@ -383,7 +383,7 @@ Circlow 并行读取下列公开接口。没有有效预告时，分别计算各
 
 ## 模型智商与自动换榜
 
-悬停面板默认只显示 [Artificial Analysis](https://artificialanalysis.ai/) 的智能指数和推理档位。点击这一行打开「设置 → 模型智商」。每家厂商选一个得分最高的模型，按原始分数比较。同系列同分时优先新版，分数更低或暂未测评的新版不会占位。Mac 展示当前可用厂商的前两名，Windows 最多显示三名。Grok 面板另显示该厂商的最高 AA 智能指数和相应型号。
+悬停面板默认只显示 [Artificial Analysis](https://artificialanalysis.ai/) 的智能指数，推理档位在设置页的榜单里看。点击这一行打开「设置 → 模型智商」。每家厂商选一个得分最高的模型，按原始分数比较。同系列同分时优先新版，分数更低或暂未测评的新版不会占位。最多显示三名，Mac 只算当前可用的厂商。Grok 面板另显示该厂商的最高 AA 智能指数和相应型号。
 
 - 从 [AA 官方入口](https://artificialanalysis.ai/api-key-management-redirect) 获取 Key，在「设置 → 模型智商 → Artificial Analysis → AA API Key」填入后点「立即读取」或「保存并立即读取」。每 6 小时分页读取 [AA 官方免费 API](https://artificialanalysis.ai/data-api/docs/reference)，整榜成功后才替换本机缓存，限流时按返回的时间等待。读数超过 24 小时标「旧」。没有智能指数时，面板显示配置或读取状态，不用其他榜单代替。
 - 设置页同时列出 AA 编程和智能指数，缺失项显示「—」。[AI Stupid Level](https://aistupidlevel.info/) 编程榜只在设置中单独查看。配置 ASL 订阅后每 3 小时检查一次，每个 UTC 日最多 7 次自动请求、3 次预留手动请求。

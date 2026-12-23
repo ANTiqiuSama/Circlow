@@ -273,7 +273,7 @@ class Fake:
             model["columns"] = [
                 {"label": "每周", "value": f"{r['week']:.0f}", "unit": "%", "fraction": r["week"] / 100, "color": COLORS[key]},
             ]
-            model["extra"] = {"label": "智商", "value": "71", "unit": "", "note": "Grok 4"}
+            model["extra"] = {"label": "Grok 4", "name": "AA 智能 · Grok 4", "glyph": "scores", "value": "71", "unit": "", "note": ""}
         return model
 
     # settings -----------------------------------------------------------

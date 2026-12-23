@@ -57,7 +57,7 @@ private func insightSmoke() -> Bool {
     ]))
     let rows = Insight.list(panel)
     guard rows.count == 3, rows.first?.id == "banner", rows[1].urgent, rows[2].id == "iq",
-          rows[2].badge == "旧", rows[2].text.hasPrefix("AA 智能"), rows[2].scores.map(\.score) == ["61", "59"] else { return false }
+          rows[2].badge == "旧", rows[2].text.hasPrefix("AA 智能"), rows[2].scores.map(\.score) == ["61", "59", "34"] else { return false }
     panel.intel = []
     panel.intelNote = "设置 AA API Key"
     guard Insight.list(panel).last?.badge == panel.intelNote else { return false }

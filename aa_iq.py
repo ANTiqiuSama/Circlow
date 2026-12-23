@@ -71,13 +71,13 @@ def panel(state: AAState | None, now: float, makers: set[str] | None = None,
     if state.fetched_at and now - state.fetched_at >= model_iq.STALE_SECONDS:
         label += " · 旧"
     best = model_iq.ranked(scores, running, makers, limit)
-    # Keep the reasoning effort, omit verbose benchmark fallback policy.
-    return tuple((re.sub(r" \(([^,()]+)(?:, [^()]*)?\)$", r" \1", m.short),
+    # Each maker's best is at its own reasoning effort, "(Max, Default Fallback)": the settings list it.
+    return tuple((re.sub(r" \([^()]*\)$", "", m.short),
                   model_iq.score_text(m, decimal=True), "ok", active) for m, active in best), label if best else ""
 
 
 def grok_column(state: AAState | None, now: float) -> tuple:
-    """Use the same raw index and reasoning mode as the score row."""
+    """Use the same raw index and name as the score row."""
     scores, label = panel(state, now, {"xai"}, 1)
     if not scores:
         return ()

@@ -80,6 +80,8 @@ struct QuotaColumn: Equatable, ListModel {
     var estimateFirst = false
     /// What the countdown runs to when it is not the window's reset ("重置卡").
     var tag = ""
+    /// "scores": a model's score, titled by the scores' glyph and its label.
+    var glyph = ""
     /// When the window resets (Unix seconds), nil when unknown.
     var resetAt: Double?
     /// How long the window is, nil when unknown (its bar compares the quota with the time left).
@@ -100,6 +102,7 @@ struct QuotaColumn: Equatable, ListModel {
         estimateShort = j["estimate_short"].string
         estimateFirst = j["estimate_first"].bool
         tag = j["tag"].string
+        glyph = j["glyph"].string
         resetAt = j["reset_at"].double
         windowSeconds = j["window_seconds"].double
         value = j["value"].string

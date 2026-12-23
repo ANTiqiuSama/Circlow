@@ -81,7 +81,7 @@ empty string, empty list and null.
   "banner": "",                     // a notice line (Codex announcement, recent report or 24 h forecast of at least 50 %)
   "banner_alert": "",               // non-empty: the banner is highlighted, this is its badge
   "intel": [{"name": "GPT-5.5", "score": "71", "color": "#…", "running": true}],
-                                    // the two best AA Intelligence Index scores among usable makers, one per maker
+                                    // the three best AA Intelligence Index scores among usable makers, one per maker
   "intel_note": "AA 智能",            // source (the panel shows a glyph, and "旧" after " · "), or status when scores are unavailable
   "quota_reset": "明天 08:00 前重置",  // an announced deadline replaces the generic notice
   "shared_reset": false,            // true only if two windows share one deadline beside the source title
@@ -108,6 +108,7 @@ empty string, empty list and null.
   ],
   "tps": {"label": "TPS", "value": "41.2", "unit": "tok/s", "note": "本机 5.1"},   // or null
   "extra": {"label": "今日 token", "value": "12.4", "unit": "M", "note": "3.43B Credits"},   // or null
+                                    // a model's score has "glyph": "scores", drawn for the dot; label is then the model, name says whose index
                                     // MiMo: the account's tokens today with their Credits as the note
                                     // ("今日 Credits" and no note while the tokens are unknown); Grok: its IQ
   "forecast": "按当前速度可用到重置", "forecast_tone": "ok", "forecast_color": "#…",

@@ -223,7 +223,13 @@ struct ReadingColumn: View {
             TimelineView(.periodic(from: .now, by: 10)) { context in
                 let now = context.date.timeIntervalSince1970
                 HStack(spacing: 5) {
-                    Circle().fill(auxiliary ? Palette.text3 : color).frame(width: 6, height: 6)
+                    if column.glyph == "scores" {
+                        Image(systemName: "chart.bar.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Palette.text3)
+                    } else {
+                        Circle().fill(auxiliary ? Palette.text3 : color).frame(width: 6, height: 6)
+                    }
                     if tagged(now: now) { TintCapsule(text: column.tag, color: color, small: true) }
                     caption(now: now)
                         .font(.system(size: 12, weight: active ? .semibold : .regular))
@@ -286,6 +292,7 @@ struct ReadingColumn: View {
     /// the window's name.
     private func caption(now: Double) -> Text {
         if !column.planLabel.isEmpty { return Text(column.planLabel) }
+        if !column.glyph.isEmpty { return Text(column.label) }
         let countdown = column.resetAt.flatMap { ResetText.distance($0 - now) }
         let name = column.name.isEmpty ? column.label : column.name
         if column.tone == "muted" { return Text("\(name) · 受周额度限制") }

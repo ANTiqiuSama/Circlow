@@ -257,7 +257,7 @@ class PanelModel:
 METER_TOP = PAD + 32        # Top of the quota / TPS row.
 # Rows of a header column, from METER_TOP: its title, the figure's baseline,
 # the bar, and the reset time under the bar. Columns without a bar (TPS,
-# today's use, the IQ slot) put their second line ("本机 5") on the bar's
+# today's use) put their second line ("本机 5") on the bar's
 # line, level with the bars beside them.
 FIGURE_Y = 41
 BAR_MID = 56                # the bar is as thick as LumaCenter's, with a taller mark in the middle
@@ -294,6 +294,13 @@ def meter_columns(count: int, show_tps: bool = True, show_iq: bool = False) -> l
             columns[0] = (PAD, tps_left - 16)
         columns.append((tps_left, WIDTH - PAD - 16))
     return columns
+
+
+def score_title(column: tuple) -> str:
+    """The spare column's title, beside the scores' glyph: whose score it is,
+    and "旧" when it is old ("AA 智能 · 旧"); its label when no model is named."""
+    label, _figure, model = (tuple(column) + ("", "", ""))[:3]
+    return " · ".join(filter(None, (model, label.partition(" · ")[2]))) if model else label
 
 
 def spare_slot(count: int, show_tps: bool = True) -> tuple[float, float] | None:
@@ -2277,12 +2284,11 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
         slot = spare_slot(len(meters) + bool(daily), show_tps)
         if slot:
             x, end = slot
-            label, value, caption, unit = (tuple(column_iq) + ("",))[:4]
-            draw.text((px(x), px(y)), label, font=label_font, fill=MUTED_TEXT, anchor="lt")
-            if caption:
-                # Within its own column: the next one's figure has a line there too.
-                caption = forecast_text(caption, px(end - x), small, draw)
-                draw.text((px(x), px(y + BAR_MID)), caption, font=small, fill=MUTED_TEXT, anchor="lm")
+            _label, value, _model, unit = (tuple(column_iq) + ("",))[:4]
+            _bars(draw, px(x), px(y + 6), s, MUTED_TEXT)
+            # Within its own column: the next one has a title on this line too.
+            title = forecast_text(score_title(column_iq), px(end - x - 15), label_font, draw)
+            draw.text((px(x + 15), px(y)), title, font=label_font, fill=MUTED_TEXT, anchor="lt")
             blit_at(content, figure(value or "—", unit, TEXT, TEXT, s), px(x), px(y + FIGURE_Y))
     if _stack_scores(model):
         _banner(draw, px, s, banner, alert, (), "", letter)
