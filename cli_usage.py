@@ -361,7 +361,7 @@ def run_temporary_usage(executable: str, args: list[str], timeout: float = 25.0,
                 terminal.write("\r")
                 last_request_at = time.monotonic()
             if not terminal.isalive():
-                raise RuntimeError(f"{probe.name} 额度读取会话提前退出，请检查 CLI 登录状态")
+                raise RuntimeError(f"{probe.name} 会话中途退出，稍后重试")
             time.sleep(0.1)
         raise TimeoutError(f"{probe.name} 会话在 {timeout:g} 秒内未返回 {probe.missing}")
     finally:
@@ -405,7 +405,7 @@ def _run_posix_usage(executable: str, args: list[str], timeout: float, probe: Us
             except pexpect.TIMEOUT:
                 pass
             except pexpect.EOF:
-                raise RuntimeError(f"{probe.name} 额度读取会话提前退出，请检查 CLI 登录状态") from None
+                raise RuntimeError(f"{probe.name} 会话中途退出，稍后重试") from None
             raw = "".join(captured)
             current = clean_terminal_text(raw)
             shown = probe.shown(raw, current)
@@ -428,7 +428,7 @@ def _run_posix_usage(executable: str, args: list[str], timeout: float, probe: Us
                 child.send(probe.command + "\r")
                 last_request_at = now
             if not child.isalive():
-                raise RuntimeError(f"{probe.name} 额度读取会话提前退出，请检查 CLI 登录状态")
+                raise RuntimeError(f"{probe.name} 会话中途退出，稍后重试")
         raise TimeoutError(f"{probe.name} 会话在 {timeout:g} 秒内未返回 {probe.missing}")
     finally:
         descendants = _child_processes(child.pid, executable)
@@ -813,6 +813,7 @@ CLAUDE_FAILED_RE = re.compile(r"usage\s+page\s+is\s+rate\s+limited(?:\s+until\s+
 # The page opens on the figures of its last visit, then loads: "Refreshing
 # usage…". When that fails it keeps them: "Showing last-known usage as of 55m
 # ago (rate limited until 4:32pm)".
+CLAUDE_UNFINISHED = "Claude 用量页一直没有刷新完"
 CLAUDE_BUSY_RE = re.compile(r"refreshing\s+usage", re.I)
 CLAUDE_SAVED_RE = re.compile(
     r"showing\s+last-known\s+usage(?:\s+as\s+of\s+(?P<when>[^(\n]+))?(?:\s*\((?P<why>[^)\n]*))?", re.I)
@@ -943,7 +944,7 @@ def claude_saved_age(text: str) -> tuple[float, str] | None:
     saved = CLAUDE_SAVED_RE.search(clean)
     if saved is None:
         if CLAUDE_BUSY_RE.search(clean):
-            raise RuntimeError("Claude 用量页一直没有刷新完")
+            raise RuntimeError(CLAUDE_UNFINISHED)
         return None
     limited = re.search(r"rate\s+limited(?:\s+until\s+(.+))?", saved["why"] or "", re.I)
     note = ("Claude 用量页没能刷新" if limited is None else

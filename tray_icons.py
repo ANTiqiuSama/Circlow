@@ -120,7 +120,7 @@ def countdown_value(seconds: float) -> tuple[int, str]:
     return max(1, math.ceil(seconds / 60)), "m"
 
 
-ERROR_PREFIX_RE = re.compile(r"^(?:读取 /usage 失败：)?(?:\w+(?:Error|Exception): )*")
+ERROR_PREFIX_RE = re.compile(r"^(?:读取(?: /usage )?失败：)?(?:\w+(?:Error|Exception): )*")
 
 
 def stale_note(snapshot: QuotaSnapshot, now: float) -> str:
@@ -128,7 +128,7 @@ def stale_note(snapshot: QuotaSnapshot, now: float) -> str:
     error = ERROR_PREFIX_RE.sub("", snapshot.error or "").strip()
     if not error:
         reason = "未能读取最新额度"
-    elif "Timeout" in (snapshot.error or "") or "秒内未" in error:
+    elif "Timeout" in (snapshot.error or "") or "秒内未" in error or "响应超时" in error:
         reason = "读取超时"
     else:
         reason = error if len(error) <= 24 else error[:23] + "…"

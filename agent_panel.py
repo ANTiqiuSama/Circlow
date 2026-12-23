@@ -220,7 +220,7 @@ class PanelModel:
                     return f"每周 · {row.heading}"
                 return row.heading
             if (len(self.quota) == 1 and self.quota_names and self.quota_minutes
-                    and self.quota_minutes[0] == 10080 and self.provider not in ("gemini", "codex")
+                    and self.quota_minutes[0] == 10080 and self.provider not in ("gemini", "codex", "grok")
                     and self.quota_names[0] and self.quota_names[0] != label):
                 return f"{self.quota_names[0]} · {label}"
             return label

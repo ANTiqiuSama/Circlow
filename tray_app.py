@@ -1091,6 +1091,9 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                     if self.history is not None:
                         self.history.save()         # the samples of the last minute, if any
                     self.note_weeks()
+                    if now - self.__dict__.setdefault("cleaned_at", now) >= TEMPORARY_MIN_AGE:
+                        self.cleaned_at = now       # the start-up cleaning, for a tray left running for days
+                        clean_stale_temporaries()
                 if now - getattr(self, "registered_at", 0.0) >= 30:
                     self.registered_at = now
                     self.ensure_icons_registered()

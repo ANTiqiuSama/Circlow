@@ -19,7 +19,7 @@ Triggers, per provider:
 * quota used up (Grok)                         -> rarely, then every couple of
                                                   minutes shortly before the reset
 * no such quota on this account (Claude without a subscription), or repeated
-  failures                                     -> every GIVE_UP seconds; manual
+  failures with no figure ever read            -> every GIVE_UP seconds; manual
                                                   refresh still reads at once
 Hover < active < idle for every source. Grok's reader launches a whole CLI
 session, so its intervals are the widest, and no source is read again sooner
@@ -253,7 +253,11 @@ class RefreshScheduler:
                 if signed_out(error):
                     delay, reason = max(SIGNED_OUT[provider], GIVE_UP[provider] or 0), "未登录"
                     self.dormant[provider] = True
-                elif error and GIVE_UP[provider] and (no_plan(error) or self.failures[provider] > GIVE_UP_AFTER):
+                elif error and GIVE_UP[provider] and (no_plan(error) or (
+                        self.failures[provider] > GIVE_UP_AFTER and figures(snapshot)[:2] == (None, None))):
+                    # Repeated failures alone say "no quota here" only while
+                    # none was ever read: a source still showing its last
+                    # figures has one, and keeps the normal retries.
                     delay, reason = GIVE_UP[provider], ("无可用额度" if no_plan(error) else "多次失败")
                     self.dormant[provider] = True
                 self.due[provider] = now + delay

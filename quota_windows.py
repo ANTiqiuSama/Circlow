@@ -8,8 +8,9 @@ WEEKLY_FOCUS_LIMIT = 15.0
 
 
 def planned_reset(regular, deadline):
-    """Presentation and projections only. History is always keyed by the account reset."""
-    return min(regular, deadline) if regular and deadline else regular or deadline
+    """Presentation and projections only. History is always keyed by the account
+    reset. A window without one has not started: there is nothing to end earlier."""
+    return min(regular, deadline) if regular and deadline else regular
 
 
 def quota_low(value: float | None) -> bool:

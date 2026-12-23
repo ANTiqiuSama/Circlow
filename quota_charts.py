@@ -152,7 +152,7 @@ def reset_plan(snapshot, windows, deadline, now, history, state):
             or state not in (None, "near", "near_working")):
         return None
     names = {300: "5h 限额", 10080: "周额度"}
-    if any(minutes not in names or left is None or left <= 0 or not reset or reset <= now
+    if any(minutes not in names or left is None or left <= 0 or (left < 100 if not reset else reset <= now)
            for _, left, reset, minutes, _ in windows):
         return None
     affected = [names[minutes] for _, _, reset, minutes, _ in windows if reset == deadline]
@@ -169,12 +169,14 @@ def reset_plan(snapshot, windows, deadline, now, history, state):
             heading = period if shared else ("5h · " if minutes == 300 else "") + notice
             hint = names[minutes] + (f" · 重置卡 {_clock(deadline, now)} 前有效，需手动使用" if card
                                      else " · 官方预告 " + notice)
+        elif not reset:                     # not started: no time to count down to, nothing to estimate
+            heading, hint = period, names[minutes] + " · 下次使用时开始计时"
         else:
             regular = _clock(reset, now) + " 重置"
             heading = period + " · " + regular
             hint = names[minutes] + " · " + regular
         estimate, short = "", ""
-        if history is not None:
+        if history is not None and reset:
             secondary = series[0] == snapshot.provider + ":secondary"
             projection = history.forecast_for(snapshot, now, secondary=secondary, deadline=deadline)
             end = projection.exhausts_at

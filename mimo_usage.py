@@ -713,6 +713,9 @@ class MimoView:
     today_tokens: float | None = None      # tokens of the account today; None when the console did not say
 
 
+PACE_DAYS = 7                   # the console's daily figures the pace is taken from
+
+
 class MimoTracker:
     def __init__(self, ledger: LocalLedger | None = None, history_path: Path | None = None):
         self.ledger = ledger or LocalLedger()
@@ -796,6 +799,25 @@ class MimoTracker:
             self.error = error if (plan is None or plan.source != "console") else None
             return self.plan
 
+    @staticmethod
+    def _console_pace(day_open: dict[str, float], used: float | None, midnight: float, now: float) -> float | None:
+        """Credits/day since the earliest first-of-day reading in the last
+        PACE_DAYS days; None with under two days of them or a new period."""
+        if used is None:
+            return None
+        opened = []
+        for day, count in day_open.items():
+            try:
+                at = datetime.strptime(day, "%Y-%m-%d").timestamp()
+            except ValueError:
+                continue
+            if midnight - (PACE_DAYS + 0.5) * 86400 <= at <= midnight - 1.5 * 86400:      # half a day: clock changes
+                opened.append((at, count))
+        if not opened:
+            return None
+        at, count = min(opened)
+        return (used - count) / ((now - at) / 86400) if used >= count else None
+
     def view(self, now: float | None = None) -> MimoView:
         now = now or time.time()
         with self.lock:
@@ -837,6 +859,8 @@ class MimoTracker:
         if observed_days:
             recent = sum(observed_days) / len(observed_days)
             pace = max(pace or 0.0, recent)
+        # The console's own figures over the last week cover every device.
+        pace = self._console_pace(day_open, used, midnight, now) or pace
         exhausts = None
         if remaining is not None and pace and pace > 0:
             exhausts = now + remaining / pace * 86400

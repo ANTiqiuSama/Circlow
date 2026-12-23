@@ -10,7 +10,7 @@ import json
 import math
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Lock
 from typing import Any, Iterable
@@ -25,7 +25,7 @@ MIN_SPAN_SECONDS = 10 * 60      # Do not extrapolate from a few seconds.
 FAST_LOOKBACK_SECONDS = 20 * 60 # A sustained burst can justify an earlier, conditional forecast.
 FAST_MIN_SPAN_SECONDS = 60
 FAST_MIN_SPEND = 3.0             # percentage points, across at least three readings
-FAST_MAX_AGE_SECONDS = 120
+FAST_MAX_AGE_SECONDS = 270       # longer than the widest gap between reads in use (~200 s), or the outlook flips in between
 LOW_SPARE_PERCENT = 5.0
 CLAUDE_DROP_TOLERANCE = 5.0   # same reset: reject partial recovery, retain >=95% full resets
 RESET_TOLERANCE = 180           # Reset timestamps jitter a little between reads.
@@ -36,6 +36,9 @@ IDLE_RATE = 0.05                # %/hour treated as "no measurable use".
 DAY_PACE_MINUTES = 1440
 DAY_LOOKBACK_SECONDS = 24 * 3600
 DAY_MIN_SPAN_SECONDS = 6 * 3600
+# A plan of a month or more (MiMo's year) is paced by its last week.
+LONG_PACE_MINUTES = 30 * 1440
+LONG_LOOKBACK_SECONDS = 7 * 86400
 
 
 @dataclass(frozen=True)
@@ -52,6 +55,7 @@ class Forecast:
     rate_per_hour: float | None = None
     exhausts_at: float | None = None
     before_reset: bool | None = None
+    basis: str = ""                 # what the pace was taken from, for a tile's second line
 
 
 def duration_text(seconds: float) -> str:
@@ -244,10 +248,16 @@ def slope_per_hour(samples: list[Sample]) -> float:
     return cov / var * 3600
 
 
-def day_pace(window: list[Sample], now: float) -> float | None:
-    """%/hour over the last day of a window's readings (from its start when
-    younger), idle time included; None with under DAY_MIN_SPAN_SECONDS."""
-    day = [s for s in window if s.at >= now - DAY_LOOKBACK_SECONDS]
+def idle_rate(window_minutes: int | None) -> float:
+    """%/hour under which a window counts as unused. IDLE_RATE is a few percent
+    of a week; in a year's plan it would be over four times the whole quota."""
+    return IDLE_RATE * min(1.0, 10080 / window_minutes) if window_minutes else IDLE_RATE
+
+
+def day_pace(window: list[Sample], now: float, lookback: float = DAY_LOOKBACK_SECONDS) -> float | None:
+    """%/hour over the last day (`lookback`) of a window's readings (from its
+    start when younger), idle time included; None with under DAY_MIN_SPAN_SECONDS."""
+    day = [s for s in window if s.at >= now - lookback]
     if len(day) < 2 or day[-1].at - day[0].at < DAY_MIN_SPAN_SECONDS:
         return None
     return max(0.0, day[-1].used - day[0].used) / ((day[-1].at - day[0].at) / 3600)
@@ -267,9 +277,11 @@ def forecast(samples: Iterable[Sample], now: float, remaining: float | None, res
         return Forecast("danger", f"额度已用完{tail}", exhausts_at=now, before_reset=True)
     window = current_window(samples, cycle)
     if window_minutes and window_minutes >= DAY_PACE_MINUTES:
-        rate = day_pace(window, now)
+        long = window_minutes >= LONG_PACE_MINUTES
+        rate = day_pace(window, now, LONG_LOOKBACK_SECONDS if long else DAY_LOOKBACK_SECONDS)
         if rate is not None:
-            return _project(rate, "按近一天的平均用量", now, remaining, resets_at)
+            span = "按近一周" if long else "按近一天"
+            return _project(rate, span + "的平均用量", now, remaining, resets_at, idle_rate(window_minutes), span)
     recent = [s for s in window if s.at >= now - LOOKBACK_SECONDS]
     if len(recent) < 2 or recent[-1].at - recent[0].at < MIN_SPAN_SECONDS:
         recent = window  # Fall back to the whole window when recent data is thin.
@@ -285,11 +297,17 @@ def forecast(samples: Iterable[Sample], now: float, remaining: float | None, res
     fast_rate = slope_per_hour(fast) if fast_ready else 0.0
     short_pace = fast_ready and fast_rate > regular_rate * 1.2
     rate = fast_rate if short_pace else regular_rate
-    return _project(rate, "按近期较快用量估算，" if short_pace else "按当前速度", now, remaining, resets_at)
+    return _project(rate, "按近期较快用量估算，" if short_pace else "按当前速度", now, remaining, resets_at,
+                    idle_rate(window_minutes), "按近 20 分钟" if short_pace else "按近期用量")
 
 
-def _project(rate: float, pace: str, now: float, remaining: float, resets_at: int | None) -> Forecast:
-    if rate < IDLE_RATE:
+def _project(rate: float, pace: str, now: float, remaining: float, resets_at: int | None,
+             idle: float = IDLE_RATE, basis: str = "") -> Forecast:
+    return replace(_projected(rate, pace, now, remaining, resets_at, idle), basis=basis)
+
+
+def _projected(rate: float, pace: str, now: float, remaining: float, resets_at: int | None, idle: float) -> Forecast:
+    if rate < idle:
         return Forecast("idle", "近期几乎没有消耗，重置前够用", rate)
     exhausts_at = now + remaining / rate * 3600
     if resets_at and resets_at > now and exhausts_at >= resets_at:

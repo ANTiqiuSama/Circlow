@@ -105,7 +105,9 @@ class IconSlots:
             self.order_checked_at = now
             wanted = self.wanted_order()
             slots = self.slots_by_position()
-            if len(slots) != len(icons):
+            if len(slots) != len(icons) or getattr(self, "hidden_slots", 0) == len(slots):
+                # No icon has a place (Explorer is redrawing the taskbar, or all
+                # are in the overflow): creation order would shuffle a right one.
                 return False
             moved = {provider: slot for provider, slot in zip(wanted, slots) if icons[provider] is not slot}
             if not moved:

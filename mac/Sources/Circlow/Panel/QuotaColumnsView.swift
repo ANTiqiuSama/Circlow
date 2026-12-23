@@ -20,7 +20,8 @@ struct PanelTop: View {
             ForEach(readings) { reading in
                 ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
                               size: readings.count >= 3 ? 30 : 36, grown: grown,
-                              namesWeek: model.columns.count == 1 && !reading.auxiliary && model.provider != "codex")
+                              namesWeek: model.columns.count == 1 && !reading.auxiliary
+                                  && model.provider != "codex" && model.provider != "grok")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 1)
             }

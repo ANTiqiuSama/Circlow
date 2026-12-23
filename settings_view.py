@@ -93,7 +93,9 @@ def detail_quota_rows(snapshot, now: float, deadline=None, history=None) -> list
         share = None if deadline or tone == "muted" else time_left_share(reset, minutes, now)
         note = "受周额度限制" if tone == "muted" else "低额度" if tone == "low" else pace_text(remaining, share)
         if reset != regular:
-            reset_label = ("按重置卡估算 · " if by_card(snapshot.provider) else "按预告估算 · ") + reset_label
+            # A card resets nothing by itself: its time is how long it can be used.
+            reset_label = (f"重置卡 {reset_label.replace('后重置', '内有效')} 前" if by_card(snapshot.provider)
+                           else "按预告估算 · " + reset_label)
         rows.append((label, remaining, " · ".join(filter(None, (reset_label, note))), share))
     return rows
 
@@ -192,17 +194,14 @@ def quota_trends(snapshots, history, names, now, deadlines=None) -> list[QuotaTr
                 samples = [*samples, Sample(snapshot.updated_at, 100 - remaining, reset)]
             window = current_window((sample for sample in samples if sample.at <= now), reset)
             recent = [sample for sample in window if now - TREND_SECONDS <= sample.at <= now]
-            prediction = forecast(recent, now, remaining, reset, minutes, deadline=deadline)
-            basis = "按近 30 分钟"
-            if prediction.rate_per_hour is None and remaining > 0:
-                prediction = forecast(window, now, remaining, reset, minutes, deadline=deadline)
-                basis = "按已有用量"
+            # The panel's own forecast, so the two never name different times.
+            prediction = forecast(window, now, remaining, reset, minutes, deadline=deadline)
             reset = planned_reset(reset, deadline)
             out.append(QuotaTrend(
                 provider, slot, label, f"{names.get(provider, provider)} · {label}", float(remaining),
                 float(reset) if reset else None,
                 tuple((float(sample.at), max(0.0, 100.0 - sample.used)) for sample in recent),
-                prediction.rate_per_hour, prediction.exhausts_at, prediction.before_reset, basis,
+                prediction.rate_per_hour, prediction.exhausts_at, prediction.before_reset, prediction.basis,
                 bool(snapshot.credits_balance and snapshot.credits_balance > 0)))
     return out
 

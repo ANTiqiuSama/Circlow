@@ -321,10 +321,25 @@ def get_codex_quota(raw: dict | None = None) -> QuotaSnapshot:
     except Exception as exc:
         if CODEX_SIGNED_OUT_RE.search(str(exc)):
             return _unknown("codex", "Codex", None, CODEX_SIGNED_OUT)
-        return _unknown("codex", "Codex", None, f"读取失败：{type(exc).__name__}: {exc}")
+        return _unknown("codex", "Codex", None, read_failure(exc, "读取"))
     finally:
         if rpc:
             rpc.close()
+
+
+def read_failure(exc: Exception, what: str = "读取 /usage ") -> str:
+    """A failed read in words: no command line, temporary path or, for a
+    message of our own, the exception's name."""
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return f"{what}失败：{exc.timeout:g} 秒内未返回结果"
+    text = str(exc)
+    if isinstance(exc, TimeoutError):
+        return f"{what}失败：" + ("客户端响应超时" if text.isascii() else text)
+    while text.startswith("RuntimeError: "):
+        text = text[len("RuntimeError: "):]
+    if type(exc) is RuntimeError and not text.isascii():
+        return f"{what}失败：{text}"
+    return f"{what}失败：{type(exc).__name__}: {text}"
 
 
 def get_grok_quota(raw: dict | None = None) -> QuotaSnapshot:
@@ -336,7 +351,7 @@ def get_grok_quota(raw: dict | None = None) -> QuotaSnapshot:
     except Exception as exc:
         if str(exc) == cli_usage.GROK_SIGNED_OUT:
             return _unknown("grok", "Grok", 10080, cli_usage.GROK_SIGNED_OUT)
-        return _unknown("grok", "Grok", 10080, f"读取 /usage 失败：{type(exc).__name__}: {exc}")
+        return _unknown("grok", "Grok", 10080, read_failure(exc))
 
 
 def get_gemini_quota() -> QuotaSnapshot:
@@ -353,7 +368,7 @@ def get_gemini_quota() -> QuotaSnapshot:
                              parsed["resets_at"], time.time(), False, None, pools=parsed["pools"],
                              account=parsed.get("account"))
     except Exception as exc:
-        return _unknown("gemini", "Gemini", None, f"读取 /usage 失败：{type(exc).__name__}: {exc}")
+        return _unknown("gemini", "Gemini", None, read_failure(exc))
 
 
 # The status line only runs in CLI sessions; Desktop sessions never feed it.
@@ -438,7 +453,7 @@ def _claude_probe() -> QuotaSnapshot:
                              parsed.get("secondary_remaining_percent"), parsed.get("secondary_resets_at"),
                              changed_at=now, secondary_changed_at=now, reset_card_until=parsed.get("reset_card_until"))
     except Exception as exc:
-        return _unknown("claude", "Claude", 300, f"读取 /usage 失败：{type(exc).__name__}: {exc}")
+        return _unknown("claude", "Claude", 300, read_failure(exc))
 
 
 def _claude_probe_cached(gap: float = CLAUDE_PROBE_GAP_SECONDS) -> QuotaSnapshot:
@@ -446,6 +461,10 @@ def _claude_probe_cached(gap: float = CLAUDE_PROBE_GAP_SECONDS) -> QuotaSnapshot
         cached = _CLAUDE_PROBE.get("snapshot")
         if _CLAUDE_PROBE.get("note"):
             gap = max(gap, CLAUDE_PROBE_GAP_SECONDS)        # it could not refresh: asking sooner does not help
+        elif cached is not None and cached.error and cli_usage.CLAUDE_UNFINISHED not in cached.error:
+            # A retry reads again: handing the same failure back would count
+            # one failed read (the CLI updating itself) as several.
+            gap = min(gap, CLAUDE_HOVER_PROBE_GAP_SECONDS)
         if cached is None or time.time() - _CLAUDE_PROBE["at"] >= gap:
             _CLAUDE_PROBE.pop("note", None)
             cached, good = _claude_probe(), _claude_last_good()

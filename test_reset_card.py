@@ -138,6 +138,20 @@ class CardPlanTests(PanelFixture, unittest.TestCase):
         self.assertEqual([title for title, *_ in model.header[5]], ["重置卡 · 1小时"] * 2)
         self.assertFalse(mac_engine.panel_view(model, NOW)["shared_reset"])
 
+    def test_five_hours_not_started_are_not_named_after_the_card(self, _clock):
+        item = replace(claude(short=100.0), resets_at=None)
+        self.tray.snapshots["claude"] = item
+        for compact in (True, False):                                      # Windows, Mac
+            self.tray.compact_resets = compact
+            model = self.tray.panel("claude")
+            self.assertEqual([title for title, *_ in model.header[5]], ["5 小时", "重置卡 · 2天23小时"])
+            self.assertEqual(model.quota_plan.notice, "周额度 · 12/25 15:59 前重置")
+            columns = mac_engine.panel_view(model, NOW)["columns"]
+            self.assertEqual([column["tag"] for column in columns], ["", "重置卡"])
+            self.assertIsNone(columns[0]["reset_at"])
+        self.assertNotIn("重置卡", mac_menu.quota_rows(item, NOW, CARD)[0])
+        self.assertEqual(settings_view.detail_quota_rows(item, NOW, CARD)[0][2], "重置尚未排定")
+
     def test_the_tag_stays_when_the_week_is_used_up_and_goes_with_the_card(self, _clock):
         for item, title in ((claude(week=0.0), "重置卡 · 2天23小时"), (claude(short=0.0), "重置卡 · 2天23小时"),
                             (claude(0.0), "5天4小时")):
@@ -152,7 +166,7 @@ class CardPlanTests(PanelFixture, unittest.TestCase):
         item = self.tray.snapshots["claude"]
         self.assertIn("重置卡", mac_menu.quota_rows(item, NOW, CARD)[1])
         self.assertNotIn("重置卡", mac_menu.quota_rows(item, NOW, CARD)[0])
-        self.assertIn("按重置卡估算", settings_view.detail_quota_rows(item, NOW, CARD)[1][2])
+        self.assertEqual(settings_view.detail_quota_rows(item, NOW, CARD)[1][2].split(" · ")[0], "重置卡 2 天 23 小时内有效")
         self.assertIn("需手动使用", self.tray.reset_detail(NOW, "claude"))
         trends = settings_view.quota_trends({"claude": item}, self.history, {}, NOW, {"claude": CARD})
         self.assertEqual([t.reset for t in trends], [SHORT, CARD])
