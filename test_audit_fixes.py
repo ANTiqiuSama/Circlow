@@ -1,6 +1,7 @@
 """Regressions of the 2026-12-23 check: readings that stop, outlooks that
 disagree and tray icons that swap places."""
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -131,6 +132,7 @@ class TitleTests(PanelFixture, unittest.TestCase):
         self.assertEqual([title for title, *_ in self.tray.panel("grok").header[5]], ["5天11小时"])
 
 
+@unittest.skipUnless(sys.platform == "win32", "Explorer places the Windows tray icons")
 class TrayOrderTests(unittest.TestCase):
     def test_icons_without_a_place_keep_their_sources(self):
         order = ["claude", "codex", "gemini", "grok", "mimo"]
