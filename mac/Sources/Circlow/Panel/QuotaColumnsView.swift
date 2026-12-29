@@ -264,19 +264,17 @@ struct ReadingColumn: View {
                         Text(announced.message).font(.system(size: 21, weight: .semibold))
                             .foregroundStyle(Palette.text)
                     } else {
-                        if announced.hours > 0 {
-                            figure(String(announced.hours), unit: "小时", color: Palette.text)
+                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                            if announced.hours > 0 {
+                                figure(String(announced.hours), unit: "小时", color: Palette.text)
+                            }
+                            if announced.minutes > 0 {
+                                figure(String(announced.minutes), unit: announced.hours > 0 ? "分" : "分钟",
+                                       color: Palette.text, digitSize: announced.hours > 0 ? 21 : size)
+                            }
                         }
-                        if announced.minutes > 0 {
-                            figure(String(announced.minutes), unit: announced.hours > 0 ? "分" : "分钟",
-                                   color: Palette.text, digitSize: announced.hours > 0 ? 21 : size)
-                        }
-                        if !announced.caption.isEmpty {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Palette.text2)
-                                .accessibilityLabel("重置倒计时")
-                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("重置倒计时 " + announced.compact)
                     }
                 } else {
                     figure(column.value, unit: column.unit,
