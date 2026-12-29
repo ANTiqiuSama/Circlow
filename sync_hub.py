@@ -5,7 +5,8 @@ Each device puts one payload of its own figures and reads everyone's back:
   newest reading from any device is taken (only ever newer than the one
   shown; a failed read elsewhere never replaces a good one here);
 - this device's hourly output totals, which the others add to their usage
-  insights as another device's work;
+  insights as another device's work (a machine that changed its name is
+  counted once: drop_twins);
 - the weekly ledger, merged week by week;
 - (Windows) the Codex models it is offered, for codex_upkeep on the Mac;
 - Luma Center's hardware readings, when it runs here, for the status site.
@@ -41,6 +42,7 @@ from quota_sources import QuotaSnapshot
 log = logging.getLogger("Circlow")
 DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "Circlow"
 CONFIG_PATH = DATA_DIR / "sync.json"
+DEVICE_FILE = "sync-device.txt"     # beside sync.json on the Mac: the name it first synced under
 SYNC_EVERY = 120          # seconds between rounds
 HEARTBEAT = 600           # an unchanged payload is still sent this often
 BACKOFF = (120, 300, 600)  # after 1, 2, 3+ failed rounds
@@ -48,6 +50,10 @@ TIMEOUT = 60              # a paused box can take ~45 s to wake on a request
 COOLDOWN_MARGIN = 5       # seconds past the end of a cool-down before the first call
 COOLDOWN_MAX = 6 * 3600   # a stated cool-down longer than this is not believed
 USAGE_DAYS = 8
+# Two records are one machine under two names when they hold the same output hour by hour: at least
+# TWIN_HOURS settled hours in common, and TWIN_SHARE of those equal to the token.
+TWIN_HOURS = 2
+TWIN_SHARE = 0.8
 # Live TPS: while any device is working, every LIVE_ACTIVE seconds; otherwise
 # every LIVE_IDLE. A device not heard from for LIVE_FRESH seconds (by the
 # hub's clock) no longer counts. A reply's speed is shown for SAMPLE_AGE
@@ -102,7 +108,8 @@ def load_config(path: Path = CONFIG_PATH) -> dict | None:
     if not config.get("url") or not config.get("token"):
         return None
     config["url"] = str(config["url"]).rstrip("/")
-    config["device"] = device_id(config.get("device") or "")
+    config["device"] = device_id(config.get("device") or "") if config.get("device") or sys.platform != "darwin" \
+        else kept_device_id(path.with_name(DEVICE_FILE))
     return config
 
 
@@ -111,6 +118,24 @@ def device_id(name: str = "") -> str:
     raw = name or f"{'mac' if sys.platform == 'darwin' else 'win'}-{socket.gethostname()}"
     cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "-", raw).strip("-.")[:64]
     return cleaned or "device"
+
+
+def kept_device_id(path: Path) -> str:
+    """The name this Mac first synced under. macOS changes the host name with
+    the network ("MacBook-Pro.local", "MacBookPro"), and each one would be
+    listed as another device, its output counted again."""
+    try:
+        kept = path.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        kept = ""
+    if kept:
+        return device_id(kept)
+    device = device_id()
+    try:
+        path.write_text(device, encoding="utf-8")
+    except OSError as error:
+        log.warning("sync: device name not saved (%s)", type(error).__name__)
+    return device
 
 
 def device_label() -> str:
@@ -198,6 +223,71 @@ def _claude_startup_sample(item: QuotaSnapshot, now: float) -> bool:
     return item.secondary_window_minutes == 10080 and valid(*week, 10080)
 
 
+def _hour_cells(payload: Any) -> dict[tuple[str, int], tuple[int, int]]:
+    """{(provider, hour): (tokens, replies)} of a payload's usage, without the
+    empty and unreadable ones."""
+    cells = {}
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    for provider, rows in (usage.items() if isinstance(usage, dict) else ()):
+        for hour, value in (rows.items() if isinstance(rows, dict) else ()):
+            try:
+                cell = int(value[0]), int(value[1])
+                if any(cell):
+                    cells[str(provider), int(hour)] = cell
+            except (TypeError, ValueError, IndexError, KeyError):
+                continue
+    return cells
+
+
+def same_machine(newer: dict, older: dict) -> bool:
+    """Whether two devices' payloads come from one machine that changed its
+    name. Every device counts its own logs, so two machines never agree to the
+    token hour after hour. The older record's last hour was still being
+    counted when it was sent, so it is left out."""
+    if not newer.get("platform") or newer.get("platform") != older.get("platform"):
+        return False
+    now, before = _hour_cells(newer), _hour_cells(older)
+    if not before:
+        return False
+    last = max(hour for _provider, hour in before)
+    shared = [cell for cell in now.keys() & before.keys() if cell[1] < last]
+    equal = sum(now[cell] == before[cell] for cell in shared)
+    return equal >= TWIN_HOURS and equal >= TWIN_SHARE * len(shared)
+
+
+def drop_twins(devices: dict[str, dict], me: str, mine: dict) -> dict[str, dict]:
+    """The hub's records with each machine listed once. The hub keeps a name
+    for 30 days after its last use, so a renamed machine's old record would
+    have its output added a second time. The newest record stays, and takes
+    over the hours only the old one still has; `mine`, this device's own
+    payload, needs none of them."""
+    def received(item: tuple[str, Any]) -> float:
+        value = item[1].get("received_at") if isinstance(item[1], dict) else None
+        return float(value) if isinstance(value, (int, float)) else 0.0
+
+    kept: dict[str, dict] = {}
+    for device, record in sorted(devices.items(), key=received, reverse=True):
+        payload = record.get("payload") if isinstance(record, dict) else None
+        if device == me or not isinstance(payload, dict):
+            kept[device] = record
+            continue
+        if same_machine(mine, payload):
+            continue
+        twin = next((name for name, other in kept.items() if name != me and isinstance(other, dict)
+                     and isinstance(other.get("payload"), dict) and same_machine(other["payload"], payload)), None)
+        if twin is None:
+            kept[device] = record
+            continue
+        newest = kept[twin]["payload"]
+        usage = {provider: dict(rows) for provider, rows in newest["usage"].items() if isinstance(rows, dict)}
+        have = _hour_cells(newest)
+        for (provider, hour), cell in _hour_cells(payload).items():
+            if (provider, hour) not in have:
+                usage.setdefault(provider, {})[str(hour)] = list(cell)
+        kept[twin] = {**kept[twin], "payload": {**newest, "usage": usage}}
+    return {device: kept[device] for device in devices if device in kept}
+
+
 def merge_snapshots(payloads: dict[str, dict], me: str, current: dict[str, QuotaSnapshot | None],
                     accept: Callable[[str, QuotaSnapshot, str], bool]) -> list[tuple[str, QuotaSnapshot]]:
     """Offer every other device's readings that are newer than the one shown
@@ -270,7 +360,7 @@ class SyncLoop:
             if signature != self.sent_signature or now - self.sent_at >= HEARTBEAT:
                 self.client.put(self.device, payload)
                 self.sent_signature, self.sent_at = signature, now
-            payloads = self.client.get_all()
+            payloads = drop_twins(self.client.get_all(), self.device, payload)
             self.merge(payloads, now)
         except (OSError, ValueError, urllib.error.URLError) as error:
             until = cooldown_end(error, now)

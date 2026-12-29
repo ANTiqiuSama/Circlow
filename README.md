@@ -549,10 +549,10 @@ TPS 读取器会在内存解析本地会话记录。任务气泡所需的请求�
 Windows 托盘与 Mac 菜单栏可以通过一台自己的服务器互通数据，两边看到同一份额度和用量。服务端是标准库写的 `sync_server.py`（作者部署在 Instabox 沙箱上，systemd 服务 `quota-sync`，端口 8090 以私有方式发布）；客户端是 `sync_hub.py`，托盘和菜单栏各起一个后台线程。
 
 - **共享什么**：只有数字和模型、风扇等名称。各来源最新的额度读数；本机最近 8 天每小时的输出 tokens 与回复数；周额度台账（`weekly.json`，Mac 端暂不记录）；本机运行 Luma Center 时，还有它写出的硬件读数（`luma-status.json`：功耗、温度、占用率、内存与显存、风扇名称和转速，以及最近一小时的分钟均值），供状态网站显示，超过 10 分钟没更新就不再附带。不含对话内容、路径、cookie 或任何客户端凭据。
-- **怎么合并**：额度属于账户而不属于设备，任何一端读到更新的读数（按 `updated_at`）就采用；读取失败的结果不同步，不会盖掉另一端正常的读数；转发回来的读数不比已有的新，所以不会在两端之间来回跳。输出时长每台设备只上传自己那份，对方计入用量洞察（悬停面板出现“设备：本机 X · Mac Y”）。周台账按重置时间对齐，已用比例和 tokens 取较大值。
+- **怎么合并**：额度属于账户而不属于设备，任何一端读到更新的读数（按 `updated_at`）就采用；读取失败的结果不同步，不会盖掉另一端正常的读数；转发回来的读数不比已有的新，所以不会在两端之间来回跳。输出时长每台设备只上传自己那份，对方计入用量洞察（悬停面板出现“设备：本机 X · Mac Y”）。周台账按重置时间对齐，已用比例和 tokens 取较大值。同一台机器换过设备名时，服务端会留着旧名字的记录 30 天；两份记录逐小时的输出几乎完全相同，就认作同一台，只算一次。
 - **实时 TPS**：另有一条只存在服务端内存里的实时通道（`PUT /v1/live/<设备>`、`GET /v1/live`），有设备在工作时每 3 秒交换一次，否则 30 秒。图标显示**全部设备的总 TPS**：正在生成的设备（工作中、5 分钟内有回复）各自的速率相加，都没在生成时显示最近一条回复的速率；60 秒输出与工作中会话数同样相加。悬停面板的 TPS 栏此时标为“总 TPS”，下方“本机 N”是这台设备自己的速率。
 - **节奏**：每 2 分钟一轮，内容不变时只读不写，至少每 10 分钟上传一次心跳；附带 Luma 硬件读数时内容一直在变，所以每轮都会上传。连不上时按 2、5、10 分钟退避，两端照常本地工作。Instabox 沙箱闲置 30 分钟会暂停（访问时约 45 秒内唤醒）；每运行 8 小时会强制冷却约 140 分钟，期间同步暂停，恢复后自动续上：冷却时服务器对每个请求回 409 `machine_cooldown` 并给出结束时间，环流不再按退避反复重试，而是等到结束时间再连，右键菜单的同步状态显示“同步服务器冷却中，HH:MM 恢复后自动续上”。
-- **开启**：把 `sync.json` 放进数据目录（Windows `%LOCALAPPDATA%\Circlow\`，macOS `~/Library/Application Support/Circlow/`）后重启程序。字段是 `url`、`link_token`（Instabox 私有端口的访问令牌，以 `Authorization: Bearer` 发送）、`token`（服务端自己的令牌，以 `X-Sync-Token` 发送）、`device`（留空时为 `win-主机名` / `mac-主机名`）。也可以用环境变量 `CODEX_QUOTA_SYNC_URL`、`_LINK_TOKEN`、`_TOKEN`、`_DEVICE` 覆盖。
+- **开启**：把 `sync.json` 放进数据目录（Windows `%LOCALAPPDATA%\Circlow\`，macOS `~/Library/Application Support/Circlow/`）后重启程序。字段是 `url`、`link_token`（Instabox 私有端口的访问令牌，以 `Authorization: Bearer` 发送）、`token`（服务端自己的令牌，以 `X-Sync-Token` 发送）、`device`（留空时为 `win-主机名` / `mac-主机名`；macOS 的主机名会随网络变化，所以 Mac 把第一次用的名字记在同目录的 `sync-device.txt` 里，以后一直用它）。也可以用环境变量 `CODEX_QUOTA_SYNC_URL`、`_LINK_TOKEN`、`_TOKEN`、`_DEVICE` 覆盖。
 - **状态**：设置 → 常规 → “多端同步”、诊断信息和 Mac 菜单中的“同步：”一行，显示上次同步时间、其他设备，或连不上的原因。
 
 自建服务端时，运行 `SYNC_TOKEN_FILE=… SYNC_DIR=… PORT=8090 python3 sync_server.py`，前面最好加一层 HTTPS 和访问控制。接口为 `PUT /v1/devices/<设备>`、`GET /v1/devices`、`DELETE /v1/devices/<设备>`、`GET /v1/health`；30 天没上传的设备不再列出。

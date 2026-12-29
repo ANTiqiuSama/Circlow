@@ -86,6 +86,27 @@ class ConfigTests(unittest.TestCase):
         self.assertRegex(sync_hub.device_id(), r"^(win|mac)-[A-Za-z0-9_.-]+$")
         self.assertEqual(sync_hub.device_id("///"), "device")
 
+    def test_a_mac_keeps_its_first_name_when_the_host_name_changes(self):
+        self.path.write_text(json.dumps({"url": "https://hub.example", "token": "t"}), encoding="utf-8")
+
+        def named(host, platform="darwin"):
+            with mock.patch.object(sync_hub.sys, "platform", platform), \
+                    mock.patch.object(sync_hub.socket, "gethostname", return_value=host):
+                return sync_hub.load_config(self.path)["device"]
+
+        self.assertEqual(named("PC", "win32"), "win-PC")
+        self.assertFalse((self.folder / sync_hub.DEVICE_FILE).exists())      # only the Mac needs it
+        self.assertEqual(named("MacBook-Pro.local"), "mac-MacBook-Pro.local")
+        self.assertEqual(named("MacBookPro"), "mac-MacBook-Pro.local")
+        (self.folder / sync_hub.DEVICE_FILE).write_text(" \n", encoding="utf-8")   # damaged: named afresh
+        self.assertEqual(named("MacBookPro"), "mac-MacBookPro")
+        os.environ["CIRCLOW_SYNC_DEVICE"] = "studio"                         # a chosen name still wins
+        self.assertEqual(named("MacBookPro"), "studio")
+
+    def test_a_name_that_cannot_be_saved_still_syncs(self):
+        with mock.patch.object(Path, "write_text", side_effect=PermissionError), self.assertLogs("Circlow", "WARNING"):
+            self.assertRegex(sync_hub.kept_device_id(self.folder / "x.txt"), r"^(win|mac)-")
+
 
 class ClientTests(unittest.TestCase):
     def test_both_tokens_travel_in_headers_not_the_url(self):
@@ -369,6 +390,67 @@ class UsageMergeTests(unittest.TestCase):
                                                  {"reset_at": 700000.0, "used": 20.0, "tokens": 10}])
         self.assertFalse(ledger.merge(ledger.export()))
         self.assertTrue((self.folder / "weekly.json").exists())
+
+
+class TwinTests(unittest.TestCase):
+    """One machine listed under two names is counted once."""
+    HOURS = [3600 * n for n in range(1000, 1010)]
+
+    def payload(self, rows, platform="darwin", **extra):
+        return {"platform": platform, "usage": {"codex": {str(h): v for h, v in rows.items()}}, **extra}
+
+    def rows(self, first=0, last=10, scale=1):
+        return {h: [100 * scale * (i + 1), i + 1] for i, h in enumerate(self.HOURS) if first <= i < last}
+
+    def pair(self):
+        old = self.rows(0, 7)
+        old[self.HOURS[6]] = [5, 1]                                   # its last hour was not over yet
+        return {"mac-old": record(self.payload(old, label="Mac · old"), 1000.0),
+                "mac-new": record(self.payload(self.rows(2, 10), label="Mac · new"), 9000.0)}
+
+    def total(self, devices):
+        store = UsageStore(Path(tempfile.gettempdir()) / "circlow-twin-test-never-written.gz")
+        for device, item in devices.items():
+            store.set_remote(device, device, item["payload"]["usage"])
+        return sum(store.hourly(["codex"], 0).values())
+
+    def test_a_renamed_machine_is_counted_once_and_keeps_its_older_hours(self):
+        devices = self.pair()
+        kept = sync_hub.drop_twins(devices, "win-pc", {"platform": "win32"})
+        self.assertEqual(list(kept), ["mac-new"])
+        self.assertEqual(self.total(kept), sum(v[0] for v in self.rows().values()))
+        self.assertGreater(self.total(devices), self.total(kept))
+        self.assertNotIn(str(self.HOURS[0]), devices["mac-new"]["payload"]["usage"]["codex"])   # input untouched
+
+    def test_this_machines_own_old_name_is_dropped(self):
+        devices = self.pair()
+        kept = sync_hub.drop_twins(devices, "mac-new", devices["mac-new"]["payload"])
+        self.assertEqual(list(kept), ["mac-new"])
+        self.assertEqual(kept["mac-new"], devices["mac-new"])
+
+    def test_different_machines_stay_apart(self):
+        other = record(self.payload(self.rows(scale=3)), 8000.0)
+        devices = {**self.pair(), "mac-studio": other}
+        self.assertEqual(list(sync_hub.drop_twins(devices, "win-pc", {})), ["mac-new", "mac-studio"])
+        same_hours = record(self.payload(self.rows(), platform="win32"), 8000.0)
+        self.assertEqual(len(sync_hub.drop_twins({"a": same_hours, "b": record(self.payload(self.rows()))}, "c", {})), 2)
+
+    def test_too_little_in_common_is_not_a_twin(self):
+        a, b = self.payload(self.rows(0, 2)), self.payload(self.rows(0, 10))
+        self.assertFalse(sync_hub.same_machine(b, a))                 # one settled hour
+        self.assertFalse(sync_hub.same_machine({"usage": a["usage"]}, {"usage": a["usage"]}))   # platform not known
+
+    def test_damaged_records_pass_through(self):
+        devices = {"x": "junk", "y": {"payload": None}, "z": record({"platform": "darwin", "usage": {"codex": {"q": [1], "7": None}, "b": 3}}),
+                   **self.pair()}
+        self.assertEqual(set(sync_hub.drop_twins(devices, "win-pc", {})), {"x", "y", "z", "mac-new"})
+
+    def test_the_loop_hands_on_one_record_and_names_one_device(self):
+        client, merged = FakeClient(self.pair()), []
+        loop = sync_hub.SyncLoop(client, "win-pc", lambda now: {"platform": "win32"}, lambda payloads, now: merged.append(payloads))
+        self.assertTrue(loop.tick(5))
+        self.assertEqual(set(merged[0]), {"win-pc", "mac-new"})
+        self.assertIn("另有 1 台设备：Mac · new", loop.status(10))
 
 
 class AppMergeTests(unittest.TestCase):
