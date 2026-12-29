@@ -73,6 +73,7 @@ from tray_icons import (  # noqa: F401  (re-exported for callers and tests)
     stale_note, usable_again_at)
 from tps_sources import PERFORMANCE_PATH, TpsMonitor, performance_signature, save_performance
 import pricing
+import record_safety
 import usage_ledger
 from usage_store import UsageStore, WeeklyLedger, insights as usage_insights
 
@@ -262,11 +263,17 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         """The shown sources and their icon letters (PROVIDERS)."""
         return PROVIDERS
 
-    def __init__(self, icons: dict | None = None) -> None:
+    def __init__(self, icons: dict | None = None, *, record_root: Path | None = None,
+                 record_build: str | None = None) -> None:
         """`icons`: per-source stand-ins from another frontend (mac_menu), which
         runs this tray headless: no pystray icons, no Windows startup entry.
         Each needs the attributes the mixins touch: icon, title, visible,
         details_visible, hover_open, update_menu(), notify(), stop()."""
+        # Only the single-instance tray/engine owns recovery. Diagnostics,
+        # renderers and test instances must never rotate a user's backups.
+        self.record_root = record_root
+        if record_root is not None:
+            record_safety.checkpoint(record_root, startup_build=record_build or build_stamp())
         # Show cached values immediately; reading the CLIs can take ~25 s.
         cached = load_cached_snapshots()
         self.snapshots = {provider: cached.get(provider) or placeholder(provider) for provider in PROVIDERS}
@@ -277,6 +284,12 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         self.usage = UsageStore()
         self.weekly = WeeklyLedger()
         self.tps_monitor = TpsMonitor(store=self.usage)
+        if record_root is not None:
+            # Load the board before the UI starts. Today's live counter can
+            # still use restored replies until the first log scan completes.
+            self.usage_ledger = usage_ledger.UsageLedger.for_home()
+            if self.usage_ledger.restore_saved():
+                log.info("restored usage ledger, %d sources", len(self.usage_ledger.totals))
         self.apply_preferences(load_preferences())
         self.performance = self.tps_monitor.snapshot(time.time())
         self.agents: list[dict] = []
@@ -913,7 +926,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         # hold up the others. Only merging the results is serialised.
         started = time.monotonic()
         previous = dict(self.snapshots)
-        force = "claude" in providers and self.scheduler is not None and self.scheduler.forced_read("claude")
+        force = "claude" in providers and (self.scheduler is None or self.scheduler.forced_read("claude"))
         results = collect(providers, previous, force_claude=True) if force else collect(providers, previous)
         duration = time.monotonic() - started
         with self.refresh_lock:
@@ -1752,6 +1765,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             self.usage.save(force=True)
         if getattr(self, "history", None) is not None:
             self.history.save(force=True)
+        if getattr(self, "record_root", None) is not None:
+            record_safety.checkpoint(self.record_root)
         if getattr(self, "settings_ui", None):
             self.settings_ui.close()
         for icon in self.icons.values():
@@ -1777,19 +1792,24 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         logs (usage_ledger, pricing): read in full once, then only what
         changed, every minute (every five on battery while nothing is looked at).
         Each read is saved for the Mac settings window (usage_ledger.SavedLedger)."""
-        ledger = usage_ledger.UsageLedger.for_home()
+        ledger = getattr(self, "usage_ledger", None) or usage_ledger.UsageLedger.for_home()
+        next_backup = time.monotonic() + 3600
         while not self.stop_event.is_set():
             started = time.monotonic()
-            pricing.TABLE.refresh()             # LiteLLM's prices, at most once a day
             try:
+                pricing.TABLE.refresh()             # LiteLLM's prices, at most once a day
                 ledger.refresh()
                 if save:
                     ledger.save()
             except Exception as error:          # a broken log must not stop the counting
                 log.info("usage ledger: %s", type(error).__name__)
-            if self.tps_monitor.ledger is None:
-                self.tps_monitor.ledger = self.usage_ledger = ledger
-                log.info("usage ledger: read %d logs in %.1fs", len(ledger.files), time.monotonic() - started)
+            else:
+                if self.tps_monitor.ledger is None:
+                    self.tps_monitor.ledger = self.usage_ledger = ledger
+                    log.info("usage ledger: read %d logs in %.1fs", len(ledger.files), time.monotonic() - started)
+            if started >= next_backup and getattr(self, "record_root", None) is not None:
+                record_safety.checkpoint(self.record_root)
+                next_backup = started + 3600
             self.stop_event.wait(usage_ledger.REFRESH_SECONDS * (5 if self.saving(time.time()) else 1))
 
     def run(self) -> None:
@@ -1934,13 +1954,13 @@ def check_mimo(destination: Path, raw: bool = False) -> int:
     return code
 
 
-def check_claude(destination: Path, raw: bool = False) -> int:
+def check_claude(destination: Path, raw: bool = False, *, live: bool = False) -> int:
     """Read Claude Code /usage once; `--raw` also saves the cleaned screen
     (emails redacted) so the parser can be checked against a new CLI version."""
     import re
     from cli_usage import CLAUDE_ARGS, CLAUDE_PROBE, run_temporary_usage
     destination.parent.mkdir(parents=True, exist_ok=True)
-    snapshot = get_claude_quota()
+    snapshot = get_claude_quota(force=live)
     destination.write_text(dump_snapshot({"claude": snapshot}), encoding="utf-8")
     if raw:
         import claude_status
@@ -2102,7 +2122,8 @@ def main() -> int:
             ctypes.windll.user32.MessageBoxW(None, text, "Xiaomi MiMo", flags)
         return code
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--check-claude":
-        return check_claude(Path(sys.argv[2]).resolve(), raw=len(sys.argv) == 4 and sys.argv[3] == "--raw")
+        mode = sys.argv[3] if len(sys.argv) == 4 else ""
+        return check_claude(Path(sys.argv[2]).resolve(), raw=mode == "--raw", live=mode == "--live")
     handle = acquire_single_instance()
     if handle is None:
         return 0
@@ -2113,7 +2134,7 @@ def main() -> int:
         if stale:
             log.info("removed %d orphaned temporary files", stale)
     threading.Thread(target=cleanup, name="runtime-cleanup", daemon=True).start()
-    tray = QuotaTray()
+    tray = QuotaTray(record_root=DATA_DIR)
     tray.run()
     if getattr(tray, "restart_requested", False):
         ctypes.windll.kernel32.CloseHandle(handle)

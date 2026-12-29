@@ -24,6 +24,7 @@ read stopped. Only numbers stay in memory: no text from the logs.
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import time
@@ -64,6 +65,11 @@ def _claude_provider(model: str) -> str:
     return "claude" if provider == "other" else provider
 
 
+def _first_day(now: float, days: int) -> int:
+    # Local noon stays on the intended date across a daylight-saving change.
+    return local_day(local_day(now) + 43200 - (days - 1) * 86400)
+
+
 class DayTotals:
     """Tokens and dollars per source and local day, and the questions asked of them."""
 
@@ -85,7 +91,7 @@ class DayTotals:
 
     def covers(self, midnight: int, now: float) -> bool:
         """Whether `midnight`'s day lies within what the logs were read for."""
-        return self.refreshed_at > 0 and midnight >= local_day(now) - (self.days - 1) * 86400
+        return self.refreshed_at > 0 and _first_day(now, self.days) <= midnight <= local_day(self.refreshed_at)
 
 
 class UsageLedger(DayTotals):
@@ -97,6 +103,8 @@ class UsageLedger(DayTotals):
         self.files: dict[Path, _File] = {}
         self.unpriced: dict[str, dict[int, int]] = {}   # tokens of models without a price
         self.grok_swept = 0.0
+        self._retain_history = False
+        self._retry_path: Path | None = None
 
     @classmethod
     def for_home(cls, home: Path | None = None) -> "UsageLedger":
@@ -108,6 +116,62 @@ class UsageLedger(DayTotals):
         codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
         grok = Path(os.environ.get("GROK_HOME") or home / ".grok")
         return cls(claude, [codex], grok)
+
+    def restore_saved(self, path: Path | None = None, now: float | None = None) -> bool:
+        """Opt the local tray into recovery. Never read a real cache in a raw log recount.
+
+        A stopped tray's last snapshot can still cover historical days even
+        after the Mac settings reader's 15-minute freshness limit has passed.
+        """
+        self._retain_history = True
+        now = time.time() if now is None else now
+        path = path or saved_path()
+        self._retry_path = None
+        try:
+            prior = SavedLedger(json.loads(path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            return False
+        except OSError:
+            self._retry_path = path    # never overwrite a temporarily unreadable file
+            return False
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            return False
+        first = _first_day(now, self.days)
+        if not first <= prior.refreshed_at <= now:
+            return False
+        with self.lock:
+            restored = self._keep_days(prior, first, local_day(prior.refreshed_at),
+                                       self.totals, self.costs, self.unpriced)
+            if restored:
+                self.refreshed_at = max(self.refreshed_at, prior.refreshed_at)
+            return restored
+
+    @staticmethod
+    def _keep_days(prior: DayTotals, first, last, totals, costs, unpriced) -> bool:
+        """Use one complete number per provider/day. Never sum overlapping scans.
+
+        We cannot identify missing requests from a totals-only snapshot. Treat
+        a lower recount as partial until it catches up or the day expires.
+        Equal counts can be repriced from current logs and the price table.
+        """
+        restored = False
+        for provider, days in prior.totals.items():
+            for day, tokens in days.items():
+                if tokens <= 0 or not first <= day <= last or local_day(day) != day:
+                    continue
+                current = totals.get(provider, {}).get(day, 0)
+                cost = prior.costs.get(provider, {}).get(day, 0.0)
+                if tokens > current:
+                    totals.setdefault(provider, {})[day] = tokens
+                    # Keep the cost from the same snapshot as the larger count.
+                    if math.isfinite(cost) and cost > 0:
+                        costs.setdefault(provider, {})[day] = cost
+                    restored = True
+                elif (unpriced.get(provider, {}).get(day) and math.isfinite(cost)
+                      and cost > costs.get(provider, {}).get(day, 0.0)):
+                    # Missing prices: retain an estimate until a complete reprice.
+                    costs.setdefault(provider, {})[day] = cost
+        return restored
 
     # ----- reading -----------------------------------------------------------
 
@@ -163,7 +227,9 @@ class UsageLedger(DayTotals):
 
     def refresh(self, now: float | None = None) -> None:
         now = time.time() if now is None else now
-        start = local_day(now) - (self.days - 1) * 86400 - 3600
+        if self._retry_path is not None:
+            self.restore_saved(self._retry_path, now)
+        start = _first_day(now, self.days)
         candidates = self._candidates(start)
         current = {path for path, _ in candidates}
         for path, kind in candidates:
@@ -172,14 +238,16 @@ class UsageLedger(DayTotals):
                 info = path.stat()
             except OSError:
                 continue
-            version = (info.st_mtime_ns, info.st_size)
+            version = (info.st_ino, info.st_mtime_ns, info.st_size)
             if state.version == version:
                 continue
             try:
                 if kind == "grok":
                     self._read_grok(path, state)
                 else:
-                    if info.st_size < state.offset:          # rewritten: read it again from the start
+                    # A recovered file can replace a partial one at the same
+                    # path with equal or greater size. Only append to the original.
+                    if state.version and (info.st_ino != state.version[0] or info.st_size <= state.offset):
                         state = _File()
                     self._read_lines(path, state, kind)
             except (OSError, ValueError):
@@ -188,8 +256,7 @@ class UsageLedger(DayTotals):
             self.files[path] = state
         for path in [path for path in self.files if path not in current]:
             del self.files[path]
-        self._total(start)
-        self.refreshed_at = now
+        self._total(start, now)
 
     def _read_lines(self, path: Path, state: _File, kind: str) -> None:
         with open(path, "rb") as handle:
@@ -302,7 +369,8 @@ class UsageLedger(DayTotals):
                         _number(usage.get("cacheCreationTokens")), 0, cached, usd)
         state.entries = entries
 
-    def _total(self, start: float) -> None:
+    def _total(self, start: float, now: float) -> None:
+        today = local_day(now)
         best: dict[Any, tuple] = {}
         for state in self.files.values():
             for entry_key, entry in state.entries.items():
@@ -316,6 +384,8 @@ class UsageLedger(DayTotals):
         unpriced: dict[str, dict[int, int]] = {}
         for _main, tokens, moment, provider, model, uncached, output, write, write_1h, read, usd in best.values():
             day = local_day(moment)
+            if day > today:
+                continue
             days = totals.setdefault(provider, {})
             days[day] = days.get(day, 0) + tokens
             if usd is None:
@@ -327,7 +397,10 @@ class UsageLedger(DayTotals):
                 spent = costs.setdefault(provider, {})
                 spent[day] = spent.get(day, 0.0) + usd
         with self.lock:
+            if self._retain_history:
+                self._keep_days(self, start, today, totals, costs, unpriced)
             self.totals, self.costs, self.unpriced = totals, costs, unpriced
+            self.refreshed_at = now
 
     # ----- for another process ------------------------------------------------
 
@@ -335,6 +408,8 @@ class UsageLedger(DayTotals):
         """The day totals and dollars, numbers only, for another process: the
         Mac settings window (SavedLedger) rather than reading every log again."""
         path = path or saved_path()
+        if path == self._retry_path:
+            return
         with self.lock:
             data = {"refreshed_at": self.refreshed_at, "days": self.days,
                     "totals": {provider: {str(day): value for day, value in days.items()} for provider, days in self.totals.items()},

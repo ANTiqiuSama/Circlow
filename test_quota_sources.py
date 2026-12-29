@@ -381,6 +381,7 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual((got["claude"].used_percent, got["claude"].account, got["claude"].held), (1, "new", False))
         self.assertEqual((got["grok"].used_percent, got["grok"].account, got["grok"].stale), (60, "old", True))   # signed out
 
+    @patch("accounts.claude_usage", new=lambda: None)
     def test_claude_status_line_from_before_the_switch_is_not_read(self):
         import claude_status
         now = time.time()

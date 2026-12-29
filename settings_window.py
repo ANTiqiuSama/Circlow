@@ -1327,7 +1327,9 @@ class SettingsWindow:
     def _chart_span(self, chart, events, now, providers) -> int:
         """The picked range, or a closer one while output runs fast, so the
         run fills the chart instead of being a sliver at its right end."""
-        run = view.burst(events, now, providers) if chart.get("name") != "detail" else None
+        # A saved day/week view is a deliberate look back, even if restored
+        # events happen to include a burst just before the last shutdown.
+        run = view.burst(events, now, providers) if chart.get("name") != "detail" and self.chart_minutes < 1440 else None
         chart["burst"] = run
         if run is not None and self.zoom_dismissed is not None and abs(run.start - self.zoom_dismissed) <= 90:
             run = None                  # the user zoomed back out of this run

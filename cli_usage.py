@@ -245,7 +245,7 @@ class UsageProbe:
     missing: str                                # what the timeout says we lacked
     command: str = "/usage"
     ready_after: float = 4.0                    # send anyway after this long
-    retry_every: float = 2.0
+    retry_every: float | None = 2.0             # None: only one command in this session
     settle: float = 1.2                         # max wait for `complete` after `found`
     # One-shot prompt replies: keystrokes, or a tuple of them typed one after another.
     answers: tuple[tuple[re.Pattern, str | tuple[str, ...]], ...] = ()
@@ -256,6 +256,15 @@ class UsageProbe:
     screen: bool = False                        # read the quota off the screen, not the output stream
     busy: re.Pattern | None = None              # still loading: the figures shown are the last ones it had
     busy_for: float = 8.0                       # max wait for `busy` to go after `found`
+    warmup: float = 0.0                        # even a visible prompt can precede initialization
+    env: Callable[[], dict[str, str] | None] = lambda: None
+
+    def should_send(self, stream: str, shown: str, elapsed: float, since_request: float | None) -> bool:
+        if since_request is not None and (self.retry_every is None or since_request < self.retry_every):
+            return False
+        if self.busy and self.busy.search(shown):
+            return False
+        return elapsed >= self.warmup and (elapsed >= self.ready_after or bool(self.ready.search(stream)))
 
     def shown(self, raw: str, stream: str) -> str:
         return screen_text(raw) if self.screen else stream
@@ -271,6 +280,36 @@ class UsageProbe:
         if match:
             caught = next((group for group in match.groups() if group), None)
             raise RuntimeError(self.failure + (self.detail.format(caught.strip()) if caught and self.detail else ""))
+
+
+@dataclass
+class _UsagePage:
+    """Redraw state for one PTY. The two terminal backends see the same pages."""
+    probe: UsageProbe
+    first_at: float | None = None
+    busy_at: float | None = None
+
+    def settled(self, shown: str, now: float, requested: bool) -> bool:
+        probe = self.probe
+        claude = probe is CLAUDE_PROBE
+        # A custom status line can contain a percentage before /usage opens.
+        if not probe.found.search(shown) or (claude and (not requested or not CLAUDE_SECTION_RE.search(shown))):
+            probe.check_failed(shown)
+            return False
+        if self.first_at is None:
+            self.first_at = now
+        waited = now - self.first_at
+        if claude and probe.busy.search(shown):
+            self.busy_at = now
+        if not probe.done(shown, waited):
+            return False
+        if not claude:
+            return True
+        # The first complete frame can be cached. Wait for the spinner and
+        # the final redraw (including any last-known age), or settle without it.
+        if self.busy_at is None:
+            return waited >= probe.settle
+        return now - self.busy_at >= 0.3 or waited >= probe.busy_for
 
 
 GROK_PROBE = UsageProbe(
@@ -322,16 +361,23 @@ def run_temporary_usage(executable: str, args: list[str], timeout: float = 25.0,
     terminal, own_console = _create_terminal()
     appname, cmdline = _spawn_target(executable, args)
     captured: list[str] = []
-    started_at = time.monotonic()
-    deadline = started_at + timeout
+    deadline = time.monotonic() + timeout
     last_request_at = None
-    first_quota_at = None
+    page = _UsagePage(probe)
     answered: set[int] = set()
     try:
         cwd = probe.cwd()
-        spawned = terminal.spawn(appname, cmdline, cwd) if cwd else terminal.spawn(appname, cmdline)
+        env = probe.env()
+        if env is not None:
+            # pywinpty's native spawn takes a NUL-separated Windows environment
+            # block. Only this child gets the overrides, including via .cmd.
+            block = "".join(f"{key}={value}\0" for key, value in sorted(env.items()))
+            spawned = terminal.spawn(appname, cmdline, cwd, env=block)
+        else:
+            spawned = terminal.spawn(appname, cmdline, cwd) if cwd else terminal.spawn(appname, cmdline)
         if not spawned:
             raise RuntimeError(f"无法启动 {probe.name} 额度读取会话")
+        started_at = time.monotonic()
         while time.monotonic() < deadline:
             captured.append(terminal.read(blocking=False))
             raw = "".join(captured)
@@ -339,23 +385,15 @@ def run_temporary_usage(executable: str, args: list[str], timeout: float = 25.0,
             shown = probe.shown(raw, current)
             now = time.monotonic()
             for index, (pattern, reply) in enumerate(probe.answers):
-                if index not in answered and pattern.search(current):
+                if last_request_at is None and index not in answered and pattern.search(current):
                     answered.add(index)
                     _type_reply(terminal.write, reply)
-                    last_request_at = None  # the prompt may only appear after this
-            probe_found = probe.found.search(shown)
-            if not probe_found:
-                probe.check_failed(shown)
-            if probe_found:
-                if first_quota_at is None:
-                    first_quota_at = now
-                if probe.done(shown, now - first_quota_at):
-                    return shown
-            elif (probe.ready.search(current) or now - started_at >= probe.ready_after) and (
-                last_request_at is None or now - last_request_at >= probe.retry_every
-            ):
-                # /usage before session initialization reports "unavailable".
-                # Wait for the prompt, then retry only this local slash command.
+                    started_at = time.monotonic()
+                    break
+            if page.settled(shown, now, last_request_at is not None):
+                return shown
+            if page.first_at is None and probe.should_send(current, shown, now - started_at,
+                                                           None if last_request_at is None else now - last_request_at):
                 terminal.write(probe.command)
                 time.sleep(0.1)
                 terminal.write("\r")
@@ -394,16 +432,28 @@ def _run_posix_usage(executable: str, args: list[str], timeout: float, probe: Us
     import pexpect
 
     claude = probe is CLAUDE_PROBE
-    ready_at = last_busy_at = None
+    ready_at = None
     child = pexpect.spawn(executable, args, encoding="utf-8", codec_errors="replace",
                           echo=False, timeout=0.1, dimensions=TERMINAL_SIZE[::-1], maxread=4096,
-                          cwd=probe.cwd(), env=claude_probe_env() if claude else None)
+                          cwd=probe.cwd(), env=probe.env())
     captured: list[str] = []
     started = time.monotonic()
-    first_quota_at = last_request_at = None
+    deadline = started + timeout
+    last_request_at = None
+    page = _UsagePage(probe)
     answered: set[int] = set()
+    private_group = None
     try:
-        while time.monotonic() - started < timeout:
+        # Verify the forkpty session while its leader still exists. Never
+        # signal the caller's group, even when a test double returns PID 0.
+        pid = child.pid
+        if isinstance(pid, int) and pid > 1 and os.name != "nt":
+            try:
+                if os.getpgid(pid) == os.getsid(pid) == pid and pid != os.getpgrp():
+                    private_group = pid
+            except OSError:
+                pass
+        while time.monotonic() < deadline:
             try:
                 piece = child.read_nonblocking(4096, timeout=0.1)
                 captured.append(piece)
@@ -417,43 +467,27 @@ def _run_posix_usage(executable: str, args: list[str], timeout: float, probe: Us
             current = clean_terminal_text(raw)
             shown = probe.shown(raw, current)
             now = time.monotonic()
-            if not claude or last_request_at is None:
-                for index, (pattern, reply) in enumerate(probe.answers):
-                    if index not in answered and pattern.search(current):
-                        answered.add(index)
-                        _type_reply(child.send, reply)
-                        last_request_at = ready_at = None
-                        break
-            probe_found = probe.found.search(shown)
-            if not probe_found:
-                probe.check_failed(shown)
-            if probe_found:
-                if first_quota_at is None:
-                    first_quota_at = now
-                # Claude paints a *complete*, cached frame just before the
-                # "Refreshing usage" line. Don't accept that first frame.
-                waited = now - first_quota_at
-                if claude and probe.busy.search(shown):
-                    last_busy_at = now
-                if probe.done(shown, waited):
-                    # After the spinner clears allow a final redraw (e.g.
-                    # last-known age), or wait out the initial cached frame
-                    # if the CLI never showed a spinner.
-                    if not claude or (last_busy_at is None and waited >= probe.settle) or (
-                            last_busy_at is not None and (now - last_busy_at >= 0.3 or waited >= probe.busy_for)):
-                        return shown
-            elif claude:
+            for index, (pattern, reply) in enumerate(probe.answers):
+                if last_request_at is None and index not in answered and pattern.search(current):
+                    answered.add(index)
+                    _type_reply(child.send, reply)
+                    started = time.monotonic()
+                    ready_at = None
+                    break
+            if page.settled(shown, now, last_request_at is not None):
+                return shown
+            if claude:
                 # A slow startup, a permission dialog or a lost keystroke
                 # must never turn /usage/usage into a model request.
-                if not probe.ready.search(shown):
+                if not probe.ready.search(shown) or probe.busy.search(shown):
                     ready_at = None
                 elif ready_at is None:
                     ready_at = now
                 elif last_request_at is None and now - ready_at >= 0.5:
                     _type_reply(child.send, (probe.command, 0.1, "\r"))
                     last_request_at = now
-            elif (probe.ready.search(current) or now - started >= probe.ready_after) and (
-                    last_request_at is None or now - last_request_at >= probe.retry_every):
+            elif page.first_at is None and probe.should_send(current, shown, now - started,
+                                                             None if last_request_at is None else now - last_request_at):
                 child.send(probe.command + "\r")
                 last_request_at = now
             if not child.isalive():
@@ -467,8 +501,9 @@ def _run_posix_usage(executable: str, args: list[str], timeout: float, probe: Us
             child.close(force=True)
         finally:
             try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
+                if private_group is not None:
+                    os.killpg(private_group, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
                 pass
             _terminate(descendants)
 
@@ -1046,8 +1081,12 @@ CLAUDE_PROBE = UsageProbe(
     found=CLAUDE_PERCENT_RE,
     complete=claude_usage_complete,
     missing="订阅额度（Current session / Current week）",
-    ready_after=6.0,
-    retry_every=4.0,
+    # The shortcuts hint can appear before Claude accepts /usage. Never
+    # resend in the same terminal: /usage/usage can become a model request.
+    warmup=6.0,
+    ready_after=8.0,
+    retry_every=None,
+    env=claude_probe_env,
     settle=2.0,
     # The folder is the empty claude-probe one. Newer Claude Code redraws only
     # the ❯ marker after ↓, so "❯ Yes, I trust" never shows: confirm after a

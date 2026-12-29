@@ -131,3 +131,61 @@ class UsageCacheTests(unittest.TestCase):
             item = self.read_page()
         self.assertEqual((item.used_percent, item.secondary_used_percent), (4.2, 32))
         self.assertEqual(item.updated_at, self.now - 12)
+
+    def test_idle_cache_keeps_unused_window_but_active_and_hover_verify_sooner(self):
+        self.answer["fetchedAtMs"] = (self.now - 510) * 1000
+        self.answer["utilization"]["five_hour"] = {"utilization": 0, "resets_at": None}
+        self.save()
+        item = q.get_claude_quota()
+        self.assertEqual((item.used_percent, item.resets_at, item.updated_at), (0, None, self.now - 510))
+        self.probe.assert_not_called()
+        for mode in ("ACTIVE", "WATCHED"):
+            with patch.object(q, mode, {"claude"}), patch.dict(q._CLAUDE_PROBE, clear=True):
+                self.assertIs(q.get_claude_quota(), self.live)
+        self.assertEqual(self.probe.call_count, 2)
+
+    def test_same_size_in_place_account_change_is_not_a_cache_hit(self):
+        self.assertIsNotNone(accounts.claude_usage())
+        path = self.root / ".claude.json"
+        stat = path.stat()
+        data = json.loads(path.read_text())
+        data["oauthAccount"]["accountUuid"] = "b"
+        path.write_text(json.dumps(data))
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual(path.stat().st_size, stat.st_size)
+        self.assertIsNone(accounts.claude_usage())
+        self.assertEqual(accounts.key("claude"), accounts._claude(data).key)
+
+    def test_newer_precise_sample_beats_same_rounded_windows(self):
+        self.native.return_value = {"updated_at": self.now - 15, "rate_limits": {
+            "five_hour": {"used_percentage": 5, "resets_at": self.now + 780},
+            "seven_day": {"used_percentage": 32, "resets_at": self.now + 40000}}}
+        item = q.get_claude_quota()
+        self.assertEqual((item.used_percent, item.updated_at), (4.2, self.now - 12))
+        self.probe.assert_not_called()
+
+    def test_simultaneous_cache_write_for_different_reset_cannot_replace_live_page(self):
+        self.answer["fetchedAtMs"] = self.now * 1000
+        self.save()
+        page = dict(window_minutes=300, used_percent=5, remaining_percent=95, resets_at=self.now + 800,
+                    secondary_window_minutes=10080, secondary_used_percent=32, secondary_remaining_percent=68,
+                    secondary_resets_at=self.now + 41000)
+        with patch("time.time", return_value=self.now), patch("providers.find_claude", return_value="claude"), \
+                patch("cli_quota.read_usage", return_value=page):
+            self.assertEqual(self.read_page().secondary_resets_at, self.now + 41000)
+            page["secondary_resets_at"] = self.now + 40000
+            self.assertEqual(self.read_page().used_percent, 4.2)
+
+    def test_failure_does_not_turn_older_saved_sample_into_a_success(self):
+        failed = q.placeholder("claude", "timeout")
+        q._CLAUDE_PROBE.update(snapshot=failed, at=self.now)
+        self.assertEqual(q.get_claude_quota().error, "timeout")
+        self.probe.assert_not_called()
+
+    def test_collect_bypasses_cache_after_a_held_read_or_newer_device_sample(self):
+        for held, age in ((True, 30), (False, 1)):
+            with patch.dict(q._CLAUDE_PROBE, clear=True):
+                previous = q.replace(self.live, held=held, updated_at=self.now-age)
+                item = q.collect(["claude"], {"claude": previous})["claude"]
+                self.assertEqual(item.used_percent, 8)
+        self.assertEqual(self.probe.call_count, 2)

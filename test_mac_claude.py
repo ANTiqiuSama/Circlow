@@ -31,11 +31,13 @@ class ClaudePtyTests(unittest.TestCase):
         import pexpect
         clock = [0.0]
         sent = []
-        with patch("pexpect.spawn") as spawn, patch("cli_usage.os.killpg"), \
+        with patch("pexpect.spawn") as spawn, patch("cli_usage.os.killpg") as kill_group, \
+                patch("cli_usage.os.getpgid", return_value=222), patch("cli_usage.os.getsid", return_value=222), \
                 patch("cli_usage._child_processes", return_value=[]), \
                 patch("cli_usage.time.monotonic", side_effect=lambda: clock[0]), \
                 patch("cli_usage.time.sleep"):
             child = spawn.return_value
+            child.pid = 333    # this process does not own its session
             def read(*args, **kwargs):
                 clock[0] += 0.1
                 if 9 <= clock[0] < 9.1:
@@ -48,6 +50,7 @@ class ClaudePtyTests(unittest.TestCase):
             self.assertEqual([s for s, _ in sent], ["/usage", "\r"])
             self.assertGreater(sent[0][1], 9)
             child.close.assert_called_once_with(force=True)
+            kill_group.assert_not_called()
             self.assertEqual(spawn.call_args.kwargs["env"]["CLAUDE_CODE_SKIP_PROMPT_HISTORY"], "1")
             self.assertNotIn("CLAUDE_CODE_SKIP_PROMPT_HISTORY", os.environ)
 
@@ -55,7 +58,7 @@ class ClaudePtyTests(unittest.TestCase):
         def start(cmd, **kwargs):
             self.assertEqual(kwargs["env"]["CLAUDE_CODE_SKIP_PROMPT_HISTORY"], "1")
             Path(cmd[-2]).write_text(json.dumps({"quota": {}}))
-            return subprocess.Popen([sys.executable, "-c", "pass"])
+            return subprocess.Popen([sys.executable, "-X", "utf8", "-c", "pass"])
         with patch.object(process_jail, "run", return_value=subprocess.CompletedProcess([], 0, "{}")) as auth, \
                 patch.object(process_jail, "popen", side_effect=start):
             cli_quota.read_usage("claude")
@@ -67,12 +70,12 @@ class ClaudePtyTests(unittest.TestCase):
         code = """
 import os, subprocess, sys, time
 from pathlib import Path
-child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+child = subprocess.Popen([sys.executable, "-X", "utf8", "-c", "import time; time.sleep(30)"])
 Path(sys.argv[1]).write_text(f"{os.getpid()} {child.pid}")
 time.sleep(30)
 """
         with self.assertRaises(TimeoutError):
-            cli_usage.run_temporary_usage(sys.executable, ["-c", code, str(marker)],
+            cli_usage.run_temporary_usage(sys.executable, ["-X", "utf8", "-c", code, str(marker)],
                                           timeout=1.0, probe=cli_usage.CLAUDE_PROBE)
         for pid in map(int, marker.read_text().split()):
             if psutil.pid_exists(pid):
@@ -83,11 +86,11 @@ time.sleep(30)
         code = """
 import subprocess, sys, time
 from pathlib import Path
-child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+child = subprocess.Popen([sys.executable, "-X", "utf8", "-c", "import time; time.sleep(30)"], start_new_session=True)
 Path(sys.argv[1]).write_text(str(child.pid))
 time.sleep(30)
 """
-        worker = process_jail.popen([sys.executable, "-c", code, str(marker)])
+        worker = process_jail.popen([sys.executable, "-X", "utf8", "-c", code, str(marker)])
         try:
             for _ in range(100):
                 if marker.exists():

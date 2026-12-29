@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 import os
 import time
-import dataclasses
+import zlib
 from dataclasses import astuple
 from pathlib import Path
 from threading import Lock
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import pricing
 from forecast import duration_text, forecast, same_window
@@ -61,6 +62,93 @@ def local_day(stamp: float) -> int:
     return int(time.mktime((moment.tm_year, moment.tm_mon, moment.tm_mday, 0, 0, 0, 0, 0, -1)))
 
 
+def _count(value: Any) -> int:
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        raise ValueError
+    count = int(value)
+    if count < 0 or count > 2**63 - 1:
+        raise ValueError
+    return count
+
+
+def _stamp(value: Any) -> int:
+    stamp = _count(value)
+    time.localtime(stamp)  # Reject dates that the platform cannot chart.
+    return stamp
+
+
+def _hour_counts(value: Any) -> list[int]:
+    if not isinstance(value, list) or len(value) != 2:
+        raise ValueError
+    return [_count(value[0]), _count(value[1])]
+
+
+def _cost(value: Any) -> float:
+    usd = float(value)
+    if isinstance(value, bool) or not math.isfinite(usd) or usd < 0:
+        raise ValueError
+    return usd
+
+
+def _text(value: Any) -> bool:
+    # Escaped lone surrogates are legal to json.load but break the next UTF-8 save.
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _totals(section: Any, parse: Callable) -> dict:
+    """Each provider and time slot is independent of the other saved totals."""
+    totals = {}
+    if not isinstance(section, dict):
+        return totals
+    for provider, slots in section.items():
+        if not _text(provider) or not provider.strip() or not isinstance(slots, dict):
+            continue
+        values = {}
+        for stamp, value in slots.items():
+            try:
+                values[_stamp(stamp)] = parse(value)
+            except (TypeError, ValueError, OverflowError, OSError):
+                continue
+        if values:
+            totals[provider] = values
+    return totals
+
+
+def _replies(rows: Any, make: Callable) -> Iterable[Any]:
+    """Validate before restore() sorts timestamps or the monitor indexes identities."""
+    if not isinstance(rows, list):
+        return
+    for row in rows:
+        if not isinstance(row, list):
+            continue
+        try:
+            reply = make(*row)  # Shorter rows from older releases take the dataclass defaults.
+            if not all(_text(v) for v in (reply.identity, reply.source, reply.session, reply.provider,
+                                          reply.model, reply.basis, reply.stream)):
+                continue
+            if not reply.identity or not reply.provider or reply.ended_at is None or reply.output_tokens is None:
+                continue
+            if not isinstance(reply.count_in_rate, bool) or not isinstance(reply.turn_end, bool):
+                continue
+            time.localtime(reply.ended_at)
+            if any(isinstance(v, bool) or not math.isfinite(v) or v < 0
+                   for v in (reply.ended_at, reply.generation_seconds, reply.native_tps) if v is not None):
+                continue
+            if any(_count(v) != v for v in (reply.output_tokens, reply.input_tokens, reply.cached_tokens) if v is not None):
+                continue
+            if reply.output_tokens > 100_000_000:  # Same bound as TpsMonitor.add().
+                continue
+            yield reply
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+
+
 class UsageStore:
     def __init__(self, path: Path = USAGE_PATH, observation_type: Any = None):
         self.path = path
@@ -74,7 +162,8 @@ class UsageStore:
         # usage_ledger does not read from the logs (this device only)
         self.days: dict[str, dict[int, int]] = {}
         self.costs: dict[str, dict[int, float]] = {}    # the same replies in US dollars (pricing)
-        self.days_since = 0                              # the first local midnight the daily totals cover in full
+        self.days_since = self._today()                  # the first local midnight the daily totals cover in full
+        self.read_only = False
         self.dirty = False
         self.saved_at = 0.0
         if observation_type is None:
@@ -86,41 +175,33 @@ class UsageStore:
         try:
             with gzip.open(self.path, "rt", encoding="utf-8") as handle:
                 payload = json.load(handle)
-            if payload.get("version") != VERSION:
-                return
-            # Rows saved before newer fields with defaults were added are short:
-            # those fields take their defaults.
-            fields = dataclasses.fields(self.observation_type)
-            width = len(fields)
-            required = sum(1 for field in fields
-                           if field.default is dataclasses.MISSING and field.default_factory is dataclasses.MISSING)
-            defaults = tuple(field.default for field in fields[required:])
-            self.raw = [tuple(row) + defaults[len(row) - required:] for row in payload.get("raw", [])
-                        if isinstance(row, list) and required <= len(row) <= width]
-            self.hours = {provider: {int(hour): [int(tokens), int(replies)] for hour, (tokens, replies) in hours.items()}
-                          for provider, hours in payload.get("hours", {}).items()}
-            if "other_days" in payload:
-                self.days = {provider: {int(day): int(tokens) for day, tokens in days.items()}
-                             for provider, days in payload["other_days"].items()}
-                self.days_since = int(payload.get("other_since") or 0)
-                self.costs = {provider: {int(day): float(usd) for day, usd in days.items()}
-                              for provider, days in (payload.get("other_costs") or {}).items()}
-            else:
-                # Saved before these totals (or when they still held what the
-                # ledger now reads): the replies kept one by one cover today
-                # in full (they reach back 26 hours); earlier days keep their
-                # output totals only.
-                self.days, self.costs = {}, {}
-                self.days_since = self._today()
-                for row in self.raw:
-                    try:
-                        self._count_day(self.observation_type(*row))
-                    except (TypeError, ValueError, OverflowError, OSError):
-                        continue
-        except (OSError, ValueError, TypeError, KeyError, EOFError, AttributeError):
-            self.raw, self.hours, self.days, self.costs = [], {}, {}, {}
-        if not self.days_since:
-            self.days_since = self._today()
+        except FileNotFoundError:
+            return  # First launch. A new store may be created on save.
+        except (OSError, ValueError, EOFError, zlib.error, RecursionError):
+            self.read_only = True
+            return
+        if not isinstance(payload, dict) or type(payload.get("version")) is not int or payload["version"] != VERSION:
+            self.read_only = True
+            return
+        self.hours = _totals(payload.get("hours"), _hour_counts)
+        legacy = not isinstance(payload.get("other_days"), dict)
+        if not legacy:
+            self.days = _totals(payload["other_days"], _count)
+            try:
+                self.days_since = _stamp(payload.get("other_since")) or self.days_since
+            except (TypeError, ValueError, OverflowError, OSError):
+                pass
+        for reply in _replies(payload.get("raw"), self.observation_type):
+            self.raw.append(astuple(reply))
+            if legacy:
+                # Without daily totals the raw 26 hours cover today. Earlier
+                # days keep their hourly output only. Never recount the ledger.
+                try:
+                    self._count_day(reply)
+                except (TypeError, ValueError, OverflowError, OSError):
+                    continue
+        for provider, costs in _totals(payload.get("other_costs"), _cost).items():
+            self.costs.setdefault(provider, {}).update(costs)
 
     @staticmethod
     def _today() -> int:
@@ -172,7 +253,7 @@ class UsageStore:
 
     def save(self, now: float | None = None, force: bool = False) -> bool:
         now = time.time() if now is None else now
-        if not self.dirty or (not force and now - self.saved_at < SAVE_EVERY):
+        if self.read_only or not self.dirty or (not force and now - self.saved_at < SAVE_EVERY):
             return False
         with self.lock:
             self.raw = [row for row in self.raw if row[5] >= now - RAW_SECONDS]
@@ -449,6 +530,25 @@ WEEKLY_PATH = USAGE_PATH.with_name("weekly.json")
 WEEKLY_KEEP = 26               # completed weeks kept per window
 
 
+def _week_rows(rows: Any) -> Iterable[tuple[float, float, int]]:
+    if not isinstance(rows, list):
+        return
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            if isinstance(row["reset_at"], bool) or isinstance(row["used"], bool):
+                continue
+            reset_at, used = float(row["reset_at"]), float(row["used"])
+            if not math.isfinite(reset_at) or reset_at < 0 or not 0 <= used <= 100:
+                continue
+            time.localtime(reset_at)
+            tokens = _count(row["tokens"]) if row.get("tokens") is not None else 0
+        except (TypeError, ValueError, KeyError, OverflowError, OSError):
+            continue
+        yield reset_at, used, tokens
+
+
 class WeeklyLedger:
     """One line per completed week of each weekly quota window: when it
     reset, how much of it was used, and the output tokens it paid for. The
@@ -459,13 +559,33 @@ class WeeklyLedger:
         self.path = path
         self.lock = Lock()
         self.weeks: dict[str, list[dict]] = {}
+        self.read_only = False
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
-            for name, rows in payload.get("windows", {}).items():
-                self.weeks[name] = [{"reset_at": float(row["reset_at"]), "used": float(row["used"]), "tokens": int(row.get("tokens") or 0)}
-                                    for row in rows]
-        except (OSError, ValueError, TypeError, KeyError):
-            self.weeks = {}
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, RecursionError):
+            self.read_only = True
+            return
+        if not isinstance(payload, dict) or not isinstance(payload.get("windows"), dict):
+            self.read_only = True
+            return
+        for name, rows in payload["windows"].items():
+            if _text(name) and name.strip() and isinstance(rows, list):
+                self.weeks[name] = [{"reset_at": reset, "used": used, "tokens": tokens}
+                                    for reset, used, tokens in _week_rows(rows)]
+
+    def _save(self) -> None:
+        """Called under the lock by both local and sync updates."""
+        if self.read_only:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.path.with_suffix(".tmp")
+            temporary.write_text(json.dumps({"windows": self.weeks}, separators=(",", ":")), encoding="utf-8")
+            temporary.replace(self.path)
+        except OSError:
+            pass
 
     def note(self, name: str, provider: str, samples: Iterable[Any], store: UsageStore | None) -> bool:
         """Record window `name`'s latest completed week (from its readings) if
@@ -484,14 +604,7 @@ class WeeklyLedger:
             rows.append({"reset_at": week["reset_at"], "used": float(week["used"]), "tokens": int(tokens)})
             rows.sort(key=lambda row: row["reset_at"])
             del rows[:-WEEKLY_KEEP]
-            payload = {"windows": self.weeks}
-            try:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                temporary = self.path.with_suffix(".tmp")
-                temporary.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-                temporary.replace(self.path)
-            except OSError:
-                pass
+            self._save()
         return True
 
     def recent(self, name: str, limit: int = 4) -> list[dict]:
@@ -515,11 +628,7 @@ class WeeklyLedger:
                 if not isinstance(rows, list):
                     continue
                 mine = self.weeks.setdefault(str(name), [])
-                for row in rows:
-                    try:
-                        reset_at, used, tokens = float(row["reset_at"]), float(row["used"]), int(row.get("tokens") or 0)
-                    except (TypeError, ValueError, KeyError):
-                        continue
+                for reset_at, used, tokens in _week_rows(rows):
                     same = next((week for week in mine if abs(week["reset_at"] - reset_at) <= 3600), None)
                     if same is None:
                         mine.append({"reset_at": reset_at, "used": used, "tokens": tokens})
@@ -529,15 +638,8 @@ class WeeklyLedger:
                         changed = True
                 mine.sort(key=lambda week: week["reset_at"])
                 del mine[:-WEEKLY_KEEP]
-            payload = {"windows": self.weeks}
-        if changed:
-            try:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                temporary = self.path.with_suffix(".tmp")
-                temporary.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-                temporary.replace(self.path)
-            except OSError:
-                pass
+            if changed:
+                self._save()
         return changed
 
 

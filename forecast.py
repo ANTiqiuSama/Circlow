@@ -18,8 +18,8 @@ from typing import Any, Iterable
 from quota_windows import pool_series as pool_window_series, planned_reset, quota_depleted, window_series
 
 HISTORY_PATH = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "Circlow" / "history.json"
-KEEP_SECONDS = 8 * 86400        # Longer than the longest (weekly) window.
-KEEP_SAMPLES = 2000             # Per window key; repeated readings are folded (see add), so this spans the week.
+KEEP_SECONDS = 31 * 86400       # The retention period is independent of the live forecast horizon.
+KEEP_SAMPLES = 12000            # Per series. Thin older samples before evicting whole days.
 LOOKBACK_SECONDS = 3 * 3600     # Recent pace matters more than the whole window.
 MIN_SPAN_SECONDS = 10 * 60      # Do not extrapolate from a few seconds.
 FAST_LOOKBACK_SECONDS = 20 * 60 # A sustained burst can justify an earlier, conditional forecast.
@@ -426,6 +426,25 @@ def _back_to_reset_level(clean: list[Sample], item: Sample) -> bool:
 HISTORY_SAVE_SECONDS = 60
 
 
+def _retained(rows: list[Sample]) -> list[Sample]:
+    if not rows:
+        return []
+    cutoff = rows[-1].at - KEEP_SECONDS
+    if rows[0].at < cutoff:
+        rows = [s for s in rows if s.at >= cutoff]
+    while len(rows) > KEEP_SAMPLES:
+        # Keep the recent half at full resolution. Older sections preserve
+        # endpoints and both sides of resets, even during very dense polling.
+        mid = len(rows) // 2
+        head = [s for index, s in enumerate(rows[:mid])
+                if index % 2 == 0 or not same_window(s.resets_at, rows[index-1].resets_at)
+                or not same_window(s.resets_at, rows[index+1].resets_at)]
+        if len(head) == mid:     # pathological input: a different cycle on every reading
+            head = rows[:mid:2]
+        rows = head + rows[mid:]
+    return rows
+
+
 class QuotaHistory:
     """Small persisted series keyed by "provider" and "provider:secondary"."""
 
@@ -437,22 +456,39 @@ class QuotaHistory:
         self._ratios = {}
         self.dirty = False
         self.saved_at = -math.inf
+        self.read_only = False
         self._load()
 
     def _load(self) -> None:
         try:
-            payload = json.loads(self.path.read_text(encoding="utf-8"))
-            for name, items in payload.get("series", {}).items():
-                readings = [Sample(float(i[0]), float(i[1]), None if i[2] is None else int(i[2])) for i in items]
-                # Glitches saved by earlier versions are dropped here, and stay
-                # out of the file from the next save on.
-                cleaned = without_blips(self._without_false_claude_recoveries(name, readings))
-                self.series[name] = cleaned
-                if len(cleaned) != len(readings):
+            payload = json.loads(self.path.read_text(encoding="utf-8-sig"))
+            if not isinstance(payload, dict) or not isinstance(payload.get("series"), dict):
+                raise ValueError("unknown history format")
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError):
+            self.read_only = True     # never replace unreadable history with an empty chart
+            return
+        for name, items in payload["series"].items():
+            if not isinstance(items, list):
+                self.dirty = True
+                continue
+            readings = []
+            for row in items:
+                try:
+                    at, used, reset = row
+                    sample = Sample(float(at), float(used), None if reset is None else int(reset))
+                    if not math.isfinite(sample.at) or not math.isfinite(sample.used):
+                        raise ValueError
+                    readings.append(sample)
+                except (ValueError, TypeError, OverflowError):
                     self.dirty = True
-            self._split_codex_history()
-        except (OSError, ValueError, TypeError, KeyError, IndexError):
-            self.series = {}
+            readings.sort(key=lambda s: s.at)
+            cleaned = without_blips(self._without_false_claude_recoveries(name, readings))
+            self.series[name] = cleaned
+            if len(cleaned) != len(readings):
+                self.dirty = True
+        self._split_codex_history()
 
     def _split_codex_history(self) -> None:
         """Earlier builds wrote weekly-only plans into the 5 h series.
@@ -465,8 +501,8 @@ class QuotaHistory:
             return
         weekly = [s for s in rows if s.resets_at in weeks]
         self.series["codex"] = [s for s in rows if s.resets_at not in weeks]
-        self.series["codex:weekly"] = sorted(weekly + self.series.get("codex:weekly", []),
-                                             key=lambda s: s.at)[-KEEP_SAMPLES:]
+        self.series["codex:weekly"] = _retained(sorted(weekly + self.series.get("codex:weekly", []),
+                                                       key=lambda s: s.at))
         self.dirty = True
 
     @staticmethod
@@ -498,7 +534,7 @@ class QuotaHistory:
 
     def _save(self, force: bool, now: float) -> bool:
         with self.lock:
-            if not self.dirty or (not force and now - self.saved_at < HISTORY_SAVE_SECONDS):
+            if self.read_only or not self.dirty or (not force and now - self.saved_at < HISTORY_SAVE_SECONDS):
                 return False
             payload = {"series": {k: [[s.at, s.used, s.resets_at] for s in v] for k, v in self.series.items()}}
             self.dirty, self.saved_at = False, now
@@ -540,8 +576,7 @@ class QuotaHistory:
             else:
                 series.append(sample)
                 series.sort(key=lambda s: s.at)
-            cutoff = at - KEEP_SECONDS
-            self.series[name] = [s for s in series if s.at >= cutoff][-KEEP_SAMPLES:]
+            self.series[name] = _retained(series.copy())
             self.dirty = True
         return True
 

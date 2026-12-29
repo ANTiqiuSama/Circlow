@@ -115,6 +115,62 @@ class ClientTests(unittest.TestCase):
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_claude_first_sync_uses_actual_sample_times_and_only_advances(self):
+        from tray_app import QuotaTray
+        now = 1_800_000_000
+        with patch("time.time", return_value=now), patch("quota_sources.accounts.key", return_value="mine"), \
+                patch.dict(sync_hub.quota_sources.ACCOUNT_SINCE, clear=True):
+            tray = QuotaTray.__new__(QuotaTray)
+            tray.history = None
+            tray.snapshots = {"claude": sync_hub.quota_sources.placeholder("claude")}
+            payloads = {}
+            for name, age in (("mac", 12), ("older", 18), ("newer", 6), ("future", -1)):
+                item = reading("claude", used=1.2, at=now-age)
+                item.account = "mine"
+                item.secondary_window_minutes = 10080
+                item.secondary_used_percent, item.secondary_remaining_percent = 4.2, 95.8
+                item.secondary_resets_at = now + 80000
+                payloads[name] = record({"snapshots": {"claude": item.to_dict()}})
+            taken = sync_hub.merge_snapshots(payloads, "win", dict(tray.snapshots), tray.accept_snapshot)
+            self.assertEqual([s.updated_at for _, s in taken], [now-12, now-6])
+            self.assertEqual(tray.snapshots["claude"].secondary_used_percent, 4.2)
+
+    def test_claude_first_sync_requires_same_account_and_fresh_valid_windows(self):
+        now = 1_800_000_000
+        item = reading("claude", used=5, at=now-12).to_dict()
+        item.update(account="mine", secondary_window_minutes=10080, secondary_used_percent=0,
+                    secondary_remaining_percent=100, secondary_resets_at=None)
+        with patch("time.time", return_value=now), patch("quota_sources.accounts.key", return_value="mine") as local, \
+                patch.dict(sync_hub.quota_sources.ACCOUNT_SINCE, clear=True):
+            loading = sync_hub.quota_sources.placeholder("claude")
+            def take(**changes):
+                incoming = {"mac": record({"snapshots": {"claude": dict(item, **changes)}})}
+                return sync_hub.merge_snapshots(incoming, "win", {"claude": loading}, lambda *a: True)
+            self.assertEqual(len(take()), 1)  # a real idle weekly window
+            for fields in (dict(account=None), dict(account="foreign"), dict(stale=True), dict(held=True),
+                           dict(updated_at=now-601), dict(updated_at=now+1), dict(updated_at=float("nan")),
+                           dict(used_percent=None), dict(used_percent=True), dict(used_percent=float("nan")),
+                           dict(remaining_percent=12), dict(resets_at=None), dict(resets_at=now),
+                           dict(resets_at=now+7*86400), dict(secondary_resets_at=now-1)):
+                with self.subTest(fields=fields):
+                    self.assertEqual(take(**fields), [])
+            local.return_value = None
+            self.assertEqual(take(), [])
+            local.return_value = "mine"
+            sync_hub.quota_sources.ACCOUNT_SINCE["claude"] = now - 3
+            self.assertEqual(take(), [])
+
+    def test_first_sync_exception_never_replaces_real_samples_or_other_sources(self):
+        now = 1_800_000_000
+        with patch("time.time", return_value=now), patch("quota_sources.accounts.key", return_value="mine"):
+            for shown in (reading("claude", used=0, at=now, error="正在读取…"),
+                          sync_hub.quota_sources.placeholder("claude", "未登录"),
+                          sync_hub.quota_sources.placeholder("codex")):
+                item = reading(shown.provider, at=now-12)
+                item.account = "mine"
+                payloads = {"mac": record({"snapshots": {shown.provider: item.to_dict()}})}
+                self.assertEqual(sync_hub.merge_snapshots(payloads, "win", {shown.provider: shown}, lambda *a: True), [])
+
     def test_stale_readings_without_errors_never_travel(self):
         stale = reading(at=2000)
         stale.stale = True

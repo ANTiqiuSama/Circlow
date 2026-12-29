@@ -753,6 +753,11 @@ def daily_usage(app, keys, now):
     rows = store.daily(keys, now, DAILY_DAYS, ledger)
     costs = store.daily_costs(keys, now, DAILY_DAYS, ledger) if hasattr(store, "daily_costs") else []
     performance = (getattr(app, "performance", None) or {}).get("providers", {})
+    # Before the first complete scan, the live counter contains only the
+    # restored tail of replies. Keep the saved total and matching cost if larger.
+    if rows and ledger is not None and getattr(getattr(app, "tps_monitor", None), "ledger", None) is None:
+        performance = {key: value for key, value in performance.items()
+                       if int((value or {}).get("today_tokens") or 0) >= rows[-1][1].get(key, 0)}
     if rows:
         start, tokens, _complete = rows[-1]
         rows[-1] = (start, {key: max(0, int((performance[key] or {}).get("today_tokens") or 0))

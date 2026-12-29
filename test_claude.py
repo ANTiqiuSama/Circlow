@@ -253,6 +253,45 @@ class ReaderIsolationTests(unittest.TestCase):
             self.assertEqual(claude_quota.read_usage("claude.exe"), {"remaining_percent": 81})
 
 
+class ProbePrivacyTests(unittest.TestCase):
+    def test_mac_pty_gets_its_own_environment_and_never_repeats_usage(self):
+        fake = Mock()
+        child = fake.spawn.return_value
+        child.pid = 0
+        child.isalive.return_value = True
+        child.read_nonblocking.side_effect = ["50% remaining · ? for shortcuts"] + [""] * 30
+        flag = "CLAUDE_CODE_SKIP_PROMPT_HISTORY"
+        with tempfile.TemporaryDirectory() as data, patch.dict("os.environ", {flag: "0", "LOCALAPPDATA": data}), \
+                patch.dict("sys.modules", {"pexpect": fake}), \
+                patch.object(cli_usage.os, "killpg", create=True) as kill_group, \
+                patch.object(cli_usage, "_child_processes", return_value=[]), \
+                patch.object(cli_usage.time, "sleep"), \
+                patch.object(cli_usage.time, "monotonic", side_effect=range(50)):
+            with self.assertRaises(TimeoutError):
+                cli_usage._run_posix_usage("claude", [], 25, CLAUDE_PROBE)
+            self.assertEqual(os.environ[flag], "0")
+            self.assertIsNone(cli_usage.GROK_PROBE.env())
+        env = fake.spawn.call_args.kwargs["env"]
+        self.assertEqual(env[flag], "1")
+        self.assertEqual(env["LOCALAPPDATA"], data)
+        self.assertEqual([call.args[0] for call in child.send.call_args_list], ["/usage", "\r"])
+        child.close.assert_called_once_with(force=True)
+        kill_group.assert_not_called()
+
+    def test_complete_cached_first_frame_must_wait_through_final_redraw(self):
+        page = cli_usage._UsagePage(CLAUDE_PROBE)
+        self.assertFalse(page.settled("50% remaining · ? for shortcuts", 0, False))
+        self.assertFalse(page.settled(USAGE, 2, True))
+        self.assertFalse(page.settled(USAGE + "\nRefreshing usage…", 2.5, True))
+        self.assertFalse(page.settled(USAGE, 2.6, True))
+        saved = USAGE + "\nShowing last-known usage as of 3m ago"
+        self.assertTrue(page.settled(saved, 2.9, True))
+        self.assertEqual(parse_claude_usage(saved)["age_seconds"], 240)
+        no_spinner = cli_usage._UsagePage(CLAUDE_PROBE)
+        self.assertFalse(no_spinner.settled(USAGE, 3, True))
+        self.assertTrue(no_spinner.settled(USAGE, 3 + CLAUDE_PROBE.settle, True))
+
+
 @unittest.skipUnless(os.name == "nt", "Windows pywinpty behavior")
 class ProbeTests(unittest.TestCase):
     def run_probe(self, screens, executable="claude.exe", probe=CLAUDE_PROBE):
@@ -265,6 +304,7 @@ class ProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as data, patch.dict("os.environ", {"LOCALAPPDATA": data}), \
                 patch.object(cli_usage, "PTY", object()), \
                 patch.object(cli_usage, "_create_terminal", return_value=(terminal, False)), \
+                patch.object(cli_usage, "_child_processes", return_value=[]), \
                 patch.object(cli_usage.time, "monotonic", side_effect=lambda: clock[0]), \
                 patch.object(cli_usage.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
                 patch.object(cli_usage.os, "kill"):
@@ -361,16 +401,68 @@ class ProbeTests(unittest.TestCase):
             return "\x1b[2C✘ The usage page is rate limited until 6:30pm.\r\n" if "/usage" in writes else "? for shortcuts"
         with self.assertRaisesRegex(RuntimeError, "暂时限流，6:30pm 后恢复"):
             self.run_probe(screens)
-        self.assertLess(started[-1], 5)          # not the 20-second timeout
+        self.assertGreaterEqual(started[-1], CLAUDE_PROBE.warmup)
+        self.assertLess(started[-1], CLAUDE_PROBE.warmup + 1)  # no extra wait on a rate-limited page
+
+    def test_pending_claude_input_is_never_duplicated_or_confirmed_again(self):
+        observed = []
+
+        def screens(writes, now):
+            if not writes:
+                return "? for shortcuts" if not now else ""
+            observed.append((now, list(writes)))
+            return "/usage\r\nDo you trust the files in this folder?" if len(observed) == 1 else ""
+
+        with self.assertRaises(TimeoutError):
+            self.run_probe(screens)
+        self.assertGreaterEqual(observed[0][0], 6.0)
+        self.assertLess(observed[0][0], 7.0)
+        self.assertEqual(observed[-1][1], ["/usage", "\r"])
+
+    def test_missing_prompt_waits_for_fallback_then_sends_once(self):
+        sent = []
+
+        def screens(writes, now):
+            if "/usage" in writes:
+                sent.append(now)
+                return USAGE
+            return ""
+
+        _, writes, _ = self.run_probe(screens)
+        self.assertGreaterEqual(sent[0], CLAUDE_PROBE.ready_after)
+        self.assertEqual(writes.count("/usage"), 1)
+
+    def test_windows_ignores_status_percentage_and_waits_for_live_page(self):
+        page = USAGE.replace("\n", "\r\n")
+        clear = "\x1b[2J\x1b[H"
+        frames = iter([clear + page, "Refreshing usage…", "", clear + page.replace("19%", "23%")])
+
+        def screens(writes, now):
+            if "/usage" not in writes:
+                return "50% remaining · ? for shortcuts" if not now else ""
+            return next(frames, "")
+
+        shown, writes, _ = self.run_probe(screens)
+        self.assertEqual(writes.count("/usage"), 1)
+        self.assertIn("23% used", shown)
+        self.assertNotIn("19% used", shown)
 
     def test_cursor_placed_words_keep_their_spaces(self):
         self.assertEqual(cli_usage.clean_terminal_text("\x1b[2GCurrent\x1b[10Gsession\x1b[1C4%"), " Current session 4%")
 
     def test_npm_shim_runs_through_cmd(self):
-        _, _, terminal = self.run_probe(lambda writes, now: USAGE if "/usage" in writes else "? for shortcuts", "C:/npm/claude.cmd")
+        flag = "CLAUDE_CODE_SKIP_PROMPT_HISTORY"
+        with patch.dict("os.environ", {flag: "0", "CIRCLOW_TEST_SENTINEL": "中文 = ok"}):
+            _, _, terminal = self.run_probe(lambda writes, now: USAGE if "/usage" in writes else "? for shortcuts",
+                                            "C:/npm/claude.cmd")
+            self.assertEqual(os.environ[flag], "0")
         app, cmdline = terminal.spawn.call_args[0][:2]
         self.assertTrue(app.lower().endswith("cmd.exe"))
         self.assertIn("claude.cmd", cmdline)
+        block = terminal.spawn.call_args.kwargs["env"].split("\0")
+        self.assertEqual([item for item in block if item.startswith(flag + "=")], [flag + "=1"])
+        self.assertTrue("CIRCLOW_TEST_SENTINEL=中文 = ok" in block)
+        self.assertEqual(block[-1], "")
 
 
 class TranscriptTests(unittest.TestCase):

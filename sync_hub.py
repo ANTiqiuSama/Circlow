@@ -173,6 +173,31 @@ def snapshot_from(fields: Any) -> QuotaSnapshot | None:
     return snapshot
 
 
+def _claude_startup_sample(item: QuotaSnapshot, now: float) -> bool:
+    """A startup placeholder has no trusted account or sample time of its own."""
+    at = item.updated_at
+    if (type(at) not in (int, float) or not now - quota_sources.CLAUDE_NATIVE_FRESH_SECONDS < at <= now
+            or at < quota_sources.ACCOUNT_SINCE.get("claude", 0)
+            or not item.account or item.account != quota_sources.accounts.key("claude")):
+        return False
+
+    def valid(used, left, reset, minutes):
+        if not all(type(n) in (int, float) and 0 <= n <= 100 for n in (used, left)):
+            return False
+        if abs(used + left - 100) > 1e-6:
+            return False
+        if reset is None:
+            return used == 0
+        return type(reset) in (int, float) and now < reset <= at + minutes * 60 + 600
+
+    if item.window_minutes != 300 or not valid(item.used_percent, item.remaining_percent, item.resets_at, 300):
+        return False
+    week = (item.secondary_used_percent, item.secondary_remaining_percent, item.secondary_resets_at)
+    if item.secondary_window_minutes is None:
+        return week == (None, None, None)
+    return item.secondary_window_minutes == 10080 and valid(*week, 10080)
+
+
 def merge_snapshots(payloads: dict[str, dict], me: str, current: dict[str, QuotaSnapshot | None],
                     accept: Callable[[str, QuotaSnapshot, str], bool]) -> list[tuple[str, QuotaSnapshot]]:
     """Offer every other device's readings that are newer than the one shown
@@ -180,6 +205,10 @@ def merge_snapshots(payloads: dict[str, dict], me: str, current: dict[str, Quota
     returns the ones it took. A reading this device passed on comes back no
     newer, so nothing bounces between devices."""
     taken = []
+    initial = current.get("claude")
+    loading = (initial is not None and initial.error == "正在读取…" and not initial.held
+               and initial.used_percent is None and initial.remaining_percent is None
+               and initial.secondary_used_percent is None and initial.secondary_remaining_percent is None)
     for device, record in payloads.items():
         if device == me or not isinstance(record, dict):
             continue
@@ -191,7 +220,13 @@ def merge_snapshots(payloads: dict[str, dict], me: str, current: dict[str, Quota
             if snapshot is None or snapshot.error or snapshot.stale or snapshot.held or snapshot.provider != provider:
                 continue
             shown = current.get(provider)
-            if shown is not None and (snapshot.updated_at or 0) <= (shown.updated_at or 0):
+            # The loading timestamp is not a reading. Validate every candidate
+            # in this first batch, but only bypass ordering until one is taken.
+            startup = provider == "claude" and loading
+            if startup and not _claude_startup_sample(snapshot, time.time()):
+                continue
+            if (shown is not None and not (startup and shown is initial)
+                    and (snapshot.updated_at or 0) <= (shown.updated_at or 0)):
                 continue
             if shown is not None and shown.account:
                 if quota_sources.other_account(snapshot, shown):

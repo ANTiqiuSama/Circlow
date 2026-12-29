@@ -111,11 +111,11 @@ def current(provider: str) -> Account | None:
     path = locate()
     try:
         info = path.stat()
-        stamp = (str(path), info.st_mtime_ns, info.st_size)
+        stamp = (str(path), info.st_ino, info.st_mtime_ns, info.st_size)
         held = _CACHE.get(provider)
         if held is not None and held[0] == stamp:
             return held[1]
-        account = parse(json.loads(path.read_text(encoding="utf-8")))
+        account = parse(json.loads(path.read_text(encoding="utf-8-sig")))
     except (OSError, ValueError, LookupError, AttributeError, TypeError):
         return None
     _CACHE[provider] = (stamp, account)
@@ -177,20 +177,25 @@ def _card(data: dict) -> float | None:
     return min((end for end in ends if end > time.time()), default=0.0)
 
 
-def _claude_saved() -> tuple:
+def _claude_saved(*, check_owner: bool = False) -> tuple:
     global _USAGE
     path = _claude_path()
     try:
         info = path.stat()
         stamp = (str(path), info.st_ino, info.st_mtime_ns, info.st_size)
-        if _USAGE[0] != stamp:
+        # An in-place, same-size rewrite can keep the exact timestamp on
+        # Windows. Recheck the owner for quota reads; reuse it for the card.
+        if check_owner or _USAGE[0] != stamp:
             data = json.loads(path.read_text(encoding="utf-8-sig"))
             def read(parse):
                 try:
                     return parse(data)
                 except (OSError, ValueError, LookupError, AttributeError, TypeError, OverflowError):
                     return None
-            _USAGE = stamp, read(_card), read(_usage)
+            saved = stamp, read(_card), read(_usage)
+            _CACHE["claude"] = stamp, read(_claude)
+            _USAGE = saved
+            return saved
         return _USAGE
     except (OSError, ValueError):
         return None, None, None
@@ -202,7 +207,7 @@ def claude_card() -> float | None:
 
 
 def claude_usage() -> ClaudeUsage | None:
-    return _claude_saved()[2]
+    return _claude_saved(check_owner=True)[2]
 
 
 def key(provider: str) -> str | None:

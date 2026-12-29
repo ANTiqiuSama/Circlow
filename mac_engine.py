@@ -559,7 +559,7 @@ def make_icon_class():
     return EngineIcon
 
 
-def make_tray(icons):
+def make_tray(icons, *, record_root=None, record_build=None):
     """QuotaTray with the Windows-only parts replaced by their macOS versions."""
     import settings_mac
     import tray_app
@@ -571,7 +571,7 @@ def make_tray(icons):
         def toggle_startup(self, _icon=None, _item=None) -> None:
             settings_mac.set_login_item(not settings_mac.login_item_enabled())
 
-    return EngineTray(icons=icons)
+    return EngineTray(icons=icons, record_root=record_root, record_build=record_build)
 
 
 class Engine:
@@ -950,7 +950,7 @@ def run_engine() -> int:
     EngineIcon = make_icon_class()
     EngineIcon.output = output
     icons = {key: EngineIcon(key) for key in keys}
-    tray = make_tray(icons)
+    tray = make_tray(icons, **mac_menu.record_options())
     if "codex" in keys and sys.platform == "darwin":
         import codex_upkeep
         tray.codex_upkeep = codex_upkeep.MacUpkeep(
@@ -1002,12 +1002,11 @@ def run_engine() -> int:
                 next_tick = time.monotonic() + gap
     finally:
         restart = bool(getattr(tray, "restart_requested", False))
-        if not tray.stop_event.is_set():
-            tray.exit_app()
-        tray.stop_event.set()
-        tray.wake.set()
-        output.send("restart" if restart else "quit")
-        handle.close()
+        try:
+            mac_menu._finish_tray(tray)
+            output.send("restart" if restart else "quit")
+        finally:
+            handle.close()
     return 0
 
 

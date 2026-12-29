@@ -438,7 +438,7 @@ def _claude_native(report: dict) -> QuotaSnapshot:
 
 def _claude_saved(now: float, horizon: float, since: float) -> QuotaSnapshot | None:
     usage = accounts.claude_usage()
-    if not usage or not 0 <= now - usage.fetched <= horizon or usage.fetched < since:
+    if not usage or not 0 <= now - usage.fetched < horizon or usage.fetched < since:
         return None
     (used, reset), (week, end) = usage.five_hour, usage.seven_day
     if any(stamp is not None and stamp <= now for stamp in (reset, end)):
@@ -448,36 +448,45 @@ def _claude_saved(now: float, horizon: float, since: float) -> QuotaSnapshot | N
                          changed_at=usage.fetched, secondary_changed_at=usage.fetched)
 
 
+def _same_claude_display(exact: QuotaSnapshot, shown: QuotaSnapshot) -> bool:
+    """The page rounds up to whole percentages and renders resets to the minute."""
+    if switched(exact, shown):
+        return False
+    for value, displayed, reset, stamp in (
+        (exact.used_percent, shown.used_percent, exact.resets_at, shown.resets_at),
+        (exact.secondary_used_percent, shown.secondary_used_percent,
+         exact.secondary_resets_at, shown.secondary_resets_at),
+    ):
+        if value is None or displayed not in (value, math.ceil(value)):
+            return False
+        if reset != stamp and (reset is None or stamp is None or abs(reset - stamp) >= 60):
+            return False
+    return True
+
+
 def _claude_probe() -> QuotaSnapshot:
     executable = providers.find_claude()
     if executable is None:
         return _unknown("claude", "Claude", 300, "未找到 Claude Code（claude.exe / claude.cmd），可设置 CIRCLOW_CLAUDE_EXE")
     try:
-        started = time.time()
         parsed = cli_quota.read_usage(str(executable))
-        # The page rounds up. Prefer a precise sample from this refresh.
-        if not parsed.get("age_note"):
-            saved = _claude_saved(time.time(), CLAUDE_HOVER_FRESH_SECONDS, ACCOUNT_SINCE.get("claude", 0.0))
-            if saved is not None:
-                # Rapid manual checks can get a whole-percent confirmation
-                # without a new cache write. Keep the precise sample with
-                # its original timestamp only if both windows still agree.
-                confirmed = (math.ceil(saved.used_percent) == parsed["used_percent"]
-                             and math.ceil(saved.secondary_used_percent) == parsed.get("secondary_used_percent")
-                             and saved.resets_at == parsed["resets_at"]
-                             and saved.secondary_resets_at == parsed.get("secondary_resets_at"))
-                if saved.updated_at >= started or confirmed:
-                    return replace(saved, reset_card_until=parsed.get("reset_card_until"))
         # A page that could not refresh shows older figures: they count from
         # when they were true, or a lower one would pass for an early reset.
         age = parsed.get("age_seconds") or 0.0
         now = time.time() - age
         _CLAUDE_PROBE["note"] = parsed.get("age_note")
-        return QuotaSnapshot("claude", "Claude Code", parsed["window_minutes"], parsed["used_percent"], parsed["remaining_percent"],
+        page = QuotaSnapshot("claude", "Claude Code", parsed["window_minutes"], parsed["used_percent"], parsed["remaining_percent"],
                              parsed["resets_at"], now, age > CLAUDE_NATIVE_FRESH_SECONDS, None,
                              parsed.get("secondary_window_minutes"), parsed.get("secondary_used_percent"),
                              parsed.get("secondary_remaining_percent"), parsed.get("secondary_resets_at"),
                              changed_at=now, secondary_changed_at=now, reset_card_until=parsed.get("reset_card_until"))
+        # Concurrent sessions can write a different response during this read.
+        # Only promote the precise sample when both numbers and cycles agree.
+        if not age and not parsed.get("age_note"):
+            saved = _claude_saved(now, CLAUDE_HOVER_FRESH_SECONDS, ACCOUNT_SINCE.get("claude", 0.0))
+            if saved is not None and _same_claude_display(saved, page):
+                return replace(saved, reset_card_until=page.reset_card_until)
+        return page
     except Exception as exc:
         return _unknown("claude", "Claude", 300, read_failure(exc))
 
@@ -565,7 +574,7 @@ def get_claude_quota(*, cached_at: float | None = None, force: bool = False) -> 
     card, last = accounts.claude_card(), _claude_last_good()
     if card is None:
         card = snapshot.reset_card_until
-    if card is None and last is not None:
+    if card is None and last is not None and not switched(snapshot, last):
         card = last.reset_card_until
     return snapshot if card == snapshot.reset_card_until else replace(snapshot, reset_card_until=card)
 
@@ -584,20 +593,28 @@ def _read_claude_quota(*, cached_at: float | None = None, force: bool = False) -
     verify = _CLAUDE_PROBE.pop("verify", False) or force
     checked = _CLAUDE_PROBE.get("at", 0.0)
     horizon = (CLAUDE_HOVER_FRESH_SECONDS if watched else
-               CLAUDE_ACTIVE_VERIFY_SECONDS if active else CLAUDE_PROBE_GAP_SECONDS)
+               CLAUDE_ACTIVE_VERIFY_SECONDS if active else CLAUDE_NATIVE_FRESH_SECONDS)
     saved = None if verify else _claude_saved(now, horizon, since)
+    previous_probe = _CLAUDE_PROBE.get("snapshot")
+    if saved and saved.updated_at <= checked and (
+            _CLAUDE_PROBE.get("note") or (previous_probe and previous_probe.error)):
+        saved = None   # an unsuccessful refresh cannot make an older disk sample fresh
     native_ok = native and not native.stale and not (
         watched and now - native.updated_at > CLAUDE_HOVER_FRESH_SECONDS)
     due = active and now - checked >= CLAUDE_ACTIVE_VERIFY_SECONDS
     if not verify and (saved or (native_ok and not due)):
         # A status line redraw can trail Desktop or another device. Keep
         # the later window, never stamp a cached sample with the read time.
-        best = native if native_ok else saved
-        if saved and best is not saved:
-            best = claude_newer(best, saved)
+        best = saved
         last = _claude_last_good()
-        if last and (last.updated_at or 0) >= since and not last.stale:
-            best = claude_newer(best, last)
+        for candidate in (native if native_ok else None, last):
+            if candidate is None or candidate.stale or (candidate.updated_at or 0) < since or switched(best, candidate):
+                continue
+            if best is None:
+                best = candidate
+            elif not (best is saved and best.updated_at >= (candidate.updated_at or 0)
+                      and _same_claude_display(best, candidate)):
+                best = claude_newer(best, candidate)
         return claude_live(best)
     previous = _claude_last_good()
     # Reopening the panel must not trigger a second CLI immediately
@@ -803,7 +820,7 @@ def collect(providers, previous: dict[str, QuotaSnapshot] | None = None, *, forc
             old = previous.get(provider)
             kwargs = {}
             if provider == "claude":
-                if force_claude:
+                if force_claude or (old and old.held):
                     kwargs["force"] = True
                 # Includes a newer reading delivered by another device.
                 if old and old.updated_at and old.used_percent is not None and not (

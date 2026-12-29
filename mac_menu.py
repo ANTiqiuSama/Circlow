@@ -428,6 +428,32 @@ def clean_leftovers(folder: Path | None = None) -> int:
     return removed
 
 
+def record_options() -> dict:
+    """Only the process holding mac-instance.lock owns the history files."""
+    import plistlib
+    import settings_mac
+    from xml.parsers.expat import ExpatError
+
+    bundle = settings_mac.app_bundle()
+    build = "macOS source"
+    if bundle is not None:
+        try:
+            with (bundle / "Contents" / "Info.plist").open("rb") as stream:
+                info = plistlib.load(stream)
+            stamp = " ".join(str(info[key]) for key in ("CFBundleVersion", "CirclowCommit") if info.get(key))
+            build = "macOS " + (stamp or "bundle")
+        except (OSError, ValueError, AttributeError, plistlib.InvalidFileException, ExpatError):
+            log.warning("Mac build metadata unavailable for history backup")
+            build = "macOS bundle"
+    return {"record_root": DATA_DIR, "record_build": build}
+
+
+def _finish_tray(tray) -> None:
+    """The quit action, AppKit termination and run-loop return can all fire."""
+    if not tray.stop_event.is_set():
+        tray.exit_app()
+
+
 def run_mac() -> int:
     if sys.platform != "darwin":
         raise RuntimeError("macOS 菜单栏入口只能在 macOS 运行")
@@ -458,7 +484,7 @@ def run_mac() -> int:
 
     keys = list(tray_app.PROVIDERS)
     icons = {key: MacIcon(key) for key in keys}
-    tray = tray_app.QuotaTray(icons=icons)
+    tray = tray_app.QuotaTray(icons=icons, **record_options())
     launcher = MenuState(keys)        # Herdr launcher for "打开来源"; its readers are not started
 
     class Delegate(NSObject):
@@ -671,8 +697,11 @@ def run_mac() -> int:
 
         def quitApp_(self, _sender):
             self.panel.stop()
-            tray.exit_app()
+            _finish_tray(tray)
             NSApplication.sharedApplication().terminate_(None)
+
+        def applicationWillTerminate_(self, _notification):
+            _finish_tray(tray)
 
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
@@ -681,9 +710,10 @@ def run_mac() -> int:
     try:
         app.run()
     finally:
-        tray.stop_event.set()
-        tray.wake.set()
-        handle.close()
+        try:
+            _finish_tray(tray)
+        finally:
+            handle.close()
     return 0
 
 
