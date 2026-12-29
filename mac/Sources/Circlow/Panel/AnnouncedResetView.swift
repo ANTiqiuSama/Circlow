@@ -9,21 +9,8 @@ struct AnnouncedResetView: View {
     var body: some View {
         let paired = model.columns.count == 2
         VStack(spacing: 11) {
-            TimelineView(.everyMinute) { context in
-                HStack(spacing: 12) {
-                    ForEach(model.columns) { column in
-                        HStack(spacing: paired ? 8 : 14) {
-                            QuotaRing(columns: [column], grown: grown, size: paired ? 60 : 74, showBalance: true)
-                            reading(column, now: context.date.timeIntervalSince1970, paired: paired)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    if !paired, let tps = model.tps, !tps.isEmpty {
-                        Rectangle().fill(Palette.track).frame(width: 0.5, height: 57)
-                        rate(tps).frame(width: 109, alignment: .leading)
-                    }
-                }
-                .frame(height: 78)
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                PanelTop(model: model, grown: grown, announcementTime: context.date.timeIntervalSince1970)
             }
             HStack(spacing: 6) {
                 Image(systemName: "arrow.clockwise").fontWeight(.bold)
@@ -33,7 +20,8 @@ struct AnnouncedResetView: View {
                     Text(first.planLabel)
                     Text("·")
                 }
-                Text(model.quotaReset)
+                Text(model.quotaReset.replacingOccurrences(of: "周额度 · ", with: "每周 ")
+                    .replacingOccurrences(of: "5h 限额 · ", with: "5h "))
             }
             .font(.system(size: 12, weight: .semibold).monospacedDigit())
             .foregroundStyle(Palette.positive)
@@ -60,60 +48,37 @@ struct AnnouncedResetView: View {
         return (minutes / 60, minutes % 60, prefix + clock)
     }
 
-    private func reading(_ column: QuotaColumn, now: Double, paired: Bool) -> some View {
-        let size: CGFloat = paired ? 24 : 29
-        return VStack(alignment: .leading, spacing: 3) {
-            if let time = Self.runTime(column, now: now) {
-                Text(paired ? "预计还可用" : "按近期用量，还能用约")
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    if time.hours > 0 {
-                        Text("\(time.hours)").font(.digits(size))
-                        Text("小时").foregroundStyle(Palette.text2)
-                    }
-                    if time.minutes > 0 {
-                        Text("\(time.minutes)").font(.digits(size))
-                        Text(time.hours == 0 ? "分钟" : "分").foregroundStyle(Palette.text2)
-                    } else if time.hours == 0 {
-                        Text("不足 1 分钟").font(.system(size: paired ? 17 : 20, weight: .semibold))
-                    }
-                }
-                .foregroundStyle(time.hours == 0 && column.estimateFirst ? Palette.warning : Palette.text)
-                .contentTransition(.numericText())
-                Text((paired ? "到" : "预计可用到") + time.until)
-                    .monospacedDigit()
-            } else if column.lastsUntilReset, let reset = column.resetAt, reset > now {
-                Text("按近期用量")
-                Text("可用至重置").font(.system(size: paired ? 17 : 20, weight: .semibold))
-                    .foregroundStyle(Palette.text)
-                Text(column.estimate).monospacedDigit()
-            } else if let reset = column.resetAt, let distance = ResetText.distance(reset - now) {
-                Text("距重置截止时间")
-                Text(distance).font(.system(size: paired ? 15 : 19, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Palette.text)
-            } else {
-                Text(column.resetAt == nil ? "下次使用时开始计时" : "等待更新")
-            }
+    /// Keep both balances visible when two windows share the same ring.
+    /// A single window can put its balance in the ring and use the full
+    /// first column for hours and minutes.
+    struct Reading {
+        let caption: String
+        var hours = 0
+        var minutes = 0
+        var message = ""
+        var urgent = false
+
+        var compact: String {
+            if !message.isEmpty { return message }
+            let h = hours > 0 ? "\(hours)小时" : ""
+            let m = minutes > 0 ? "\(minutes)分" : ""
+            return "约" + h + m
         }
-        .font(.system(size: 11.5, weight: .medium))
-        .foregroundStyle(Palette.text2)
-        .help([column.planHint, column.estimate].filter { !$0.isEmpty }.joined(separator: " · "))
-        .accessibilityElement(children: .combine)
     }
 
-    private func rate(_ tps: QuotaColumn) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
-                Image(systemName: "waveform.path")
-                Text(tps.label)
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(tps.value).font(.digits(29)).foregroundStyle(Palette.text).contentTransition(.numericText())
-                Text(tps.unit)
-            }
-            if !tps.note.isEmpty { Text(tps.note).monospacedDigit() }
+    static func reading(_ column: QuotaColumn, now: Double) -> Reading {
+        if let time = runTime(column, now: now) {
+            return Reading(caption: "预计可用到" + time.until, hours: time.hours, minutes: time.minutes,
+                           message: time.hours + time.minutes == 0 ? "不足 1 分钟" : "",
+                           urgent: time.hours == 0 && column.estimateFirst)
         }
-        .font(.system(size: 11.5, weight: .medium))
-        .foregroundStyle(Palette.text2)
-        .accessibilityElement(children: .combine)
+        guard let reset = column.resetAt, reset > now else {
+            return Reading(caption: "", message: column.resetAt == nil ? "尚未开始" : "等待更新")
+        }
+        if column.lastsUntilReset {
+            return Reading(caption: column.estimate, message: "可用至重置")
+        }
+        let total = Int(ceil((reset - now) / 60))
+        return Reading(caption: "距重置截止时间", hours: total / 60, minutes: total % 60)
     }
 }

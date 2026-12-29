@@ -58,7 +58,7 @@ struct PanelView: View {
 
             if model.showsResetDuration {
                 AnnouncedResetView(model: model, grown: grown)
-                    .padding(.top, 13)
+                    .padding(.top, 10)
             } else if hasTop {
                 PanelTop(model: model, grown: grown)
                     .padding(.top, 10)

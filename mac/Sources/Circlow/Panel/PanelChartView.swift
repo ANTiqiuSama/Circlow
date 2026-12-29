@@ -190,11 +190,9 @@ struct PanelChartView: View {
 
     private func focusedHeader(_ line: ChartSeries, view: Burn.View) -> some View {
         let points = Burn.points(line, in: view).history
-        let name = line.windowMinutes == 10080 ? "周额度" : line.period
         let color = Color.hex(line.color)
         return HStack(spacing: 5) {
             Circle().fill(color).frame(width: 5, height: 5)
-            Text(name).foregroundStyle(Palette.text2)
             if let time = zoom.sampleTime {
                 Text(readout(line, at: time, prefix: false)).foregroundStyle(color)
                 Spacer()

@@ -1425,7 +1425,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
 
     def open_reset_page(self, _icon=None, _item=None) -> None:
         outlook = getattr(self, "reset_outlook", None)
-        os.startfile(outlook.page if outlook else "https://willreset.com/")  # type: ignore[attr-defined]
+        os.startfile(outlook.page if outlook else "https://codex-reset.com/")  # type: ignore[attr-defined]
 
     def notify(self, provider: str, title: str, message: str) -> None:
         try:
@@ -1472,9 +1472,10 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         self.update_ui()
 
     def reset_loop(self) -> None:
+        willreset = reset_watch.WillResetFeed()
         while not self.stop_event.is_set():
             now = time.time()
-            outlook, errors = reset_watch.fetch_outlook(previous=self.reset_outlook)
+            outlook, errors = reset_watch.fetch_outlook(previous=self.reset_outlook, willreset=willreset)
             if errors:
                 log.info("codex reset outlook source errors: %s", " | ".join(errors)[:600])
             if outlook is not None:

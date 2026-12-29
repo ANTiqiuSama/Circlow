@@ -7,6 +7,7 @@ import SwiftUI
 struct PanelTop: View {
     let model: PanelModel
     let grown: Bool
+    var announcementTime: Double?
 
     /// LumaCenter's card: a 70 pt ring in a 74 pt row (PanelRings, PanelAppsBlock).
     static let ring: CGFloat = 70
@@ -16,12 +17,16 @@ struct PanelTop: View {
     var body: some View {
         let readings = PanelTop.readings(model)
         HStack(alignment: .top, spacing: Self.gap) {
-            QuotaRing(columns: model.columns, grown: grown, size: Self.ring)
+            QuotaRing(columns: model.columns, grown: grown, size: Self.ring,
+                      showBalance: announcementTime != nil && model.columns.count == 1)
             ForEach(readings) { reading in
                 ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
                               size: readings.count >= 3 ? 30 : 36, grown: grown,
                               namesWeek: model.columns.count == 1 && !reading.auxiliary
-                                  && model.provider != "codex" && model.provider != "grok")
+                                  && model.provider != "codex" && model.provider != "grok",
+                              announced: reading.auxiliary ? nil : announcementTime.map {
+                                  AnnouncedResetView.reading(reading.column, now: $0)
+                              }, paired: model.columns.count == 2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 1)
             }
@@ -95,23 +100,8 @@ struct QuotaRing: View {
                 } else {
                     Circle().stroke(Color.white.opacity(0.08), lineWidth: line).padding(line / 2)
                 }
-                if showBalance, let focus {
-                    VStack(spacing: 0) {
-                        HStack(alignment: .firstTextBaseline, spacing: 0) {
-                            Text(focus.value).font(.figure(size * 0.32, weight: .bold))
-                            Text(focus.unit).font(.system(size: size * 0.16, weight: .semibold))
-                        }
-                        .lineLimit(1).minimumScaleFactor(0.55)
-                        .foregroundStyle(focus.tone == "low" ? Palette.warning : Palette.text)
-                        .contentTransition(.numericText())
-                        Text(focus.windowSeconds == 604800 ? "周额度" : "5 小时")
-                            .font(.system(size: size * 0.14, weight: .medium)).foregroundStyle(Palette.text2)
-                    }
-                    .padding(.horizontal, line + 3)
-                } else {
-                    CenterReading(column: focus, now: now, scale: size / 82)
-                        .padding(.horizontal, line + 4)
-                }
+                CenterReading(column: focus, now: now, scale: size / 82, showBalance: showBalance)
+                    .padding(.horizontal, line + 4)
             }
             .frame(width: size, height: size)
             .help(help(focus))
@@ -158,10 +148,16 @@ private struct CenterReading: View {
     let column: QuotaColumn?
     let now: Double
     var scale: CGFloat = 1
+    var showBalance = false
 
     var body: some View {
         VStack(spacing: 0) {
-            if let reset = column?.resetAt, reset > now {
+            if showBalance, let column {
+                (Text(column.value).font(.digits(30 * scale))
+                    + Text(column.unit).font(.system(size: 15 * scale, weight: .semibold)))
+                    .foregroundStyle(column.tone == "low" ? Palette.warning : Palette.text)
+                    .contentTransition(.numericText())
+            } else if let reset = column?.resetAt, reset > now {
                 let figure = ResetText.short(reset - now)
                 (Text(figure.number).font(.digits(30 * scale))
                     + Text(figure.unit).font(.system(size: 15 * scale, weight: .semibold)))
@@ -224,6 +220,8 @@ struct ReadingColumn: View {
     let grown: Bool
     /// The source's only window, so a weekly one says so; Codex's shows the countdown alone.
     let namesWeek: Bool
+    let announced: AnnouncedResetView.Reading?
+    let paired: Bool
 
     /// Where the bar sits, as LumaCenter's: its lower edge level with the
     /// ring's (the readings sit 1 pt lower).
@@ -260,16 +258,30 @@ struct ReadingColumn: View {
                 .accessibilityHint(column.planHint)
             }
             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(column.value.isEmpty ? "—" : column.value)
-                    .font(.digits(size))
-                    .foregroundStyle(blocked || muted ? Palette.text3 : low ? Palette.warning : Palette.text)
-                    .contentTransition(.numericText())
-                if !column.unit.isEmpty {
-                    Text(column.unit)
-                        .font(.system(size: size >= 36 ? 15 : 13))
-                        .foregroundStyle(muted ? Palette.text3 : Palette.text2)
+                if let announced, !paired {
+                    if !announced.message.isEmpty {
+                        Text(announced.message).font(.system(size: 21, weight: .semibold))
+                            .foregroundStyle(announced.urgent ? Palette.warning : Palette.text)
+                    } else {
+                        if announced.hours > 0 {
+                            figure(String(announced.hours), unit: "小时", color: Palette.text)
+                        }
+                        if announced.minutes > 0 {
+                            figure(String(announced.minutes), unit: announced.hours > 0 ? "分" : "分钟",
+                                   color: announced.urgent ? Palette.warning : Palette.text)
+                        }
+                    }
+                } else {
+                    figure(column.value, unit: column.unit,
+                           color: blocked || muted ? Palette.text3 : low ? Palette.warning : Palette.text)
                 }
-                if !auxiliary, !column.estimateShort.isEmpty {
+                if let announced {
+                    if paired {
+                        Text(announced.compact).font(.system(size: 11.5)).monospacedDigit()
+                            .foregroundStyle(announced.urgent ? Palette.warning : Palette.text2)
+                            .padding(.leading, 4)
+                    }
+                } else if !auxiliary, !column.estimateShort.isEmpty {
                     Text(column.estimateShort)
                         .font(.system(size: 11.5, weight: column.estimateFirst ? .medium : .regular))
                         .monospacedDigit()
@@ -299,6 +311,19 @@ struct ReadingColumn: View {
         .frame(height: PanelTop.height - 1, alignment: .topLeading)
     }
 
+    @ViewBuilder
+    private func figure(_ value: String, unit: String, color: Color) -> some View {
+        Text(value.isEmpty ? "—" : value)
+            .font(.digits(size))
+            .foregroundStyle(color)
+            .contentTransition(.numericText())
+        if !unit.isEmpty {
+            Text(unit)
+                .font(.system(size: size >= 36 ? 15 : 13))
+                .foregroundStyle(column.tone == "muted" ? Palette.text3 : Palette.text2)
+        }
+    }
+
     /// Whether the countdown is named by the column's tag, on a tint before it.
     private func tagged(now: Double) -> Bool {
         !column.tag.isEmpty && column.planLabel.isEmpty && column.tone != "muted" && (column.resetAt ?? 0) > now
@@ -308,6 +333,11 @@ struct ReadingColumn: View {
     /// then a note from the engine (bought credit); without a reset time,
     /// the window's name.
     private func caption(now: Double) -> Text {
+        if let announced {
+            let name = column.windowSeconds == 604800 ? "每周" : "5 小时"
+            if announced.caption.isEmpty { return Text(paired ? name : "重置") }
+            return Text((paired ? name + " · " : "") + announced.caption)
+        }
         if !column.planLabel.isEmpty { return Text(column.planLabel) }
         if !column.glyph.isEmpty { return Text(column.label) }
         let countdown = column.resetAt.flatMap { ResetText.distance($0 - now) }

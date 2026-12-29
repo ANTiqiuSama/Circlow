@@ -53,10 +53,15 @@ private func quotaPlanSmoke() -> Bool {
           let duration = AnnouncedResetView.runTime(announced.columns[0], now: 1000),
           duration.hours == 7, duration.minutes == 15,
           AnnouncedResetView.runTime(announced.columns[0], now: 27100) == nil else { return false }
+    let reading = AnnouncedResetView.reading(announced.columns[0], now: 1000)
+    guard reading.compact == "约7小时15分", reading.caption.hasPrefix("预计可用到"),
+          AnnouncedResetView.reading(announced.columns[0], now: 27090).message == "不足 1 分钟" else { return false }
     announced.columns[0].exhaustsAt = 40000
     guard AnnouncedResetView.runTime(announced.columns[0], now: 1000) == nil else { return false }
     announced.columns[0].exhaustsAt = nil
     guard AnnouncedResetView.runTime(announced.columns[0], now: 1000) == nil else { return false }
+    guard AnnouncedResetView.reading(announced.columns[0], now: 1000).caption == "距重置截止时间",
+          AnnouncedResetView.reading(announced.columns[0], now: 40000).message == "等待更新" else { return false }
     announced.columns[0].tag = "重置卡"
     guard !announced.showsResetDuration else { return false }
     announced.columns[0].tag = ""

@@ -9,6 +9,7 @@ are community estimates, not an OpenAI schedule.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -156,9 +157,75 @@ def parse_willcodexreset(data: dict) -> ResetOutlook:
     return outlook
 
 
+WILLRESET = "https://willreset.com/api/notify"
+BACKUP_OUTLOOK = "https://quotaresetwatch.com/api/v1/outlook?product=codex"
+RECHECK_SECONDS = 3600
+
+
+def parse_backup_outlook(data: dict, now: float) -> ResetOutlook:
+    """Only take current Codex odds. Publication times and editorial
+    adjustments are neither completed resets nor official deadlines."""
+    forecast = next((row for row in data.get("forecasts") or ()
+                     if isinstance(row, dict) and row.get("product") == "codex"), None)
+    if not forecast:
+        raise ValueError("missing Codex forecast")
+    generated = _when(forecast.get("generatedAt"))
+    if not generated or not -120 <= now - generated <= STALE_SECONDS:
+        raise ValueError("outdated Codex forecast")
+    short, long = forecast.get("p24"), forecast.get("p48")
+    if not (type(short) in (int, float) and type(long) in (int, float) and 0 <= short <= long <= 100):
+        raise ValueError("invalid Codex probabilities")
+    # A signal-only forecast may have no historical intervals. Require a
+    # live public announcement in that case, never an owner's guess.
+    adjustment = forecast.get("adjustment") or {}
+    intervals = forecast.get("intervals")
+    if type(intervals) is not int or intervals < 0:
+        raise ValueError("invalid Codex sample count")
+    if not intervals:
+        if not (adjustment.get("kind") == "official-announcement"
+                and adjustment.get("target") == "completed-public-reset"
+                and (adjustment.get("announcement") or {}).get("status") == "announced"
+                and (_when(adjustment.get("startsAt")) or float("inf")) <= now
+                and (_when(adjustment.get("endsAt")) or 0) > now):
+            raise ValueError("no Codex sample or active announcement")
+    return ResetOutlook("quotaresetwatch.com", "https://quotaresetwatch.com/", round(short), round(long))
+
+
+@dataclass
+class WillResetFeed:
+    """One slot in the average. Probe the original feed again after a
+    cooldown, without delaying or changing the other two readers."""
+    retry_at: float = 0
+    failure: str = ""
+
+    def read(self, get: Callable[[str], dict], now: float) -> ResetOutlook:
+        if now >= self.retry_at:
+            try:
+                data = get(WILLRESET)
+                item = parse_willreset(data)
+                stamp = _when(data.get("fetched_at"))
+                if stamp is not None and not -120 <= now - stamp <= STALE_SECONDS:
+                    raise ValueError("outdated WillReset forecast")
+                if item.prob_24 is None and not item.last_reset_at:
+                    raise ValueError("no WillReset forecast")
+            except Exception as error:
+                self.failure = f"{type(error).__name__}: {error}"
+                self.retry_at = now + RECHECK_SECONDS
+                logging.getLogger("Circlow").info("WillReset unavailable (%s), trying Quota Reset Watch", self.failure)
+            else:
+                if self.failure:
+                    logging.getLogger("Circlow").info("WillReset recovered")
+                self.retry_at, self.failure = 0, ""
+                return item
+        try:
+            return parse_backup_outlook(get(BACKUP_OUTLOOK), now)
+        except Exception as error:
+            raise ValueError(f"{self.failure}; {BACKUP_OUTLOOK}: {error}") from error
+
+
 # Small documented payloads first; willcodexreset.com's radar is ~1 MB.
 SOURCES: list[tuple[str, Callable[[dict], ResetOutlook]]] = [
-    ("https://willreset.com/api/notify", parse_willreset),
+    (WILLRESET, parse_willreset),
     ("https://codex-reset.com/api/forecast", parse_codex_reset),
     ("https://willcodexreset.com/api/reset-radar", parse_willcodexreset),
 ]
@@ -242,7 +309,8 @@ def combine(outlooks: list[ResetOutlook], now: float, previous: ResetOutlook | N
 
 
 def fetch_outlook(get: Callable[[str], dict] = _get_json, now: float | None = None,
-                  previous: ResetOutlook | None = None) -> tuple[ResetOutlook | None, list[str]]:
+                  previous: ResetOutlook | None = None, *,
+                  willreset: WillResetFeed | None = None) -> tuple[ResetOutlook | None, list[str]]:
     """Every source, read in parallel and combined; plus the errors seen.
     One site's estimate alone was misleading: one model ignored an official
     "reset day today" post that another raised to 89 %."""
@@ -253,6 +321,8 @@ def fetch_outlook(get: Callable[[str], dict] = _get_json, now: float | None = No
     def read(source):
         url, parse = source
         try:
+            if url == WILLRESET:
+                return url, (willreset or WillResetFeed()).read(get, now), None
             return url, parse(get(url)), None
         except Exception as error:   # network, JSON or layout change: the other sources still count
             return url, None, f"{url}: {type(error).__name__}: {error}"

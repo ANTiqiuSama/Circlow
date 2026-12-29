@@ -360,10 +360,11 @@ Circlow 并行读取下列公开接口。没有有效预告时，分别计算各
 
 | 编号 | 来源 | 接口 |
 | --- | --- | --- |
-| 1 | willreset.com | `GET /api/notify`（约 0.3 KB，官方文档列出的提醒用接口） |
+| 1 | willreset.com | `GET /api/notify`，不可用时改读 [Quota Reset Watch](https://quotaresetwatch.com/en/developers/) 的 `GET /api/v1/outlook?product=codex` |
 | 2 | codex-reset.com | `GET /api/forecast` |
 | 3 | willcodexreset.com | `GET /api/reset-radar`（约 1 MB） |
 
+- WillReset 不可用时，运行中的客户端每小时重试一次，恢复后自动切回。备用源只提供当前的 Codex 概率，不用于判定已发生重置或设置截止时间。两者只计一票。
 - 通常每 30 分钟刷新一次，概率较高或有预告时每 10 分钟刷新。结果保存在本机的 `codex_reset.json`。
 - 追踪站明确标记了 @thsottiaux 的重置预告时，面板优先显示预告和按本机时区换算的截止时间。截止后最多一小时显示等待确认。普通帖子、暗示和识别置信度都不能单独证明重置已发生。
 - 社区报告新的重置后，程序会主动读取本机 Codex 额度。账户余额恢复的通知依据本机实际读数。相同的预告只提醒一次。

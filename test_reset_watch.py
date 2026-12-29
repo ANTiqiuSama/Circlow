@@ -117,6 +117,65 @@ class ResetWatchTests(unittest.TestCase):
         c = parse_willcodexreset(RADAR)
         self.assertEqual((c.prob_24, c.last_reset_id, c.last_reset_text), (12, "b", "Banked reset"))
 
+    def test_willreset_outage_and_recovery_share_one_vote(self):
+        now = reset_watch._when(WILLRESET["fetched_at"])
+        feed = reset_watch.WillResetFeed()
+        calls = []
+        def get(url):
+            calls.append(url)
+            if url == reset_watch.WILLRESET:
+                if calls.count(url) == 1:
+                    raise OSError("502 Bad Gateway")
+                return WILLRESET
+            if url == reset_watch.BACKUP_OUTLOOK:
+                return {"forecasts": [{"product": "claude"}, {"product": "codex", "intervals": 6,
+                        "generatedAt": WILLRESET["fetched_at"], "p24": 60.4, "p48": 81.6}]}
+            return CODEX_RESET if "codex-reset" in url else RADAR
+
+        for elapsed in (0, reset_watch.RECHECK_SECONDS - 1):
+            result, errors = fetch_outlook(get, now + elapsed, willreset=feed)
+            self.assertEqual(errors, [])
+            self.assertEqual([r["source"] for r in result.readings],
+                             ["quotaresetwatch.com", "codex-reset.com", "willcodexreset.com"])
+            self.assertEqual((result.prob_24, result.prob_48), (39, 61))
+        self.assertEqual(calls.count(reset_watch.WILLRESET), 1)
+        result, errors = fetch_outlook(get, now + reset_watch.RECHECK_SECONDS, willreset=feed)
+        self.assertEqual(errors, [])
+        self.assertEqual(result.readings[0]["source"], "willreset.com")
+        self.assertEqual(len(result.readings), 3)
+        self.assertEqual(calls.count(reset_watch.BACKUP_OUTLOOK), 2)
+        self.assertFalse(feed.failure)
+
+    def test_backup_cannot_set_deadlines_or_report_resets_and_rejects_bad_data(self):
+        now = reset_watch._when(POSTED) + 60
+        adjustment = {"kind": "official-announcement", "target": "completed-public-reset",
+                      "announcement": {"status": "announced"}, "startsAt": POSTED, "endsAt": DUE}
+        row = {"product": "codex", "intervals": 0, "generatedAt": POSTED, "p24": 89.9, "p48": 89.9,
+               "adjustment": adjustment, "lastReset": POSTED}
+        def read(**changes):
+            return reset_watch.parse_backup_outlook({"forecasts": [dict(row, **changes)]}, now)
+        self.assertEqual(read(), ResetOutlook("quotaresetwatch.com", "https://quotaresetwatch.com/", 90, 90))
+        for changes in ({"product": "claude"}, {"generatedAt": WILLRESET["fetched_at"]}, {"generatedAt": DUE},
+                        {"p24": True}, {"p24": -1}, {"p24": 95}, {"p48": 110}, {"intervals": -2},
+                        {"adjustment": {}}, {"adjustment": dict(adjustment, endsAt=POSTED)},
+                        {"adjustment": dict(adjustment, startsAt=DUE)}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                read(**changes)
+
+    def test_stale_primary_and_offline_backup_leave_other_feeds_available(self):
+        def get(url):
+            if url == reset_watch.WILLRESET:
+                return WILLRESET
+            if url == reset_watch.BACKUP_OUTLOOK:
+                raise OSError("offline")
+            return SCHEDULE if "codex-reset" in url else SCHEDULE_RADAR
+        result, errors = fetch_outlook(get, reset_watch._when(POSTED) + 60)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("outdated WillReset", errors[0])
+        self.assertIn("offline", errors[0])
+        self.assertEqual(result.source, "2 个来源")
+        self.assertEqual(result.deadline, reset_watch._when(DUE))
+
     def test_every_source_counts_and_failures_are_reported(self):
         def get(url):
             if "willreset.com" in url:
