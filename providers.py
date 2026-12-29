@@ -70,7 +70,7 @@ def claude_choice() -> bool | None:
 
 
 def claude_home() -> Path:
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
 
 
 # The CLI shipped inside the Codex desktop app. Its own link in ~/.local/bin

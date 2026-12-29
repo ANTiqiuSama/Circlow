@@ -436,12 +436,31 @@ def _claude_native(report: dict) -> QuotaSnapshot:
                          secondary_changed_at=float(secondary.get("changed_at") or 0.0))
 
 
+def _claude_saved(now: float, horizon: float, since: float) -> QuotaSnapshot | None:
+    usage = accounts.claude_usage()
+    if not usage or not 0 <= now - usage.fetched <= horizon or usage.fetched < since:
+        return None
+    (used, reset), (week, end) = usage.five_hour, usage.seven_day
+    if any(stamp is not None and stamp <= now for stamp in (reset, end)):
+        return None
+    return QuotaSnapshot("claude", "Claude Code", 300, used, 100 - used, reset, usage.fetched, False, None,
+                         10080, week, 100 - week, end, account=usage.account,
+                         changed_at=usage.fetched, secondary_changed_at=usage.fetched)
+
+
 def _claude_probe() -> QuotaSnapshot:
     executable = providers.find_claude()
     if executable is None:
         return _unknown("claude", "Claude", 300, "未找到 Claude Code（claude.exe / claude.cmd），可设置 CIRCLOW_CLAUDE_EXE")
     try:
+        started = time.time()
         parsed = cli_quota.read_usage(str(executable))
+        # The page rounds up. Only the result written by this refresh
+        # can replace its figures (and it may not mention a reset card).
+        if not parsed.get("age_note"):
+            saved = _claude_saved(time.time(), 60, started)
+            if saved is not None:
+                return replace(saved, reset_card_until=parsed.get("reset_card_until"))
         # A page that could not refresh shows older figures: they count from
         # when they were true, or a lower one would pass for an early reset.
         age = parsed.get("age_seconds") or 0.0
@@ -530,10 +549,10 @@ def claude_newer(first: QuotaSnapshot, second: QuotaSnapshot) -> QuotaSnapshot:
                    **{name: getattr(weekly, name) for name in SECONDARY_FIELDS})
 
 
-def get_claude_quota(*, cached_at: float | None = None) -> QuotaSnapshot:
+def get_claude_quota(*, cached_at: float | None = None, force: bool = False) -> QuotaSnapshot:
     """Claude's quota and its reset card: from the answer Claude Code keeps,
     else as the last `/usage` page named it (the status line never does)."""
-    snapshot = _read_claude_quota(cached_at=cached_at)
+    snapshot = _read_claude_quota(cached_at=cached_at, force=force)
     card, last = accounts.claude_card(), _claude_last_good()
     if card is None:
         card = snapshot.reset_card_until
@@ -542,36 +561,39 @@ def get_claude_quota(*, cached_at: float | None = None) -> QuotaSnapshot:
     return snapshot if card == snapshot.reset_card_until else replace(snapshot, reset_card_until=card)
 
 
-def _read_claude_quota(*, cached_at: float | None = None) -> QuotaSnapshot:
-    """The status line while a CLI session keeps it live, checked against
-    `/usage`: at once on each new hover, every CLAUDE_HOVER_PROBE_GAP_SECONDS
-    while hovered once the status line is CLAUDE_HOVER_FRESH_SECONDS old,
-    every CLAUDE_ACTIVE_VERIFY_SECONDS while Claude is in use, right after a
-    doubtful reading was set aside, and whenever the status line went quiet.
-    The reading further along wins."""
+def _read_claude_quota(*, cached_at: float | None = None, force: bool = False) -> QuotaSnapshot:
+    """Prefer live native figures. A recent account-wide usage answer
+    can also satisfy the periodic verification, including on hover."""
     import claude_status
+    now = time.time()
+    since = max(ACCOUNT_SINCE.get("claude", 0.0), cached_at or 0.0)
     report = claude_status.latest()
     native = _claude_native(report) if report else None
-    if native is not None and (native.updated_at or 0.0) < ACCOUNT_SINCE.get("claude", 0.0):
-        native = None                    # the account signed in to before
-    if native is not None and cached_at and (native.updated_at or 0) < cached_at:
-        # A restored cache can be newer than the last CLI status line.
-        # That line cannot confirm the cache, even within its 10 min TTL.
-        # Use the normal /usage path with its existing retry interval.
+    if native and not since <= (native.updated_at or 0) <= now + 1:
         native = None
     watched, active = "claude" in WATCHED, "claude" in ACTIVE
-    verify = _CLAUDE_PROBE.pop("verify", False)
-    now = time.time()
-    checked = now - _CLAUDE_PROBE.get("at", 0.0)
-    fresh_look = watched and _CLAUDE_PROBE.get("at", 0.0) < HOVER_STARTED.get("claude", 0.0)
-    if native is not None and not native.stale and not verify and not fresh_look and not (
-            watched and now - (native.updated_at or 0) > CLAUDE_HOVER_FRESH_SECONDS) and not (
-            active and checked >= CLAUDE_ACTIVE_VERIFY_SECONDS):
-        # Between checks, the last /usage result still counts: a status line
-        # behind it (an idle session's older figure) does not pull it back.
+    verify = _CLAUDE_PROBE.pop("verify", False) or force
+    checked = _CLAUDE_PROBE.get("at", 0.0)
+    fresh_look = watched and checked < HOVER_STARTED.get("claude", 0.0)
+    horizon = (CLAUDE_HOVER_FRESH_SECONDS if watched else
+               CLAUDE_ACTIVE_VERIFY_SECONDS if active else CLAUDE_PROBE_GAP_SECONDS)
+    saved = None if verify else _claude_saved(now, horizon, since)
+    native_ok = native and not native.stale and not (
+        watched and now - native.updated_at > CLAUDE_HOVER_FRESH_SECONDS)
+    due = active and now - checked >= CLAUDE_ACTIVE_VERIFY_SECONDS
+    if not verify and (saved or (native_ok and not due)):
+        # A status line redraw can trail Desktop or another device. Keep
+        # the later window, never stamp a cached sample with the read time.
+        best = native if native_ok else saved
+        if saved and best is not saved:
+            best = claude_newer(best, saved)
         last = _claude_last_good()
-        return claude_live(native if last is None else claude_newer(native, last))
-    if verify or fresh_look:
+        if last and (last.updated_at or 0) >= since and not last.stale:
+            best = claude_newer(best, last)
+        return claude_live(best)
+    previous = _claude_last_good()
+    if verify or fresh_look or (previous and ((previous.updated_at or 0) < since or
+            any(reset and reset <= now for reset in (previous.resets_at, previous.secondary_resets_at)))):
         gap = 0
     elif watched:
         gap = CLAUDE_HOVER_PROBE_GAP_SECONDS
@@ -586,8 +608,12 @@ def _read_claude_quota(*, cached_at: float | None = None) -> QuotaSnapshot:
     if error is None:
         if native is not None and _CLAUDE_PROBE.get("note") and (native.updated_at or 0) > (probed.updated_at or 0):
             return claude_live(claude_newer(native, probed))
-        # An old status line never outvotes a live /usage check.
-        return claude_live(probed if native is None or native.stale else claude_newer(probed, native))
+        # A confirmed drop or a precise reading from this probe must
+        # not be masked by an older rounded status line.
+        if native is None or native.stale or ((verify or probed.account)
+                and (probed.updated_at or 0) >= native.updated_at and not _CLAUDE_PROBE.get("note")):
+            return claude_live(probed)
+        return claude_live(claude_newer(probed, native))
     # A failed read keeps the newest numbers seen, marked stale and with the
     # reason: an old status line alone may hold a window long over, which
     # reads as a full quota.
@@ -753,7 +779,7 @@ def keep_last_good(snapshot: QuotaSnapshot, old: QuotaSnapshot | None) -> QuotaS
     return claude_live(snapshot)          # carried-over figures of a window that has since ended
 
 
-def collect(providers, previous: dict[str, QuotaSnapshot] | None = None) -> dict[str, QuotaSnapshot]:
+def collect(providers, previous: dict[str, QuotaSnapshot] | None = None, *, force_claude: bool = False) -> dict[str, QuotaSnapshot]:
     """Read the given providers in parallel; total time is the slowest one."""
     previous = previous or {}
     providers = list(providers)
@@ -765,8 +791,13 @@ def collect(providers, previous: dict[str, QuotaSnapshot] | None = None) -> dict
         for provider in providers:
             old = previous.get(provider)
             kwargs = {}
-            if provider == "claude" and old and old.stale and old.updated_at:
-                kwargs["cached_at"] = old.updated_at
+            if provider == "claude":
+                if force_claude:
+                    kwargs["force"] = True
+                # Includes a newer reading delivered by another device.
+                if old and old.updated_at and old.used_percent is not None and not (
+                        signed_in[provider] and old.account and old.account != signed_in[provider]):
+                    kwargs["cached_at"] = old.updated_at
             futures[provider] = pool.submit(_reader(provider), **kwargs)
     results = {}
     for provider, future in futures.items():

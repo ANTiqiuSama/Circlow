@@ -520,7 +520,7 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         report = {"updated_at": now, "observed_at": now-203,
                   "rate_limits": {"five_hour": {"used_percentage": 15, "resets_at": reset}}}
         confirmed = replace(cached, updated_at=now, stale=False)
-        with patch("claude_status.latest", return_value=report), patch("quota_sources.follow_account"), \
+        with patch("accounts.claude_usage", return_value=None), patch("claude_status.latest", return_value=report), patch("quota_sources.follow_account"), \
                 patch.dict(quota_sources._CLAUDE_PROBE, clear=True), patch.dict(quota_sources.ACCOUNT_SINCE, clear=True), \
                 patch("quota_sources.WATCHED", frozenset()), patch("quota_sources.ACTIVE", frozenset()), \
                 patch("quota_sources._claude_probe", return_value=confirmed) as probe:
@@ -535,7 +535,7 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         reset = int(now + 2000)
         report = {"updated_at": now, "observed_at": now-10,
                   "rate_limits": {"five_hour": {"used_percentage": 16, "resets_at": reset}}}
-        with patch("claude_status.latest", return_value=report), patch("quota_sources.WATCHED", frozenset()), \
+        with patch("accounts.claude_usage", return_value=None), patch("claude_status.latest", return_value=report), patch("quota_sources.WATCHED", frozenset()), \
                 patch("quota_sources.ACTIVE", frozenset()), patch.dict(quota_sources._CLAUDE_PROBE, clear=True), \
                 patch.dict(quota_sources.ACCOUNT_SINCE, clear=True), patch("quota_sources._claude_probe") as probe:
             self.assertEqual(quota_sources.get_claude_quota(cached_at=now-200).remaining_percent, 84)

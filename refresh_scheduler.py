@@ -134,6 +134,10 @@ class RefreshScheduler:
         self.duration = {p: 0.0 for p in self.providers}     # how long the last read took
         self.dormant = {p: False for p in self.providers}     # no quota on this account
         self.running: set[str] = set()
+        # Track explicit reads separately from the earliest due time: a
+        # click can coincide with a scheduled read or arrive during one.
+        self.manual: set[str] = set()
+        self.forced: set[str] = set()
         self.generation = {p: 0 for p in self.providers}
         self.settling: dict[str, float] = {}
         self.started = {p: 0.0 for p in self.providers}       # when the running read began
@@ -198,6 +202,8 @@ class RefreshScheduler:
     def request(self, providers: Iterable[str] | None, now: float, reason: str = "手动刷新") -> None:
         with self.lock:
             for provider in providers or self.providers:
+                if reason in ("手动刷新", "设置页刷新", "账号", "已重新登录", "账号已切换"):
+                    self.manual.add(provider)
                 if provider in self.running:
                     previous = self.pending.get(provider)
                     if previous is None or now < previous[0]:
@@ -214,9 +220,16 @@ class RefreshScheduler:
             for provider in ready:
                 self.generation[provider] += 1
                 self.running.add(provider)
+                if provider in self.manual:
+                    self.forced.add(provider)
+                    self.manual.discard(provider)
                 self.started[provider] = now
                 self.due[provider] = math.inf
             return ready
+
+    def forced_read(self, provider: str) -> bool:
+        with self.lock:
+            return provider in self.forced
 
     def claim(self, provider: str) -> int | None:
         with self.lock:
@@ -228,6 +241,7 @@ class RefreshScheduler:
             if generation is not None and (provider not in self.running or generation != self.generation[provider]):
                 return
             self.running.discard(provider)
+            self.forced.discard(provider)
             self.last_done[provider] = now
             if duration is not None and duration >= 0:
                 self.duration[provider] = duration

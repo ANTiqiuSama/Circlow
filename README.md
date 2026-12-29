@@ -71,7 +71,7 @@ A 来源面向 **Claude Code 的 CLI 和本地会话记录**。Claude 桌面应�
 
 在设置 → **来源**打开 **A · Claude Code**。免费桌面端和 API Key 计费环境没有 Pro/Max 的订阅额度窗口。进程列表分别统计 Claude Code 和 Claude 桌面客户端。
 
-Windows 运行 `Circlow.exe --install-claude-statusline` 接入 Claude 官方 status line 数据。它保留其他 Claude 设置，只在没有已有自定义 status line 时安装；当前会话会自动重载，随后把原生 `rate_limits` 同步到本机托盘，不读取 OAuth 凭据、不发送模型请求。脚本只保存会话 ID、采样时间与数值额度，不保存聊天内容。已安装实时接入时不再启动 `/usage` 终端；旧版或未接入环境保留有超时的 `/usage` 兼容读取。macOS 运行 `/Applications/Circlow.app/Contents/MacOS/Circlow --install-claude-statusline`：接收脚本 `circlow-statusline.py` 由系统自带的 `/usr/bin/python3`（Xcode 命令行工具）以 `-I -S` 运行，只用标准库，每次刷新约 60 毫秒，写入同一个 `claude-status.json`。`CODEX_QUOTA_PROVIDERS` 和设置页的来源开关仍然有效。
+Windows 运行 `Circlow.exe --install-claude-statusline` 接入 Claude 官方 status line 数据。它保留其他 Claude 设置，只在没有已有自定义 status line 时安装；当前会话会自动重载，随后把原生 `rate_limits` 同步到本机托盘，不读取 OAuth 凭据、不发送模型请求。脚本只保存会话 ID、采样时间与数值额度，不保存聊天内容。先看有效的 `rate_limits`，再查同一账号的 `cachedUsageUtilization`。手动刷新、数据过期或需要核对时才启动隐藏的 `/usage`。macOS 运行 `/Applications/Circlow.app/Contents/MacOS/Circlow --install-claude-statusline`：接收脚本 `circlow-statusline.py` 由系统自带的 `/usr/bin/python3`（Xcode 命令行工具）以 `-I -S` 运行，只用标准库，每次刷新约 60 毫秒，写入同一个 `claude-status.json`。`CODEX_QUOTA_PROVIDERS` 和设置页的来源开关仍然有效。
 
 macOS 菜单栏图标是黑白的模板图像（template image）：由系统按菜单栏自身的文字颜色绘制，深色菜单栏上为白色、浅色上为黑色，点击高亮时自动反色，对比度最高。没有圆盘：额度圆弧与字母实心，环的空余部分是三成透明的刻度；正在生成时整颗图标变成实心圆盘，TPS 数字从中镂空；倒计时数字、单位和角标同样只有黑白。设置环境变量 `CIRCLOW_MENU_ICONS=color` 恢复 Windows 托盘那样的彩色圆盘。悬停面板的 Liquid Glass 不受影响（`CIRCLOW_GLASS=0` 关闭）。
 
@@ -147,7 +147,7 @@ Mac 版由两个程序组成，打包在同一个 `.app` 里（消息格式见 `
 
 每个开启的来源默认各有一个顶部菜单栏图标，从左到右固定为 Claude Code → Codex → Gemini → Grok → MiMo；在 设置 → 来源 →「菜单栏图标」里可以选择只显示其中几个（例如只留 Claude Code）：未显示的来源照常读取、仍在设置的概览中展示，改动立即生效、无需重启，并且至少保留一个已开启来源的图标（保存在 `settings.json` 的 `menu_bar`）。额度用完（剩余 0%）的来源会从菜单栏暂时隐藏，到它的重置时间自动回来：5 小时额度用完就到 5 小时窗口重置，每周额度用完就到每周重置，Gemini 要所有模型池都用完才隐藏；只看套餐额度，Codex 即使还有购买额度、套餐额度用完也会隐藏；所选来源全部用完时保留最先重置的那个（显示红色倒计时），菜单栏不会空。设置页这一组开关下会写明“额度已用完，HH:MM 重置后恢复显示”。图标与 Windows 托盘共用同一套绘制逻辑（`tray_icons.py`）：左右分环同时显示 5 小时与每周额度，Gemini 三个模型池三等分，用尽时显示红色倒计时与 `d`/`h`/`m` 单位，生成中显示 TPS，颜色与角标含义也与 Windows 一致。点击图标在其下方打开该来源的任务面板（可选择模型与周期），面板打开期间按最快频率刷新该来源；再点一次图标、在面板卡片以外的任何位置按下鼠标，或打开右键菜单，面板立即关闭。鼠标悬停不会弹出任何内容。右键（或 Control-点击）图标打开原生菜单，顶部只显示当前来源的额度摘要。点击“额度详情”查看重置时间、用量和读取状态。菜单打开期间同样按最快频率刷新该来源。“打开来源”对 Claude 在装有 Claude.app 时直接打开它，否则与 Grok 一样在装有 herdr 时新建一个 herdr 工作区并启动对应 agent，同时把承载 herdr 的终端应用切到前台（没有 herdr 窗口时用“终端”打开一个）；没装 herdr 时在“终端”新窗口里直接运行对应 CLI。读取在后台进行，菜单栏启动时先显示本机缓存；数据保存在 `~/Library/Application Support/CodexQuotaTray/`。Finder 启动时会补充常见 CLI 路径，也可用 `CODEX_QUOTA_CODEX_EXE`、`CODEX_QUOTA_GROK_EXE`、`CODEX_QUOTA_GEMINI_EXE`、`CODEX_QUOTA_CLAUDE_EXE` 指定可执行文件。
 
-macOS 版的 Codex 使用 `codex app-server`，Gemini 使用 `agy /usage`，Grok 和已订阅的 Claude Code 使用临时 `/usage` 终端。Claude 默认关闭，订阅开通后才通过 `CODEX_QUOTA_PROVIDERS=codex,grok,gemini,claude` 启用。MiMo 目前支持手动套餐文件和本机 Credits 账本：在上述数据目录的 `mimo.json` 填入 `total_credits`、`period_end` 等字段后可显示 M 图标。MiMo 控制台登录凭据依赖 Windows DPAPI，Mac 版暂不支持自动登录或同步控制台用量，也不会将 cookie 以明文保存。Mac 版点击图标展开任务面板（气泡与折线图），右键（或 Control-点击）打开原生菜单；设置窗口、模型智商与开机自启同样可用。
+macOS 版的 Codex 使用 `codex app-server`，Gemini 使用 `agy /usage`，Grok 支持临时 `/usage` 终端。Claude Code 在后台核对额度时，仅给临时子进程设置 `CLAUDE_CODE_SKIP_PROMPT_HISTORY=1`。Mac 探测用 `--safe-mode` 跳过用户插件和启动钩子，等提示符就绪后只输入一次 `/usage`，结束或超时后回收临时进程。Claude 默认关闭，订阅开通后才通过 `CODEX_QUOTA_PROVIDERS=codex,grok,gemini,claude` 启用。MiMo 目前支持手动套餐文件和本机 Credits 账本：在上述数据目录的 `mimo.json` 填入 `total_credits`、`period_end` 等字段后可显示 M 图标。MiMo 控制台登录凭据依赖 Windows DPAPI，Mac 版暂不支持自动登录或同步控制台用量，也不会将 cookie 以明文保存。Mac 版点击图标展开任务面板（气泡与折线图），右键（或 Control-点击）打开原生菜单；设置窗口、模型智商与开机自启同样可用。
 
 ### 3. 确认每个来源的开关
 
@@ -313,9 +313,9 @@ TPS 观察器每秒读取已有本地信号，本身不发送模型生成请求�
 | 账号没有该额度（如无 Claude 订阅） | — | — | — | 每 12 小时，且不再因使用而刷新 |
 | 已知额度重置时间 | 重置后约 5 秒 | 同左 | 同左 | 同左 |
 
-MiMo 静默 5 分钟、使用中 1 分钟、悬停 10 秒（控制台读取是一次 HTTPS 请求；本机记录随时折算用量）。Claude Code 的额度由状态栏写入本机文件，读取开销很小，所以间隔最短；但状态栏只在 CLI 会话刷新时写入，Claude App 或网页上的用量不会经过它，所以悬停时状态栏读数一旦超过 45 秒，就用隐藏的 `/usage` 会话（约 7 秒）核对，取两者中较新的读数。每次读取之后至少间隔该次耗时的 2 倍再读下一次。
+MiMo 静默 5 分钟、使用中 1 分钟、悬停 10 秒（控制台读取是一次 HTTPS 请求；本机记录随时折算用量）。Claude Code 的额度由状态栏写入本机文件，读取开销很小，所以间隔最短；但状态栏只在 CLI 会话刷新时写入，Claude App 或网页上的用量不会经过它，所以悬停时状态栏读数超过 45 秒会核对账号用量。先检查 `~/.claude.json`（自定义目录为 `$CLAUDE_CONFIG_DIR/.claude.json`）中的两个窗口，沿用 `fetchedAtMs`，优先取 `utilization_precise`。缓存有效期为空闲 120 秒、使用中 180 秒、悬停 45 秒，超过窗口重置时间即失效。每次读取之后至少间隔该次耗时的 2 倍再读下一次。
 
-Claude Code 的状态栏数值来自各会话自己最后一次请求，每次重绘都会以新的时间戳写回，所以“最新写入”常常是空闲会话里的旧数值。程序把所有会话的读数合在一起：较新的重置窗口优先，同一窗口内取已用最多的（窗口内用量只增不减）；Claude 正在使用时每 3 分钟用 `/usage` 核对一次，`/usage` 与状态栏之间取更靠后的那个，两次核对之间也不会被落后的状态栏读数拉回。同一窗口里明显回升的读数先搁置并立即用 `/usage` 核对；搁置不算读取失败，不会进入连续失败后的 12 小时暂停。1 秒一次的本机快速同步只用状态栏，从不在其中运行约 7 秒的 `/usage`。
+Claude Code 的状态栏数值来自各会话自己最后一次请求，每次重绘都会以新的时间戳写回，所以“最新写入”常常是空闲会话里的旧数值。程序把所有会话的读数合在一起：较新的重置窗口优先，同一窗口内取已用最多的（窗口内用量只增不减）；Claude 正在使用时每 3 分钟核对账号用量，缺少有效缓存时用 `/usage`，`/usage` 与状态栏之间取更靠后的那个，两次核对之间也不会被落后的状态栏读数拉回。同一窗口里明显回升的读数先搁置并立即用 `/usage` 核对；搁置不算读取失败，不会进入连续失败后的 12 小时暂停。1 秒一次的本机快速同步只用状态栏，从不在其中运行 `/usage`。
 
 CLI 显示的重置时间不带年份（如 `Next reset: September 28, 11:53`）。刚过去几天内的日期按“刚发生的重置”处理，不再被误判为明年。
 
@@ -506,7 +506,7 @@ $env:CODEX_QUOTA_PROVIDERS = 'codex,grok,gemini,claude'
 
 读取器路径覆盖与左键启动入口是两项设置。左键启动方式由 `providers.py` 中的 `ProviderSpec.launch` 决定；安装方式不同时，需要调整对应入口。
 
-Claude 原生实时额度使用 `claude-status.json`：接收脚本把所有会话的数值读数维护在这一个滚动文件里（按会话 ID 键控，7 天没更新的会话条目丢弃，最多保留 500 个会话，多个会话同时写入时用互斥锁排队），程序按文件改动时间缓存解析结果；旧版脚本留下的 `claude-status/` 每会话文件在过渡期一并读取，超过 7 天的每小时清理一次；`claude-probe/` 仅供未接入 status line 的旧版 `/usage` 兼容读取。
+Claude 原生实时额度使用 `claude-status.json`：接收脚本把所有会话的数值读数维护在这一个滚动文件里（按会话 ID 键控，7 天没更新的会话条目丢弃，最多保留 500 个会话，多个会话同时写入时用互斥锁排队），程序按文件改动时间缓存解析结果；旧版脚本留下的 `claude-status/` 每会话文件在过渡期一并读取，超过 7 天的每小时清理一次；`claude-probe/` 仅供临时 `/usage` 核对。
 
 ## 本地数据与隐私
 

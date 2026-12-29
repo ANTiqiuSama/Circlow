@@ -910,7 +910,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         # hold up the others. Only merging the results is serialised.
         started = time.monotonic()
         previous = dict(self.snapshots)
-        results = collect(providers, previous)
+        force = "claude" in providers and self.scheduler is not None and self.scheduler.forced_read("claude")
+        results = collect(providers, previous, force_claude=True) if force else collect(providers, previous)
         duration = time.monotonic() - started
         with self.refresh_lock:
             now = time.time()

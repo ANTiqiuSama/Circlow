@@ -68,6 +68,9 @@ class UsageParsingTests(unittest.TestCase):
     def setUp(self):
         quota_sources._CLAUDE_PROBE.clear()
         self.addCleanup(quota_sources._CLAUDE_PROBE.clear)
+        usage = patch("accounts.claude_usage", return_value=None)
+        usage.start()
+        self.addCleanup(usage.stop)
         card = patch("accounts.claude_card", return_value=None)      # not this computer's own
         card.start()
         self.addCleanup(card.stop)
@@ -163,6 +166,9 @@ class ReaderIsolationTests(unittest.TestCase):
     def setUp(self):
         quota_sources._CLAUDE_PROBE.clear()
         self.addCleanup(quota_sources._CLAUDE_PROBE.clear)
+        usage = patch("accounts.claude_usage", return_value=None)
+        usage.start()
+        self.addCleanup(usage.stop)
         card = patch("accounts.claude_card", return_value=None)      # not this computer's own
         card.start()
         self.addCleanup(card.stop)

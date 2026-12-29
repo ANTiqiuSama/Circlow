@@ -330,7 +330,7 @@ class MenuState:
                 try:
                     with self.lock:
                         previous = dict(self.snapshots)
-                    result = collect(due, previous)
+                    result = collect(due, previous, force_claude=self.scheduler.forced_read("claude"))
                 except Exception:
                     log.exception("mac quota refresh failed")
                     result = {key: placeholder(key, "刷新异常") for key in due}

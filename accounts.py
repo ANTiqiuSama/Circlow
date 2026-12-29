@@ -15,6 +15,7 @@ import base64
 import calendar
 import json
 import logging
+import math
 import os
 import shlex
 import shutil
@@ -54,7 +55,12 @@ def _codex_path() -> Path:
 
 
 def _claude_path() -> Path:
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()) / ".claude.json"
+    # The default file sits beside ~/.claude, not in it. A stale
+    # ~/.claude/.claude.json can also exist. Never mix custom profiles.
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        return providers.claude_home() / ".claude.json"
+    path = Path.home() / ".claude.json"
+    return path if path.exists() else providers.claude_home() / ".claude.json"
 
 
 def _grok_path() -> Path:
@@ -116,12 +122,49 @@ def current(provider: str) -> Account | None:
     return account
 
 
-_CARD: list = [None, None]          # the stamp of Claude Code's file, and the card read from it
+@dataclass(frozen=True)
+class ClaudeUsage:
+    fetched: float
+    five_hour: tuple[float, int | None]
+    seven_day: tuple[float, int | None]
+    account: str
+
+
+def _usage(data: dict) -> ClaudeUsage | None:
+    """Retain only the two plan windows, never the rest of .claude.json."""
+    held = data.get("cachedUsageUtilization") or {}
+    owner = (data.get("oauthAccount") or {}).get("accountUuid")
+    if not isinstance(owner, str) or not owner or held.get("accountUuid") != owner:
+        return None
+    fetched = held.get("fetchedAtMs")
+    if type(fetched) not in (int, float) or not math.isfinite(fetched) or fetched <= 0:
+        return None
+    fetched /= 1000
+
+    def window(key, seconds):
+        item = held["utilization"][key]
+        used = item.get("utilization_precise")
+        if used is None:
+            used = item.get("utilization")
+        if type(used) not in (int, float) or not 0 <= used <= 100:
+            raise ValueError(key)
+        stamp = item.get("resets_at")
+        if stamp is None and used == 0:
+            return 0.0, None
+        dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if dt.tzinfo is None or not fetched < dt.timestamp() <= fetched + seconds + 600:
+            raise ValueError(key)
+        return float(used), int(dt.timestamp())
+
+    return ClaudeUsage(fetched, window("five_hour", 5 * 3600), window("seven_day", 7 * 86400), _claude(data).key)
+
+
+_USAGE: tuple = (None, None, None)  # file stamp, reset card, quota
 
 
 def _card(data: dict) -> float | None:
     held = data.get("cachedUsageUtilization") or {}
-    if held.get("accountUuid") != (data.get("oauthAccount") or {}).get("accountUuid"):
+    if not held.get("accountUuid") or held["accountUuid"] != (data.get("oauthAccount") or {}).get("accountUuid"):
         return None
     grants = (held.get("utilization") or {}).get("cedar_ember")
     if not isinstance(grants, dict) or not isinstance(grants.get("grants"), list):
@@ -134,19 +177,32 @@ def _card(data: dict) -> float | None:
     return min((end for end in ends if end > time.time()), default=0.0)
 
 
-def claude_card() -> float | None:
-    """When the account's unused card for a full limit reset expires, from the
-    usage answer Claude Code keeps in its own file; 0.0 without a card, None
-    when that answer does not say. Nothing is requested."""
+def _claude_saved() -> tuple:
+    global _USAGE
     path = _claude_path()
     try:
         info = path.stat()
-        stamp = (str(path), info.st_mtime_ns, info.st_size)
-        if _CARD[0] != stamp:
-            _CARD[:] = stamp, _card(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError, LookupError, AttributeError, TypeError):
-        return None
-    return _CARD[1]
+        stamp = (str(path), info.st_ino, info.st_mtime_ns, info.st_size)
+        if _USAGE[0] != stamp:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            def read(parse):
+                try:
+                    return parse(data)
+                except (OSError, ValueError, LookupError, AttributeError, TypeError, OverflowError):
+                    return None
+            _USAGE = stamp, read(_card), read(_usage)
+        return _USAGE
+    except (OSError, ValueError):
+        return None, None, None
+
+
+def claude_card() -> float | None:
+    """Full reset card deadline, 0 when spent, None when not reported."""
+    return _claude_saved()[1]
+
+
+def claude_usage() -> ClaudeUsage | None:
+    return _claude_saved()[2]
 
 
 def key(provider: str) -> str | None:
