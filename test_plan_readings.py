@@ -165,3 +165,81 @@ class PlanReadingTests(unittest.TestCase):
                 gear = panel.gear_center(model, scene.field.value)
                 scene.step(1, gear, True, False)
                 self.assertIn(("settings",), scene.step(1.1, gear, False, False))
+
+    def test_countdown_tracks_effective_reset_even_when_forecast_changes(self):
+        model = card(WEEK, runs_out(1200))
+        self.assertEqual(model.countdowns(NOW), (60,))
+        self.assertEqual(card(WEEK, Forecast("idle", "", 0)).countdowns(NOW), (60,))
+        self.assertEqual(model.countdowns(DUE - 0.1), (1,))
+        self.assertEqual(model.countdowns(DUE), (0,))
+        pair = card(replace(BOTH, resets_at=NOW + 1200))
+        self.assertEqual(pair.countdowns(NOW), (20, 60))
+        self.assertEqual(replace(pair, quota_resets=(None, DUE)).countdowns(NOW), (None, 60))
+        for attrs in ({"quota_plan": None}, {"status_tone": "stale"}, {"status_tone": "error"},
+                      {"provider": "claude"}, {"quota_tags": ("重置卡",)}, {"quota": (("用尽", 0),)}):
+            self.assertFalse(replace(model, **attrs).countdowns(NOW))
+
+    def test_idle_countdown_changes_without_rebuilding_the_background(self):
+        scene = panel.Scene()
+        model = replace(card(WEEK), status_tone="idle", bubbles=(panel.BubbleModel("a", "A", "", "C", False),))
+        with patch("time.time", return_value=NOW) as clock:
+            scene.set_model(model, 0)
+            for frame in range(180):
+                scene.step(frame / 60, None, False, False)
+            scene.render(1)
+            misses = panel.background.cache_info().misses
+            self.assertFalse(scene.ambient)
+            clock.return_value = NOW + 59
+            scene.step(4, None, False, False)
+            self.assertFalse(scene.dirty)
+            clock.return_value = NOW + 60
+            scene.step(5, None, False, False)
+            self.assertTrue(scene.dirty)
+            scene.render(1)
+            self.assertEqual(scene._countdowns, (59,))
+            self.assertEqual(panel.background.cache_info().misses, misses)
+
+    def test_windows_timer_fits_beside_balances_including_fractional_percent(self):
+        for scale in (1, 1.25, 1.5, 2):
+            for item in (WEEK, BOTH):
+                model = card(item)
+                model = replace(model, quota_resets=(NOW + 23*3600 + 59*60,) * len(model.quota),
+                                quota=tuple(("余额", x) for x in (100, 0.04)[:len(model.quota)]))
+                scene = panel.Scene()
+                scene.set_model(model, 0)
+                for meter in scene.meters:
+                    meter.value = meter.target
+                with self.subTest(scale=scale, columns=len(model.quota)), patch("time.time", return_value=NOW):
+                    panel.background(model.render_header(scale), round(scene.field.value * scale), scale)
+                    with patch.object(panel, "blit_at", wraps=panel.blit_at) as blits:
+                        scene.render(scale)
+                    origin = round(panel.MARGIN * scale)
+                    for slot in range(len(model.quota)):
+                        amount, timer = [call.args for call in blits.call_args_list[2*slot:2*slot+2]]
+                        self.assertEqual(amount[3], timer[3])
+                        self.assertLessEqual(round(amount[2]) + amount[1][0].width, round(timer[2]))
+                        left, right = model.columns()[slot]
+                        bar_end = round(origin + left * scale) + round((right - left) * scale)
+                        self.assertLessEqual(timer[2] + timer[1][0].width, bar_end)
+                        if item == WEEK:
+                            self.assertEqual(timer[2], round(origin + panel.spare_slot(1)[0] * scale))
+                        else:
+                            self.assertEqual(timer[2] + timer[1][0].width, bar_end)
+
+    def test_timer_minutes_are_smaller_only_beside_hours(self):
+        def glyphs(minutes):
+            panel.countdown_figure.cache_clear()
+            original = panel.ImageDraw.ImageDraw.text
+            sizes = {}
+            def record(draw, xy, text, *args, **kw):
+                sizes[text] = kw["font"].size
+                return original(draw, xy, text, *args, **kw)
+            with patch.object(panel.ImageDraw.ImageDraw, "text", record):
+                panel.countdown_figure(minutes, False, 2, 224)
+            return sizes
+        both = glyphs(23 * 60 + 21)
+        self.assertEqual(list(both), ["23", "小时", "21", "分"])
+        self.assertGreater(both["23"], both["21"])
+        self.assertEqual(glyphs(21)["21"], both["23"])
+        self.assertEqual(list(glyphs(60)), ["1", "小时"])
+        self.assertEqual(list(glyphs(0)), ["等待更新"])
