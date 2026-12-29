@@ -384,13 +384,20 @@ def run_temporary_usage(executable: str, args: list[str], timeout: float = 25.0,
             ctypes.windll.kernel32.FreeConsole()
 
 
+def claude_probe_env() -> dict[str, str]:
+    """Only the disposable Claude process and its own children get this."""
+    return dict(os.environ, CLAUDE_CODE_SKIP_PROMPT_HISTORY="1")
+
+
 def _run_posix_usage(executable: str, args: list[str], timeout: float, probe: UsageProbe) -> str:
     """macOS PTY counterpart; retain quota text only in memory for parsing."""
     import pexpect
 
+    claude = probe is CLAUDE_PROBE
+    ready_at = None
     child = pexpect.spawn(executable, args, encoding="utf-8", codec_errors="replace",
                           echo=False, timeout=0.1, dimensions=TERMINAL_SIZE[::-1], maxread=4096,
-                          cwd=probe.cwd())
+                          cwd=probe.cwd(), env=claude_probe_env() if claude else None)
     captured: list[str] = []
     started = time.monotonic()
     first_quota_at = last_request_at = None
@@ -410,19 +417,34 @@ def _run_posix_usage(executable: str, args: list[str], timeout: float, probe: Us
             current = clean_terminal_text(raw)
             shown = probe.shown(raw, current)
             now = time.monotonic()
-            for index, (pattern, reply) in enumerate(probe.answers):
-                if index not in answered and pattern.search(current):
-                    answered.add(index)
-                    _type_reply(child.send, reply)
-                    last_request_at = None
+            if not claude or last_request_at is None:
+                for index, (pattern, reply) in enumerate(probe.answers):
+                    if index not in answered and pattern.search(current):
+                        answered.add(index)
+                        _type_reply(child.send, reply)
+                        last_request_at = ready_at = None
+                        break
             probe_found = probe.found.search(shown)
             if not probe_found:
                 probe.check_failed(shown)
             if probe_found:
                 if first_quota_at is None:
                     first_quota_at = now
-                if probe.done(shown, now - first_quota_at):
+                # Claude paints a *complete*, cached frame just before the
+                # "Refreshing usage" line. Don't accept that first frame.
+                waited = now - first_quota_at
+                if (not claude or waited >= 0.5) and probe.done(shown, waited):
                     return shown
+            elif claude:
+                # A slow startup, a permission dialog or a lost keystroke
+                # must never turn /usage/usage into a model request.
+                if not probe.ready.search(shown):
+                    ready_at = None
+                elif ready_at is None:
+                    ready_at = now
+                elif last_request_at is None and now - ready_at >= 0.5:
+                    _type_reply(child.send, (probe.command, 0.1, "\r"))
+                    last_request_at = now
             elif (probe.ready.search(current) or now - started >= probe.ready_after) and (
                     last_request_at is None or now - last_request_at >= probe.retry_every):
                 child.send(probe.command + "\r")
@@ -431,10 +453,16 @@ def _run_posix_usage(executable: str, args: list[str], timeout: float, probe: Us
                 raise RuntimeError(f"{probe.name} 会话中途退出，稍后重试")
         raise TimeoutError(f"{probe.name} 会话在 {timeout:g} 秒内未返回 {probe.missing}")
     finally:
+        # forkpty gives the child its own session. Its helpers can
+        # outlive the leader, even on EOF or when the CLI is a shim.
         descendants = _child_processes(child.pid, executable)
         try:
-            child.terminate(force=True)
+            child.close(force=True)
         finally:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             _terminate(descendants)
 
 
@@ -1032,4 +1060,6 @@ CLAUDE_PROBE = UsageProbe(
 # answer that, so its own session runs with the plain default mode. (Windows
 # may start Claude through a .cmd shim that mangles the JSON quoting.)
 CLAUDE_ARGS = ["--strict-mcp-config"] + (
-    ["--settings", '{"permissions":{"defaultMode":"default"}}'] if os.name != "nt" else [])
+    # Keep OAuth, but don't run the user's SessionStart hooks, plugins or
+    # status line in the temporary session (including session-env files).
+    ["--safe-mode", "--settings", '{"permissions":{"defaultMode":"default"}}'] if os.name != "nt" else [])

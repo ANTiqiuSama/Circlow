@@ -12,7 +12,7 @@ import tempfile
 import psutil
 
 import process_jail
-from cli_usage import CLAUDE_ARGS, CLAUDE_PROBE, GROK_PROBE, parse_claude_usage, parse_grok_usage, run_temporary_usage
+from cli_usage import CLAUDE_ARGS, CLAUDE_PROBE, GROK_PROBE, claude_probe_env, parse_claude_usage, parse_grok_usage, run_temporary_usage
 
 GROK_ARGS = ["--minimal", "--no-alt-screen", "--no-memory", "--no-subagents", "--disable-web-search"]
 
@@ -20,7 +20,7 @@ GROK_ARGS = ["--minimal", "--no-alt-screen", "--no-memory", "--no-subagents", "-
 def no_quota_reason(executable: str) -> str | None:
     """Use the noninteractive status first; older CLIs can still use /usage."""
     try:
-        result = process_jail.run([executable, "auth", "status"], capture_output=True,
+        result = process_jail.run([executable, "auth", "status"], capture_output=True, env=claude_probe_env(),
                                 text=True, encoding="utf-8", errors="replace", timeout=10,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         status = json.loads(result.stdout)
@@ -46,13 +46,15 @@ def stop_worker(process: subprocess.Popen) -> None:
     whole tree (PTY host, CLI, the CLI's MCP servers), including processes
     whose parent already exited; the snapshot below only covers a worker that
     could not be put in a job. Never touches an existing client session."""
+    # A forkpty child leads a separate session on macOS. Collect it
+    # before killing the worker, while the parent link still exists.
     job = getattr(process, "job", None)
-    if job is not None:
-        job.close()
     try:
         children = psutil.Process(process.pid).children(recursive=True)
     except psutil.Error:
         children = []
+    if job is not None:
+        job.close()
     process.kill()
     for child in children:
         try:
@@ -81,6 +83,7 @@ def read_usage(executable: str, provider: str = "claude", raw: dict | None = Non
         if not frozen:
             command.append(provider)
         process = process_jail.popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     env=claude_probe_env() if provider == "claude" else None,
                                      stderr=subprocess.DEVNULL,
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         timeout = 45 if provider == "claude" else 35
