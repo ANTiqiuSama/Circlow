@@ -248,7 +248,8 @@ struct ReadingColumn: View {
                     if tagged(now: now) { TintCapsule(text: column.tag, color: color, small: true) }
                     caption(now: now)
                         .font(.system(size: 12, weight: active ? .semibold : .regular))
-                        .foregroundStyle(muted ? Palette.text3 : active ? Palette.text : Palette.text2)
+                        .foregroundStyle(announced?.urgent == true ? Palette.warning :
+                            muted ? Palette.text3 : active ? Palette.text : Palette.text2)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                         .contentTransition(.numericText())
@@ -261,14 +262,19 @@ struct ReadingColumn: View {
                 if let announced, !paired {
                     if !announced.message.isEmpty {
                         Text(announced.message).font(.system(size: 21, weight: .semibold))
-                            .foregroundStyle(announced.urgent ? Palette.warning : Palette.text)
+                            .foregroundStyle(Palette.text)
                     } else {
                         if announced.hours > 0 {
                             figure(String(announced.hours), unit: "小时", color: Palette.text)
                         }
                         if announced.minutes > 0 {
-                            figure(String(announced.minutes), unit: announced.hours > 0 ? "分" : "分钟",
-                                   color: announced.urgent ? Palette.warning : Palette.text)
+                            figure(String(announced.minutes), unit: announced.hours > 0 ? "分" : "分钟", color: Palette.text)
+                        }
+                        if !announced.caption.isEmpty {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Palette.text2)
+                                .accessibilityLabel("重置倒计时")
                         }
                     }
                 } else {
@@ -278,7 +284,7 @@ struct ReadingColumn: View {
                 if let announced {
                     if paired {
                         Text(announced.compact).font(.system(size: 11.5)).monospacedDigit()
-                            .foregroundStyle(announced.urgent ? Palette.warning : Palette.text2)
+                            .foregroundStyle(Palette.text2)
                             .padding(.leading, 4)
                     }
                 } else if !auxiliary, !column.estimateShort.isEmpty {
@@ -335,7 +341,7 @@ struct ReadingColumn: View {
     private func caption(now: Double) -> Text {
         if let announced {
             let name = column.windowSeconds == 604800 ? "每周" : "5 小时"
-            if announced.caption.isEmpty { return Text(paired ? name : "重置") }
+            if announced.caption.isEmpty { return Text(paired ? name : "重置倒计时") }
             return Text((paired ? name + " · " : "") + announced.caption)
         }
         if !column.planLabel.isEmpty { return Text(column.planLabel) }

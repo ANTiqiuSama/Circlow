@@ -49,19 +49,26 @@ private func quotaPlanSmoke() -> Bool {
     announced.columns.removeLast()
     announced.columns[0].resetAt = 40000
     announced.columns[0].exhaustsAt = 27100
-    guard announced.showsResetDuration,
-          let duration = AnnouncedResetView.runTime(announced.columns[0], now: 1000),
-          duration.hours == 7, duration.minutes == 15,
-          AnnouncedResetView.runTime(announced.columns[0], now: 27100) == nil else { return false }
     let reading = AnnouncedResetView.reading(announced.columns[0], now: 1000)
-    guard reading.compact == "约7小时15分", reading.caption.hasPrefix("预计可用到"),
-          AnnouncedResetView.reading(announced.columns[0], now: 27090).message == "不足 1 分钟" else { return false }
+    guard announced.showsResetDuration, reading.hours == 10, reading.minutes == 50,
+          reading.compact == "10小时50分", reading.caption.hasSuffix("用完") else { return false }
+    let nearlyEmpty = AnnouncedResetView.reading(announced.columns[0], now: 27090)
+    guard nearlyEmpty.caption == "即将用完", nearlyEmpty.urgent, nearlyEmpty.compact == "3小时36分",
+          AnnouncedResetView.reading(announced.columns[0], now: 27100).caption.isEmpty else { return false }
     announced.columns[0].exhaustsAt = 40000
-    guard AnnouncedResetView.runTime(announced.columns[0], now: 1000) == nil else { return false }
+    guard AnnouncedResetView.reading(announced.columns[0], now: 1000).caption.isEmpty else { return false }
     announced.columns[0].exhaustsAt = nil
-    guard AnnouncedResetView.runTime(announced.columns[0], now: 1000) == nil else { return false }
-    guard AnnouncedResetView.reading(announced.columns[0], now: 1000).caption == "距重置截止时间",
+    let unknown = AnnouncedResetView.reading(announced.columns[0], now: 1000)
+    guard unknown.caption.isEmpty, unknown.compact == reading.compact else { return false }
+    announced.columns[0].lastsUntilReset = true
+    announced.columns[0].estimate = "重置时约剩 35%"
+    let covered = AnnouncedResetView.reading(announced.columns[0], now: 1000)
+    guard covered.caption == "重置时约剩 35%", covered.compact == reading.compact,
+          AnnouncedResetView.reading(announced.columns[0], now: 36400).compact == "1小时",
+          AnnouncedResetView.reading(announced.columns[0], now: 39999).compact == "1分钟",
           AnnouncedResetView.reading(announced.columns[0], now: 40000).message == "等待更新" else { return false }
+    announced.columns[0].resetAt = nil
+    guard AnnouncedResetView.reading(announced.columns[0], now: 1000).message == "尚未开始" else { return false }
     announced.columns[0].tag = "重置卡"
     guard !announced.showsResetDuration else { return false }
     announced.columns[0].tag = ""
