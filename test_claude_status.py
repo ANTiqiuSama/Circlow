@@ -236,11 +236,11 @@ class ClaudeStatusTests(unittest.TestCase):
                 quota_sources.get_claude_quota()
                 quota_sources._CLAUDE_PROBE['at'] -= 5                      # checked 5 s ago, inside the gap...
                 with patch.dict(quota_sources.HOVER_STARTED, {'claude': time.time() - 1}):
-                    quota_sources.get_claude_quota()                        # ...but a new hover checks at once
-                    quota_sources.get_claude_quota()                        # its later reads reuse that
+                    quota_sources.get_claude_quota()                        # ...a new hover still reuses that check
+                    quota_sources.get_claude_quota()
         self.assertEqual((looked.remaining_percent, looked.secondary_remaining_percent), (74, 69))   # Desktop use shows
         self.assertIs(again, looked)                                        # one /usage session per hover gap
-        self.assertEqual(cli.call_count, 3)
+        self.assertEqual(cli.call_count, 2)
         quota_sources._CLAUDE_PROBE.clear()
 
     def test_sessions_holding_older_figures_do_not_win(self):

@@ -394,7 +394,7 @@ def _run_posix_usage(executable: str, args: list[str], timeout: float, probe: Us
     import pexpect
 
     claude = probe is CLAUDE_PROBE
-    ready_at = None
+    ready_at = last_busy_at = None
     child = pexpect.spawn(executable, args, encoding="utf-8", codec_errors="replace",
                           echo=False, timeout=0.1, dimensions=TERMINAL_SIZE[::-1], maxread=4096,
                           cwd=probe.cwd(), env=claude_probe_env() if claude else None)
@@ -433,8 +433,15 @@ def _run_posix_usage(executable: str, args: list[str], timeout: float, probe: Us
                 # Claude paints a *complete*, cached frame just before the
                 # "Refreshing usage" line. Don't accept that first frame.
                 waited = now - first_quota_at
-                if (not claude or waited >= 0.5) and probe.done(shown, waited):
-                    return shown
+                if claude and probe.busy.search(shown):
+                    last_busy_at = now
+                if probe.done(shown, waited):
+                    # After the spinner clears allow a final redraw (e.g.
+                    # last-known age), or wait out the initial cached frame
+                    # if the CLI never showed a spinner.
+                    if not claude or (last_busy_at is None and waited >= probe.settle) or (
+                            last_busy_at is not None and (now - last_busy_at >= 0.3 or waited >= probe.busy_for)):
+                        return shown
             elif claude:
                 # A slow startup, a permission dialog or a lost keystroke
                 # must never turn /usage/usage into a model request.

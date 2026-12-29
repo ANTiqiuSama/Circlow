@@ -869,7 +869,10 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                 # Preserve values, account and reset times. This failure only changes freshness.
                 self.snapshots[provider] = dataclasses.replace(current, stale=True, error=snapshot.error, held=False)
                 return False
+            # A first launch has a placeholder stamped at startup, not a
+            # reading that can supersede Claude Code's actual sample.
             if (current is not None and (not snapshot.error or snapshot.held)
+                    and not (provider == "claude" and current.used_percent is None and current.error)
                     and (snapshot.updated_at or 0) < (current.updated_at or 0)):
                 log.debug("%s reading from %s (%.0f) is older than the one shown (%.0f); dropped",
                           provider, source, snapshot.updated_at or 0, current.updated_at or 0)

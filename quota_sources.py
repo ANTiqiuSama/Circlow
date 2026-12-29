@@ -455,12 +455,19 @@ def _claude_probe() -> QuotaSnapshot:
     try:
         started = time.time()
         parsed = cli_quota.read_usage(str(executable))
-        # The page rounds up. Only the result written by this refresh
-        # can replace its figures (and it may not mention a reset card).
+        # The page rounds up. Prefer a precise sample from this refresh.
         if not parsed.get("age_note"):
-            saved = _claude_saved(time.time(), 60, started)
+            saved = _claude_saved(time.time(), CLAUDE_HOVER_FRESH_SECONDS, ACCOUNT_SINCE.get("claude", 0.0))
             if saved is not None:
-                return replace(saved, reset_card_until=parsed.get("reset_card_until"))
+                # Rapid manual checks can get a whole-percent confirmation
+                # without a new cache write. Keep the precise sample with
+                # its original timestamp only if both windows still agree.
+                confirmed = (math.ceil(saved.used_percent) == parsed["used_percent"]
+                             and math.ceil(saved.secondary_used_percent) == parsed.get("secondary_used_percent")
+                             and saved.resets_at == parsed["resets_at"]
+                             and saved.secondary_resets_at == parsed.get("secondary_resets_at"))
+                if saved.updated_at >= started or confirmed:
+                    return replace(saved, reset_card_until=parsed.get("reset_card_until"))
         # A page that could not refresh shows older figures: they count from
         # when they were true, or a lower one would pass for an early reset.
         age = parsed.get("age_seconds") or 0.0
@@ -475,10 +482,12 @@ def _claude_probe() -> QuotaSnapshot:
         return _unknown("claude", "Claude", 300, read_failure(exc))
 
 
-def _claude_probe_cached(gap: float = CLAUDE_PROBE_GAP_SECONDS) -> QuotaSnapshot:
+def _claude_probe_cached(gap: float = CLAUDE_PROBE_GAP_SECONDS, *, force: bool = False) -> QuotaSnapshot:
     with _CLAUDE_PROBE_LOCK:
         cached = _CLAUDE_PROBE.get("snapshot")
-        if _CLAUDE_PROBE.get("note"):
+        if force:
+            gap = 0
+        elif _CLAUDE_PROBE.get("note"):
             gap = max(gap, CLAUDE_PROBE_GAP_SECONDS)        # it could not refresh: asking sooner does not help
         elif cached is not None and cached.error and cli_usage.CLAUDE_UNFINISHED not in cached.error:
             # A retry reads again: handing the same failure back would count
@@ -574,7 +583,6 @@ def _read_claude_quota(*, cached_at: float | None = None, force: bool = False) -
     watched, active = "claude" in WATCHED, "claude" in ACTIVE
     verify = _CLAUDE_PROBE.pop("verify", False) or force
     checked = _CLAUDE_PROBE.get("at", 0.0)
-    fresh_look = watched and checked < HOVER_STARTED.get("claude", 0.0)
     horizon = (CLAUDE_HOVER_FRESH_SECONDS if watched else
                CLAUDE_ACTIVE_VERIFY_SECONDS if active else CLAUDE_PROBE_GAP_SECONDS)
     saved = None if verify else _claude_saved(now, horizon, since)
@@ -592,8 +600,11 @@ def _read_claude_quota(*, cached_at: float | None = None, force: bool = False) -
             best = claude_newer(best, last)
         return claude_live(best)
     previous = _claude_last_good()
-    if verify or fresh_look or (previous and ((previous.updated_at or 0) < since or
-            any(reset and reset <= now for reset in (previous.resets_at, previous.secondary_resets_at)))):
+    # Reopening the panel must not trigger a second CLI immediately
+    # after a live read, even if Claude didn't rewrite its own cache.
+    invalid = previous and (max(checked, previous.updated_at or 0) < since or any(
+        reset and reset <= now for reset in (previous.resets_at, previous.secondary_resets_at)))
+    if verify or invalid:
         gap = 0
     elif watched:
         gap = CLAUDE_HOVER_PROBE_GAP_SECONDS
@@ -601,7 +612,7 @@ def _read_claude_quota(*, cached_at: float | None = None, force: bool = False) -
         gap = CLAUDE_ACTIVE_VERIFY_SECONDS
     else:
         gap = CLAUDE_PROBE_GAP_SECONDS
-    probed = _claude_probe_cached(gap)
+    probed = _claude_probe_cached(gap, force=force)
     error = probed.error
     if error is None and cached_at and _CLAUDE_PROBE.get("note") and (probed.updated_at or 0) < cached_at:
         error = _CLAUDE_PROBE["note"]            # older than the restored figures

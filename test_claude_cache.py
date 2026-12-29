@@ -22,7 +22,6 @@ class UsageCacheTests(unittest.TestCase):
         self.answer = {"accountUuid": "a", "fetchedAtMs": (self.now - 12) * 1000,
                        "utilization": {"five_hour": self.window(5, 800), "seven_day": self.window(32, 40000)}}
         self.answer["utilization"]["five_hour"]["utilization_precise"] = 4.2
-        self.report = None
         self.live = q.QuotaSnapshot("claude", "Claude", 300, 8, 92, self.now + 800, self.now, False, None,
                                     10080, 33, 67, self.now + 40000)
         self.enterContext(patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.root)}))
@@ -31,6 +30,7 @@ class UsageCacheTests(unittest.TestCase):
         self.enterContext(patch.object(q, "ACTIVE", frozenset()))
         self.enterContext(patch.object(q, "WATCHED", frozenset()))
         self.native = self.enterContext(patch("claude_status.latest", return_value=None))
+        self.read_page = q._claude_probe
         self.probe = self.enterContext(patch.object(q, "_claude_probe", return_value=self.live))
         self.save()
 
@@ -98,3 +98,36 @@ class UsageCacheTests(unittest.TestCase):
         self.assertTrue(s.forced_read("claude"))
         s.completed("claude", self.live, self.now + 5)
         self.assertFalse(s.forced_read("claude"))
+
+    def test_old_precise_sample_does_not_receive_the_page_timestamp(self):
+        page = {"window_minutes": 300, "used_percent": 6, "remaining_percent": 94,
+                "resets_at": self.now + 800, "secondary_used_percent": 34, "secondary_remaining_percent": 66,
+                "secondary_resets_at": self.now + 40000, "secondary_window_minutes": 10080}
+        with patch("providers.find_claude", return_value="claude"), patch("cli_quota.read_usage", return_value=page):
+            item = self.read_page()
+        self.assertEqual((item.used_percent, item.secondary_used_percent), (6, 34))
+        self.assertEqual(accounts.claude_usage().fetched, self.now - 12)
+
+    def test_first_sample_can_replace_a_newer_loading_placeholder(self):
+        from tray_app import QuotaTray
+        tray = QuotaTray.__new__(QuotaTray)
+        tray.snapshots = {"claude": q.placeholder("claude")}
+        tray.history = None
+        self.assertTrue(tray.accept_snapshot("claude", q.get_claude_quota(), "refresh"))
+        self.assertEqual(tray.snapshots["claude"].updated_at, self.now - 12)
+
+    def test_a_click_can_retry_a_failed_refresh_but_hover_does_not_skip_backoff(self):
+        q._CLAUDE_PROBE.update(snapshot=self.live, at=self.now, note="limited")
+        q._claude_probe_cached(0)
+        self.probe.assert_not_called()
+        q.get_claude_quota(force=True)
+        self.probe.assert_called_once()
+
+    def test_unchanged_rounded_page_keeps_original_precise_sample_and_time(self):
+        page = {"window_minutes": 300, "used_percent": 5, "remaining_percent": 95,
+                "resets_at": self.now + 800, "secondary_used_percent": 32, "secondary_remaining_percent": 68,
+                "secondary_resets_at": self.now + 40000, "secondary_window_minutes": 10080}
+        with patch("providers.find_claude", return_value="claude"), patch("cli_quota.read_usage", return_value=page):
+            item = self.read_page()
+        self.assertEqual((item.used_percent, item.secondary_used_percent), (4.2, 32))
+        self.assertEqual(item.updated_at, self.now - 12)
