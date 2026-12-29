@@ -129,12 +129,14 @@ struct QuotaRing: View {
         return rated.min { ($0.fraction ?? 1) < ($1.fraction ?? 1) }
     }
 
-    private func ringColor(_ column: QuotaColumn) -> Color {
-        let color = Color.hex(column.color, Palette.text2)
-        if column.tone == "low" { return Palette.warning }
+    func ringColor(_ column: QuotaColumn) -> Color {
+        // The arc signals the announcement. The centre figure and status chip
+        // still carry the low-balance warning when both apply.
         if let announcementColor, !["paid", "blocked", "muted"].contains(column.tone) {
             return announcementColor
         }
+        if column.tone == "low" { return Palette.warning }
+        let color = Color.hex(column.color, Palette.text2)
         return column.tone == "blocked" ? color.opacity(0.45) : color
     }
 

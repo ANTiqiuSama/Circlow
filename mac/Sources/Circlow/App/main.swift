@@ -43,6 +43,12 @@ private func quotaPlanSmoke() -> Bool {
                                                   "estimate": "重置时约剩 46%"]]]))
     guard let held = PanelTop.readings(card).first?.column, held.tag == "重置卡", held.planLabel.isEmpty,
           held.hasPlan else { return false }
+    var low = columns[0]
+    low.tone = "low"
+    let regular = QuotaRing(columns: [low], grown: true)
+    let notified = QuotaRing(columns: [low], grown: true, announcementColor: Palette.accent)
+    guard regular.ringColor(low) == Palette.warning,
+          notified.ringColor(low) == Palette.accent else { return false }
     var announced = panel
     announced.provider = "codex"
     guard announced.showsResetDuration, !card.showsResetDuration else { return false }
