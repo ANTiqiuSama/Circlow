@@ -252,7 +252,7 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.assertEqual(low.quota_plan.rows[0].heading, low.quota_plan.notice)
 
     @patch("time.time", return_value=NOW)
-    def test_windows_labels_both_windows_and_keeps_the_chart_and_footer(self, _clock):
+    def test_windows_restores_both_countdowns_and_keeps_the_chart_and_footer(self, _clock):
         self.tray.compact_resets = True
         self.tray.reset_outlook = reset_watch.ResetOutlook("s", "p", 50, 50, fetched_at=NOW,
                                                          signal_at=NOW-100, deadline=NOW+2700)
@@ -283,11 +283,14 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
                 return draw_text(draw, xy, text, *args, **kw)
             with patch.object(panel.ImageDraw.ImageDraw, "text", record):
                 scene.render(scale)
-            for expected in ("5h · " + card.quota_plan.notice, "每周 · " + card.quota_plan.notice,
-                             rows[0].compact, rows[1].compact, card.forecast):
-                self.assertIn(expected, words)
+            self.assertEqual(words.count("45分钟"), 2)
+            self.assertIn("接近用尽", words)
+            self.assertIn("宽裕 24%", words)
+            self.assertNotIn("超前 6%", words)  # never overprint a low-balance warning
+            self.assertIn(card.forecast, words)
             self.assertNotIn("官方预告", words)
-            self.assertNotIn("超前", "".join(words))
+            self.assertNotIn("5h · " + card.quota_plan.notice, words)
+            self.assertNotIn("每周 · " + card.quota_plan.notice, words)
             self.assertTrue(any("预告" in text and "用完" in text for text in words))
         gear = panel.gear_center(card, scene.field.value)
         self.assertEqual(panel.field_top(card), panel.field_top(replace(card, quota_plan=None)))

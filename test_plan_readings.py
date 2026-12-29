@@ -95,8 +95,9 @@ class PlanReadingTests(unittest.TestCase):
         scene = panel.Scene()
         scene.set_model(model, 0)
         words = render(scene, 1)
-        self.assertIn(columns[0]["plan_label"], words)
-        self.assertIn("每周 · " + columns[1]["plan_label"], words)
+        self.assertIn("20分钟", words)
+        self.assertIn("1小时", words)
+        self.assertNotIn(model.quota_plan.notice, words)
         self.assertIn(model.forecast, words)
         self.assertFalse(any("届时约剩" in word for word in words))
 
@@ -111,13 +112,13 @@ class PlanReadingTests(unittest.TestCase):
         self.assertEqual((short["estimate_first"], week["estimate_first"]), (False, True))
         scene = panel.Scene()
         scene.set_model(model, 0)
-        words = render(scene, 1)
-        self.assertEqual(words[short["estimate_short"]][0][1], panel.MUTED_TEXT)
-        self.assertEqual(words[week["estimate_short"]][0][1], panel.AMBER)
         for scale in (1, 1.25, 1.5, 2):
             words = render(scene, scale)
-            for i, title in enumerate(("5h · 明天 00:30 前重置", "每周 · 明天 00:30 前重置")):
-                box = words[title][0][0]
+            self.assertNotIn(short["estimate_short"], words)
+            self.assertNotIn(week["estimate_short"], words)
+            self.assertIn(model.forecast, words)
+            self.assertEqual(len(words["1小时"]), 2)
+            for i, (box, _) in enumerate(words["1小时"]):
                 self.assertLess(box[2], model.columns()[i+1][0] * scale)
 
     def test_a_runout_names_its_day_only_when_it_is_not_today(self):
@@ -145,101 +146,53 @@ class PlanReadingTests(unittest.TestCase):
         scene.set_model(replace(model, local_tps=40.4), 1)
         self.assertIn("本机 40", render(scene, 1))
 
-    def test_weekly_deadline_and_estimate_align_with_the_other_cards_at_each_dpi(self):
-        model = card(WEEK, runs_out(1200))
-        self.assertEqual(panel.field_top(model), panel.field_top(replace(model, quota_plan=None)))
+    def test_windows_announced_week_uses_the_original_long_meter(self):
+        # Same numbers as an ordinary weekly meter: 93% left with 5d 2h to go.
+        reset = NOW + 122 * 3600
+        model = replace(card(WEEK), quota=(("5天2小时", 93, ""),), quota_resets=(reset,),
+                        quota_tones=("scheduled",))
+        ordinary = replace(model, quota_plan=None, quota_tones=("",))
+        self.assertEqual(panel.field_top(model), panel.field_top(ordinary))
         for scale in (1, 1.25, 1.5, 2):
-            with self.subTest(scale=scale):
+            with self.subTest(scale=scale), patch("time.time", return_value=NOW):
                 scene = panel.Scene()
                 scene.set_model(model, 0)
+                scene.meters[0].value = 93
                 words = render(scene, scale)
-                self.assertEqual(len(words["明天 00:30 前重置"]), 1)
+                self.assertEqual(len(words["5天2小时"]), 1)
+                self.assertNotIn(model.quota_plan.notice, words)
+                self.assertNotIn("剩余", words)
                 self.assertIn(model.forecast, words)
-                ((box, ink),) = words["约 23:50 用完"]
-                self.assertEqual(ink, panel.AMBER)
-                left, right = panel.meter_columns(1)[0]
-                self.assertAlmostEqual(box[0], round(left * scale), delta=1)
-                self.assertLess(box[2], right * scale)
-                self.assertGreater(box[1], (panel.METER_TOP + panel.BAR_MID + panel.BAR_H / 2) * scale)
-                self.assertLess(box[3], (panel.chart_top(model) - 4) * scale)
+                ((box, ink),) = words["宽裕 20%"]
+                self.assertEqual(ink, panel.SPARE)
+                (left, right), (tps, _) = model.columns()
+                self.assertEqual(right, tps - 16)
+                base = round(panel.MARGIN * scale)
+                self.assertAlmostEqual(box[0], base + left * scale, delta=1)
+                self.assertLess(box[2], base + right * scale)
+                self.assertGreater(box[1], base + (panel.METER_TOP + panel.BAR_MID + panel.BAR_H / 2) * scale)
+                self.assertLess(box[3], base + (panel.chart_top(model) - 4) * scale)
+                frame = scene.render(scale)
+                mid = round(base + left * scale) + round(round((right - left) * scale) * panel.PACE_EVEN)
+                y = int(base + (panel.METER_TOP + panel.BAR_MID) * scale)
+                self.assertEqual(frame.getpixel((mid, y)), panel.TEXT)
+                self.assertEqual(frame.getpixel((mid - round(4 * scale), y)), panel.quota_shade("C", 0, 93, False))
+                self.assertEqual(frame.getpixel((mid + round(4 * scale), y)), panel.SPARE)
                 gear = panel.gear_center(model, scene.field.value)
                 scene.step(1, gear, True, False)
                 self.assertIn(("settings",), scene.step(1.1, gear, False, False))
 
-    def test_countdown_tracks_effective_reset_even_when_forecast_changes(self):
-        model = card(WEEK, runs_out(1200))
-        self.assertEqual(model.countdowns(NOW), (60,))
-        self.assertEqual(card(WEEK, Forecast("idle", "", 0)).countdowns(NOW), (60,))
-        self.assertEqual(model.countdowns(DUE - 0.1), (1,))
-        self.assertEqual(model.countdowns(DUE), (0,))
-        pair = card(replace(BOTH, resets_at=NOW + 1200))
-        self.assertEqual(pair.countdowns(NOW), (20, 60))
-        self.assertEqual(replace(pair, quota_resets=(None, DUE)).countdowns(NOW), (None, 60))
-        for attrs in ({"quota_plan": None}, {"status_tone": "stale"}, {"status_tone": "error"},
-                      {"provider": "claude"}, {"quota_tags": ("重置卡",)}, {"quota": (("用尽", 0),)}):
-            self.assertFalse(replace(model, **attrs).countdowns(NOW))
-
-    def test_idle_countdown_changes_without_rebuilding_the_background(self):
+    def test_automatic_meter_keeps_low_balance_and_card_exceptions(self):
+        base = card(WEEK)
         scene = panel.Scene()
-        model = replace(card(WEEK), status_tone="idle", bubbles=(panel.BubbleModel("a", "A", "", "C", False),))
-        with patch("time.time", return_value=NOW) as clock:
-            scene.set_model(model, 0)
-            for frame in range(180):
-                scene.step(frame / 60, None, False, False)
-            scene.render(1)
-            misses = panel.background.cache_info().misses
-            self.assertFalse(scene.ambient)
-            clock.return_value = NOW + 59
-            scene.step(4, None, False, False)
-            self.assertFalse(scene.dirty)
-            clock.return_value = NOW + 60
-            scene.step(5, None, False, False)
-            self.assertTrue(scene.dirty)
-            scene.render(1)
-            self.assertEqual(scene._countdowns, (59,))
-            self.assertEqual(panel.background.cache_info().misses, misses)
-
-    def test_windows_timer_fits_beside_balances_including_fractional_percent(self):
-        for scale in (1, 1.25, 1.5, 2):
-            for item in (WEEK, BOTH):
-                model = card(item)
-                model = replace(model, quota_resets=(NOW + 23*3600 + 59*60,) * len(model.quota),
-                                quota=tuple(("余额", x) for x in (100, 0.04)[:len(model.quota)]))
-                scene = panel.Scene()
-                scene.set_model(model, 0)
-                for meter in scene.meters:
-                    meter.value = meter.target
-                with self.subTest(scale=scale, columns=len(model.quota)), patch("time.time", return_value=NOW):
-                    panel.background(model.render_header(scale), round(scene.field.value * scale), scale)
-                    with patch.object(panel, "blit_at", wraps=panel.blit_at) as blits:
-                        scene.render(scale)
-                    origin = round(panel.MARGIN * scale)
-                    for slot in range(len(model.quota)):
-                        amount, timer = [call.args for call in blits.call_args_list[2*slot:2*slot+2]]
-                        self.assertEqual(amount[3], timer[3])
-                        self.assertLessEqual(round(amount[2]) + amount[1][0].width, round(timer[2]))
-                        left, right = model.columns()[slot]
-                        bar_end = round(origin + left * scale) + round((right - left) * scale)
-                        self.assertLessEqual(timer[2] + timer[1][0].width, bar_end)
-                        if item == WEEK:
-                            self.assertEqual(timer[2], round(origin + panel.spare_slot(1)[0] * scale))
-                        else:
-                            self.assertEqual(timer[2] + timer[1][0].width, bar_end)
-
-    def test_timer_minutes_are_smaller_only_beside_hours(self):
-        def glyphs(minutes):
-            panel.countdown_figure.cache_clear()
-            original = panel.ImageDraw.ImageDraw.text
-            sizes = {}
-            def record(draw, xy, text, *args, **kw):
-                sizes[text] = kw["font"].size
-                return original(draw, xy, text, *args, **kw)
-            with patch.object(panel.ImageDraw.ImageDraw, "text", record):
-                panel.countdown_figure(minutes, False, 2, 224)
-            return sizes
-        both = glyphs(23 * 60 + 21)
-        self.assertEqual(list(both), ["23", "小时", "21", "分"])
-        self.assertGreater(both["23"], both["21"])
-        self.assertEqual(glyphs(21)["21"], both["23"])
-        self.assertEqual(list(glyphs(60)), ["1", "小时"])
-        self.assertEqual(list(glyphs(0)), ["等待更新"])
+        for tone, text in (("low", "低额度"), ("scheduled", "接近用尽")):
+            model = replace(base, quota=(("1小时", 4, text),), quota_tones=(tone,))
+            scene.set_model(model, 1)
+            words = render(scene, 1)
+            self.assertIn(text, words)
+            self.assertFalse(any(w.startswith(("宽裕", "超前")) for w in words))
+        for item in (replace(base, provider="claude"), replace(base, quota_tags=("重置卡",))):
+            scene.set_model(item, 2)
+            self.assertEqual(scene.model.quota_plan, base.quota_plan)
+        # Windows drawing must not mutate what the native Mac panel receives.
+        self.assertEqual(mac_engine.panel_view(base, NOW)["quota_reset"], base.quota_plan.notice)

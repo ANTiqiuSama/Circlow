@@ -175,21 +175,6 @@ class PanelModel:
         return meter_columns(min(MAX_COLUMNS, len(self.quota)) + (self.provider == "mimo"),
                              self.provider != "gemini", bool(self.column_iq))
 
-    @property
-    def shows_countdown(self) -> bool:
-        """Automatic Codex announcements only. Manual reset cards keep their tags."""
-        return bool(self.provider == "codex" and self.quota_plan and self.status_tone not in ("stale", "error")
-                    and 1 <= len(self.quota) <= 2 and len(self.quota_plan.rows) == len(self.quota)
-                    and all(row.heading for row in self.quota_plan.rows) and not any(self.quota_tags)
-                    and not self.column_iq and all((q[1] or 0) > 0 for q in self.quota)
-                    and len(self.quota_resets) == len(self.quota) and any(self.quota_resets))
-
-    def countdowns(self, now: float) -> tuple[int | None, ...]:
-        """Minutes to each effective reset. A window not started has no clock."""
-        if not self.shows_countdown:
-            return ()
-        return tuple(max(0, math.ceil((reset - now) / 60)) if reset else None for reset in self.quota_resets)
-
     def time_left_of(self, slot: int, now: float) -> float | None:
         """The share of a window's time still left (0..1), which its quota is
         measured against. None when the reset is unknown: no bar then."""
@@ -247,8 +232,7 @@ class PanelModel:
                 tuple((title(slot, item[0]), item[2] if len(item) > 2 else "", self.tone_of(slot), tag(slot))
                       for slot, item in enumerate(self.quota[:MAX_COLUMNS])),
                 (self.banner, self.banner_alert, self.intel, self.intel_note),
-                (self.forecast, self.forecast_tone, self.quota_plan, self.shows_countdown),
-                self.today_label, chart_extra_for(self),
+                (self.forecast, self.forecast_tone, self.quota_plan), self.today_label, chart_extra_for(self),
                 self.column_iq, self.tps_label, hint_height(self, scale))
 
     @property
@@ -592,7 +576,6 @@ class Scene:
     def __init__(self):
         self.model: PanelModel | None = None
         self.render_scale = 1.0
-        self._countdowns: tuple[int | None, ...] = ()
         self.bodies: dict[str, Body] = {}
         self.ghosts: list[Ghost] = []
         self.ripples: list[Ripple] = []
@@ -650,6 +633,15 @@ class Scene:
         # not affect these pixels or the chart sprite cache.
         if model.burn and model.burn.options:
             model = replace(model, burn=replace(model.burn, options=()))
+        # For an automatic Codex reset the engine has already shortened the
+        # ordinary countdown and reset_at. Use the same Windows pace meter
+        # as every other window. Keep manual cards and special states intact.
+        if (model.provider == "codex" and model.quota_plan and not any(model.quota_tags)
+                and all(row.heading for row in model.quota_plan.rows)):
+            # A near-limit column already has a warning below its bar.
+            tones = tuple(("warning" if len(item) > 2 and item[2] else "") if tone == "scheduled" else tone
+                          for item, tone in zip(model.quota, model.quota_tones))
+            model = replace(model, quota_plan=None, quota_tones=tones)
         previous_model = self.model
         first = previous_model is None
         if model != self.model:
@@ -807,9 +799,6 @@ class Scene:
     def step(self, now: float, pointer: tuple[float, float] | None, left: bool, right: bool) -> list[tuple]:
         dt = 1 / 60 if self.last is None else min(1 / 20, max(0.0, now - self.last))
         self.last, self.time = now, self.time + dt
-        # An idle panel may have no animations or model changes to wake it.
-        if self._countdowns and self.model and self.model.countdowns(time.time()) != self._countdowns:
-            self.dirty = True
         events: list[tuple] = []
         under = self.body_at(*pointer) if pointer else None
         gear = not under and self.over_gear(pointer)
@@ -1014,7 +1003,7 @@ class Scene:
             return None
         start = self.bar_origins.get(spring)
         value = spring.value if start is None else spring.target
-        if model.tone_of(slot) in ("muted", "low", "scheduled") or model.shows_countdown:
+        if model.tone_of(slot) in ("muted", "low", "scheduled"):
             fill = max(0.0, min(1.0, value / 100))
         else:
             fill = pace_bar(value, model.time_left_of(slot, now))
@@ -1029,7 +1018,6 @@ class Scene:
         meter_top = METER_TOP + header_offset(model)
         columns = model.columns()
         now = time.time()
-        self._countdowns = model.countdowns(now)
         for slot, ((x, end), spring, item) in enumerate(zip(columns, self.meters, model.quota[:MAX_COLUMNS])):
             value = item[1]
             tone = model.tone_of(slot)
@@ -1053,17 +1041,8 @@ class Scene:
             else:
                 number = "—" if shown is None else percent_number(min(100.0, shown))
                 unit = "" if shown is None else "%"
-                amount = figure(number, unit, shade, SECONDARY_TEXT if model.quota_plan else shade, scale)
-                baseline = at(meter_top + FIGURE_Y)
-                blit_at(frame, amount, at(x), baseline)
-                if self._countdowns and self._countdowns[slot] is not None:
-                    # The single balance keeps its full-width bar. In a pair,
-                    # right-align each timer within its own percentage column.
-                    paired = len(self._countdowns) == 2
-                    start = round(at(x)) + amount[0].width if paired else round(at(spare_slot(1)[0]))
-                    right = round(at(x)) + round((end - x) * scale)  # same rounding as the bar
-                    timer = countdown_figure(self._countdowns[slot], paired, scale, right - start)
-                    blit_at(frame, timer, right - timer[0].width if paired else start, baseline)
+                blit_at(frame, figure(number, unit, shade, SECONDARY_TEXT if model.quota_plan else shade, scale),
+                        at(x), at(meter_top + FIGURE_Y))
             left = model.time_left_of(slot, now)
             filled = 1.0 if paid else self.bar_fill(slot, now)
             if filled is None:
@@ -1075,7 +1054,7 @@ class Scene:
             if paid:
                 frame.alpha_composite(pace_sprite(width, height, width, width, PAID), (left_px, top))
                 continue
-            if tone in ("muted", "low", "scheduled") or self._countdowns:
+            if tone in ("muted", "low", "scheduled"):
                 # Show balance without a pace marker when the regular cycle no longer applies.
                 draw.rounded_rectangle((left_px, top, left_px + width, top + height), radius=height/2,
                                        fill=(56, 55, 54, 255))
@@ -1244,41 +1223,6 @@ def figure(number: str, unit: str, shade, unit_shade, scale: float) -> tuple[Ima
     if unit:
         draw.text((probe.textlength(number, font=value_font) + px(3), baseline - px(1)), unit, font=unit_font, fill=unit_shade, anchor="ls")
     return image, baseline
-
-
-@lru_cache(maxsize=128)
-def countdown_figure(total: int, paired: bool, scale: float, room: int) -> tuple[Image.Image, int]:
-    """Windows meter typography. Minutes are secondary only beside hours."""
-    px = lambda n: max(1, round(n * scale))  # noqa: E731
-    hours, minutes = divmod(total, 60)
-    large = figure_font(px(16 if paired else FIGURE_FONT))
-    small = figure_font(px(12 if paired else 16))
-    unit = ui_font(px(10 if paired else FIGURE_UNIT_FONT), "bold")
-    ink = SECONDARY_TEXT if paired else TEXT
-    parts = []
-    if not total:
-        parts.append(("等待更新", unit, MUTED_TEXT))
-    if hours:
-        parts.extend(((str(hours), large, ink), ("h" if paired else "小时", unit, SECONDARY_TEXT)))
-    if minutes:
-        suffix = "m" if paired else ("分" if hours else "分钟")
-        parts.extend(((str(minutes), small if hours else large, ink), (suffix, unit, SECONDARY_TEXT)))
-    gap = px(1 if paired else 3)
-    baseline = px(FIGURE_FONT + 4)
-    widths = [face.getlength(text) for text, face, _ in parts]
-    width = math.ceil(sum(widths) + gap * (len(parts) - 1)) + 1
-    sprite = Image.new("RGBA", (width, px(FIGURE_FONT + 10)))
-    draw = ImageDraw.Draw(sprite)
-    x = 0
-    for (text, face, color), advance in zip(parts, widths):
-        draw.text((x, baseline), text, font=face, fill=color, anchor="ls")
-        x += advance + gap
-    # Keep even a narrow column (e.g. "<0.1 %") clear of the amount.
-    if width > room:
-        ratio = max(1, room) / width
-        sprite = sprite.resize((max(1, room), max(1, round(sprite.height * ratio))), Image.Resampling.LANCZOS)
-        baseline = round(baseline * ratio)
-    return sprite, baseline
 
 
 @lru_cache(maxsize=64)
@@ -2292,7 +2236,7 @@ def pace_sprite(width: int, height: int, middle: int, reach: int, color: tuple) 
 @lru_cache(maxsize=12)
 def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     model = _header_model(header)
-    letter, title, status, tone, tokens, meters, (banner, alert, intel, note), forecast, daily, _padding, column_iq, show_tps, _hints = header
+    letter, title, status, tone, tokens, meters, (banner, alert, intel, note), _, daily, _padding, column_iq, show_tps, _hints = header
     top = field_top(model)
     height = panel_height(model, field_h, scale)
     s = scale
@@ -2327,16 +2271,11 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     columns = meter_columns(len(meters) + bool(daily), bool(show_tps), bool(column_iq))
     labels = tuple(meters) + (((daily, "", "", ""),) if daily else ()) + (((show_tps, "", "tps", ""),) if show_tps else ())
     plan = model.quota_plan
-    show_timer = forecast[3]
     for slot_index, ((x, end), (label, reset, column_tone, tag)) in enumerate(zip(columns, labels)):
         indent = _tag(draw, px, s, x, y, tag, quota_shade(letter, slot_index, 100)) if tag else 0
         if plan and slot_index < len(plan.rows):
             row = plan.rows[slot_index]
-            heading = x + indent
-            if show_timer and len(meters) == 1:
-                draw.text((px(x), px(y)), "剩余", font=label_font, fill=MUTED_TEXT, anchor="lt")
-                heading = spare_slot(1)[0]
-            for value, left, pos, ink in ((label, heading, y, MUTED_TEXT),
+            for value, left, pos, ink in ((label, x + indent, y, MUTED_TEXT),
                                           (row.compact or reset, x, y + RESET_Y, AMBER if slot_index == plan.urgent else MUTED_TEXT)):
                 if value:
                     for size in (12, 11, 10, 9, 8):
