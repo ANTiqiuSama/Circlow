@@ -74,6 +74,58 @@ class ScorePanels(unittest.TestCase):
         self.assertEqual((extra["label"], extra["name"], extra["glyph"], extra["value"]),
                          ("Grok 4.7", "AA 智能 · Grok 4.7", "scores", "34"))
 
+    def test_windows_adds_latest_scored_grok_once_without_changing_default_board(self):
+        tray = self.tray
+        tray.include_latest_grok = True
+        rows = tray.aa_state.rows
+        rows.extend([
+            dict(slug="opus-5-6", name="Claude Opus 5.6", provider="Anthropic", intelligence=65),
+            dict(slug="gemini-4", name="Gemini 4 Neon", provider="Google", intelligence=59),
+            dict(slug="grok-5", name="Grok 5", provider="xAI", coding=90, release_date="2026-11-20"),
+        ])
+        original = aa_iq.panel(tray.aa_state, self.now)[0]
+        self.assertEqual(len(original), 3)
+        self.assertEqual(tray.panel_intel(self.now)[0], original)
+        rows.extend([
+            dict(slug="grok-4-7", name="Grok 4.7", provider="xAI", intelligence=52, release_date="2026-08-20"),
+            dict(slug="grok-4-9", name="Grok 4.9", provider="x.ai", intelligence=45, release_date="2026-09-21"),
+            dict(slug="grok-4-10-low", name="Grok 4.10 (Low)", provider="SpaceXAI",
+                 intelligence=28, release_date="2026-09-21"),
+            dict(slug="grok-4-10-high", name="Grok 4.10 (High)", provider="SpaceXAI",
+                 intelligence=34, release_date="2026-09-21"),
+        ])
+        scores, source = tray.panel_intel(self.now + 90000, ["grok-4.10"])
+        self.assertEqual(source, "AA 智能 · 旧")
+        self.assertEqual(scores, original + (("Grok 4.10", "34", "ok", True),))
+        self.assertEqual(aa_iq.panel(tray.aa_state, self.now)[0], original)
+        # An older Grok that wins on score must not appear alongside the latest one.
+        older = next(row for row in rows if row["slug"] == "grok-4-7")
+        older.update(intelligence=72)
+        scores, _ = tray.panel_intel(self.now, ["grok-4.7"])
+        self.assertEqual(scores, original + (("Grok 4.10", "34", "ok", False),))
+        self.assertEqual(aa_iq.grok_column(tray.aa_state, self.now)[1:3], ("72", "Grok 4.7"))
+        older.update(release_date="2026-10-01")
+        self.assertEqual(tray.panel_intel(self.now)[0][-1][:2], ("Grok 4.7", "72"))
+
+    def test_four_scores_fit_one_row_even_with_long_names_and_stale_badge(self):
+        for name in ("GPT-6.3 Astra", "GPT-6.3 Astra Extended " * 5):
+            entries = (("Opus 5.6", "65"), (name, "61"), ("Gemini 4 Neon", "59"), ("Grok 4.7", "34"))
+            intel = tuple((title, value, "ok", False) for title, value in entries)
+            for scale in (1, 1.25, 1.5, 2):
+                with self.subTest(name=name, scale=scale):
+                    image = agent_panel.Image.new("RGBA", (round(agent_panel.WIDTH * scale), round(48 * scale)))
+                    draw = agent_panel.ImageDraw.Draw(image)
+                    with patch.object(draw, "text", wraps=draw.text) as paint:
+                        agent_panel._banner(draw, lambda x: round(x * scale), scale, "", "", intel, "AA 智能 · 旧")
+                    words = [call.args[1] for call in paint.call_args_list]
+                    self.assertEqual(words[0], "旧")
+                    self.assertEqual(words[2::2], ["65", "61", "59", "34"])
+                    self.assertEqual(words[-2], "Grok 4.7")
+                    right = agent_panel.banner_box()[2] * scale
+                    for call in paint.call_args_list:
+                        box = draw.textbbox(*call.args, font=call.kwargs["font"], anchor=call.kwargs["anchor"])
+                        self.assertLessEqual(box[2], right)
+
     def test_one_aa_row_and_hit_targets_at_four_dpis(self):
         tray = self.tray
         scores, source = tray.panel_intel(self.now)

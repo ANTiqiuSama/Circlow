@@ -157,7 +157,7 @@ def maker(score: ModelScore) -> str:
     return next((who for prefix, who in _MAKERS if name.startswith(prefix)), name)
 
 
-def _version(name: str) -> tuple[str, tuple[int, ...]]:
+def family_version(name: str) -> tuple[str, tuple[int, ...]]:
     """Only compare versions of the same family and variant, e.g. Astra 6.10 > 6.3."""
     key = _key(name)
     match = re.search(r"(?:^|-)(\d+(?:-\d+)*)(?=-|$)", key)
@@ -179,8 +179,8 @@ def best_per_maker(scores: list[ModelScore], skip: set[str] | None = None) -> li
         if previous is None:
             winners[who] = score
         elif previous.score == score.score:
-            family, version = _version(score.name)
-            old_family, old_version = _version(previous.name)
+            family, version = family_version(score.name)
+            old_family, old_version = family_version(previous.name)
             if family == old_family and version > old_version:
                 winners[who] = score
     return list(winners.values())

@@ -250,6 +250,7 @@ def relaunch(*arguments: str) -> None:
 
 class QuotaTray(ChartData, LocalSync, IconSlots):
     # The native Mac menu still consumes its own banner and alert protocol.
+    include_latest_grok = sys.platform == "win32"  # extra model in the Windows score strip
     compact_resets = sys.platform != "darwin"
     pool_periods = sys.platform != "darwin"      # the Mac card has no room for both windows of each model pool
     # Class-level so test doubles built with __new__ share the same guarantees.
@@ -1286,7 +1287,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
     def panel_intel(self, now: float, running: list[str] | None = None) -> tuple[tuple, str]:
         """The hover score always has the same meaning, including after a failed refresh."""
         state = getattr(self, "aa_state", None)
-        scores, label = aa_iq.panel(state, now, running=running)
+        scores, label = aa_iq.panel(state, now, running=running, include_latest_grok=self.include_latest_grok)
         if scores:
             return scores, label
         if state and state.error:

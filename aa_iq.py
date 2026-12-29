@@ -12,7 +12,8 @@ import os
 import re
 import urllib.error
 import urllib.request
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
+from datetime import date
 from pathlib import Path
 from typing import Callable
 
@@ -61,8 +62,31 @@ def due(state: AAState, now: float) -> bool:
     return not last or now - last >= READ_SECONDS
 
 
+def _panel_name(model: ModelScore) -> str:
+    # The full reasoning effort is available in settings.
+    return re.sub(r" \([^()]*\)$", "", model.short)
+
+
+def _latest_grok(state: AAState, scores: list[ModelScore]) -> ModelScore | None:
+    """Latest dated Grok with an Intelligence Index, then version and best effort."""
+    releases = {r["slug"]: r.get("release_date") for r in state.rows
+                if isinstance(r, dict) and isinstance(r.get("slug"), str)}
+
+    def order(item: ModelScore):
+        try:
+            released = date.fromisoformat(str(releases.get(item.id) or "")[:10])
+        except ValueError:
+            released = date.min
+        return released, model_iq.family_version(item.name)[1], item.score
+
+    candidates = (item for item in scores if model_iq.maker(item) == "xai"
+                  and re.match(r"grok\b", item.short, re.I))
+    return max(candidates, key=order, default=None)
+
+
 def panel(state: AAState | None, now: float, makers: set[str] | None = None,
-          limit: int = model_iq.HOVER_MAX, *, running: list[str] | None = None) -> tuple[tuple, str]:
+          limit: int = model_iq.HOVER_MAX, *, running: list[str] | None = None,
+          include_latest_grok: bool = False) -> tuple[tuple, str]:
     """One score per maker. A missing Intelligence Index is never replaced by Coding."""
     if not state:
         return (), ""
@@ -70,10 +94,19 @@ def panel(state: AAState | None, now: float, makers: set[str] | None = None,
     label = "AA 智能"
     if state.fetched_at and now - state.fetched_at >= model_iq.STALE_SECONDS:
         label += " · 旧"
+    grok = None
+    if include_latest_grok and (makers is None or "xai" in makers):
+        grok = _latest_grok(state, scores)
+        if grok:
+            scores = [item for item in scores if model_iq.maker(item) != "xai"]
     best = model_iq.ranked(scores, running, makers, limit)
-    # Each maker's best is at its own reasoning effort, "(Max, Default Fallback)": the settings list it.
-    return tuple((re.sub(r" \([^()]*\)$", "", m.short),
-                  model_iq.score_text(m, decimal=True), "ok", active) for m, active in best), label if best else ""
+    if grok:
+        # A running client can report the base name without the reasoning effort.
+        base = replace(grok, name=_panel_name(grok))
+        active = any(model_iq.match(local, [grok, base]) for local in running or ())
+        best.append((grok, active))
+    return tuple((_panel_name(m), model_iq.score_text(m, decimal=True), "ok", active)
+                 for m, active in best), label if best else ""
 
 
 def grok_column(state: AAState | None, now: float) -> tuple:

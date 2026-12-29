@@ -2176,9 +2176,11 @@ def _banner(draw, px, s, banner: str, alert: str, intel: tuple, note: str, lette
     # short, models are dropped from the end.
     gap = 9
 
-    def fit(room):
+    def fit(room, name_limit=None):
         chosen, width = [], 0.0
         for name, value, tone, *live in intel:
+            if name_limit is not None:
+                name = forecast_text(name[:64], name_limit, small, draw)
             need = (draw.textlength(name + " ", font=small) + draw.textlength(value, font=bold)) / s
             if not chosen and need > room:
                 name = name[:64]
@@ -2195,7 +2197,23 @@ def _banner(draw, px, s, banner: str, alert: str, intel: tuple, note: str, lette
     space = right + 1 - (x + 6)                          # inside the right pill's padding
     old = note.partition(" · ")[2] if intel else ""       # "AA 智能 · 旧": the glyph stands for the source
     label_w = 15 + (draw.textlength(old, font=small) / s + 7 if old else 0)
-    pieces, total = fit(space - label_w)
+    room = space - label_w
+    pieces, total = fit(room)
+    if not banner and len(intel) == 4 and len(pieces) < 4:
+        # Leave all four scores readable, even with the stale badge or long
+        # model names. Tighten spacing before shortening any names.
+        gap = 5
+        pieces, total = fit(room)
+        if len(pieces) < 4:
+            fixed = sum(draw.textlength(value, font=bold) for _, value, *_ in intel)
+            fixed += draw.textlength(" ", font=small) * 4 + gap * 3 * s
+            budget = room * s - fixed
+            for i, width in enumerate(sorted(draw.textlength(row[0], font=small) for row in intel)):
+                cap = budget / (4 - i)
+                if width >= cap:
+                    break
+                budget -= width
+            pieces, total = fit(room, cap - 1)
     if not pieces:
         if intel or not note or draw.textlength(note, font=small) / s > space - label_w:
             return
