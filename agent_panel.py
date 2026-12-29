@@ -114,6 +114,7 @@ class PlanReading:
     hint: str
     compact: str
     estimate: str
+    exhausts_at: float | None = None  # only when the current pace runs out before the reset
 
 
 @dataclass(frozen=True)

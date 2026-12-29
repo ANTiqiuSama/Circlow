@@ -65,6 +65,7 @@ struct QuotaRing: View {
     let columns: [QuotaColumn]
     let grown: Bool
     var size: CGFloat = 82
+    var showBalance = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -94,8 +95,23 @@ struct QuotaRing: View {
                 } else {
                     Circle().stroke(Color.white.opacity(0.08), lineWidth: line).padding(line / 2)
                 }
-                CenterReading(column: focus, now: now, scale: size / 82)
-                    .padding(.horizontal, line + 4)
+                if showBalance, let focus {
+                    VStack(spacing: 0) {
+                        HStack(alignment: .firstTextBaseline, spacing: 0) {
+                            Text(focus.value).font(.figure(size * 0.32, weight: .bold))
+                            Text(focus.unit).font(.system(size: size * 0.16, weight: .semibold))
+                        }
+                        .lineLimit(1).minimumScaleFactor(0.55)
+                        .foregroundStyle(focus.tone == "low" ? Palette.warning : Palette.text)
+                        .contentTransition(.numericText())
+                        Text(focus.windowSeconds == 604800 ? "周额度" : "5 小时")
+                            .font(.system(size: size * 0.14, weight: .medium)).foregroundStyle(Palette.text2)
+                    }
+                    .padding(.horizontal, line + 3)
+                } else {
+                    CenterReading(column: focus, now: now, scale: size / 82)
+                        .padding(.horizontal, line + 4)
+                }
             }
             .frame(width: size, height: size)
             .help(help(focus))
@@ -130,6 +146,7 @@ struct QuotaRing: View {
     private func help(_ focus: QuotaColumn?) -> String {
         guard let focus else { return "" }
         let name = focus.name.isEmpty ? focus.label : focus.name
+        if showBalance { return "\(name) 剩余 \(focus.value)\(focus.unit) · \(focus.planHint)" }
         let countdown = focus.resetAt.flatMap { ResetText.distance($0 - Date().timeIntervalSince1970) }
         return "\(name) 剩余 \(focus.value)\(focus.unit)" + (countdown.map { " · \($0)后重置" } ?? "")
     }

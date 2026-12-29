@@ -45,6 +45,7 @@ struct PanelChartView: View {
 
     var provider = ""
     var hasQuotaPlan = false
+    var focusReset = false
     @LocalState private var settled = false
     @Namespace private var highlight
     @LocalState private var selection: String?
@@ -62,8 +63,10 @@ struct PanelChartView: View {
         let key = selection ?? chart?.preferred(provider) ?? ""
         let fallback = chart?.series.first { !selectedGroup.isEmpty && $0.group == selectedGroup }?.key ?? ""
         let selected = chart?.inspected(key) ?? chart?.inspected(fallback)
+        let focused = focusReset && selected?.key.split(separator: ":").first == provider[...]
+        let showRange = focused && chart?.options.filter({ $0.group == selected?.group }).count == 1
         let lines: [ChartSeries] = if let chart, let selected {
-            chart.comparison(selected)
+            focused ? [selected] : chart.comparison(selected)
         } else {
             chart?.series.filter { !$0.points.isEmpty } ?? []
         }
@@ -72,7 +75,7 @@ struct PanelChartView: View {
                 models(chart, selected: selected)
             }
             if let chart, let selected {
-                periods(chart, selected: selected)
+                if !showRange { periods(chart, selected: selected) }
             } else {
                 header(lines)
             }
@@ -80,25 +83,34 @@ struct PanelChartView: View {
                 TimelineView(.animation(minimumInterval: 1.0 / 30, paused: settled || reduceMotion || zoom.paused)) { context in
                     let base = Burn.View(start: chart.start, end: chart.end, now: chart.now)
                     let elapsed = zoom.elapsed(since: opened, at: context.date)
-                    let view = zoom.frozen ?? (selected != nil
-                        ? Burn.comparisonView(base, options: chart.options, rested: reduceMotion ? .infinity : elapsed)
-                        : reduceMotion ? base : Burn.dwell(base, rested: elapsed, lines: lines))
-                    // Cross-fade whole plots. Each plot keeps its own axes
-                    // and local endpoint positions throughout the transition.
-                    ZStack {
-                        Group {
-                            if glow {
-                                GlowBurnPlot(lines: lines, view: view, filled: filled, panelFill: panelFill,
-                                             inspecting: selected != nil, immediate: switched, zoom: $zoom)
-                            } else {
-                                BurnPlot(lines: lines, view: view)
-                            }
-                        }
-                        .compositingGroup()
-                        .id(selected?.key ?? "")
-                        .transition(.opacity)
+                    let view: Burn.View = if let frozen = zoom.frozen {
+                        frozen
+                    } else if focused, let selected {
+                        Burn.focusedView(base, line: selected, rested: reduceMotion ? .infinity : elapsed)
+                    } else if selected != nil {
+                        Burn.comparisonView(base, options: chart.options, rested: reduceMotion ? .infinity : elapsed)
+                    } else {
+                        reduceMotion ? base : Burn.dwell(base, rested: elapsed, lines: lines)
                     }
-                    .animation(animate ? .smooth(duration: 0.24) : nil, value: selected?.key)
+                    VStack(spacing: 6) {
+                        if showRange, let selected { focusedHeader(selected, view: view) }
+                        // Cross-fade whole plots. Each plot keeps its own axes
+                        // and local endpoint positions throughout the transition.
+                        ZStack {
+                            Group {
+                                if glow {
+                                    GlowBurnPlot(lines: lines, view: view, filled: filled, panelFill: panelFill,
+                                                 inspecting: selected != nil, immediate: switched, zoom: $zoom)
+                                } else {
+                                    BurnPlot(lines: lines, view: view)
+                                }
+                            }
+                            .compositingGroup()
+                            .id(selected?.key ?? "")
+                            .transition(.opacity)
+                        }
+                        .animation(animate ? .smooth(duration: 0.24) : nil, value: selected?.key)
+                    }
                 }
                 .frame(minHeight: wellHeight == nil ? plotHeight : 40, idealHeight: plotHeight,
                        maxHeight: wellHeight == nil ? plotHeight : .infinity)
@@ -123,6 +135,7 @@ struct PanelChartView: View {
             }
         }
         .onChange(of: opened) { _, _ in zoom = Burn.Zoom() }
+        .onChange(of: focused) { _, _ in zoom.resume() }
         .onChange(of: chart?.options.map(\.key)) { _, keys in
             if let selection, !selection.isEmpty, keys?.contains(selection) != true { choose(fallback) }
         }
@@ -140,12 +153,12 @@ struct PanelChartView: View {
         Button { choose(key) } label: {
             Text(label).font(.system(size: 10.5, weight: on ? .semibold : .medium))
                 .lineLimit(1).minimumScaleFactor(0.83)
-                .foregroundStyle(period ? tint : (on ? Palette.text : Palette.text2))
+                .foregroundStyle(period ? tint : (on ? (focusReset ? tint : Palette.text) : Palette.text2))
                 .monospacedDigit()
                 .padding(.horizontal, 5).frame(minWidth: period ? 80 : nil, minHeight: 21, maxHeight: 21)
                 .contentTransition(period ? .identity : .opacity)
                 .background {
-                    Capsule().fill(tint.opacity(0.04))
+                    Capsule().fill(tint.opacity(focusReset && !period ? 0 : 0.04))
                     if on {
                         Capsule().fill(tint.opacity(0.21))
                             .overlay(Capsule().strokeBorder(tint.opacity(0.20), lineWidth: 0.5))
@@ -175,8 +188,34 @@ struct PanelChartView: View {
         .animation(animate ? Motion.slide : nil, value: selected?.group)
     }
 
+    private func focusedHeader(_ line: ChartSeries, view: Burn.View) -> some View {
+        let points = Burn.points(line, in: view).history
+        let name = line.windowMinutes == 10080 ? "周额度" : line.period
+        let color = Color.hex(line.color)
+        return HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 5, height: 5)
+            Text(name).foregroundStyle(Palette.text2)
+            if let time = zoom.sampleTime {
+                Text(readout(line, at: time, prefix: false)).foregroundStyle(color)
+                Spacer()
+                Text(Burn.clock(time, now: view.now)).foregroundStyle(Palette.text2)
+            } else if let first = points.first, let last = points.last {
+                let from = percent(first.value), to = percent(last.value)
+                Text(from == to ? to : from + " → " + to)
+                    .foregroundStyle(color)
+                Spacer()
+                let minutes = Int(((view.now - view.start) / 60).rounded())
+                let span = minutes.isMultiple(of: 60) ? "\(minutes / 60) 小时" : "\(minutes) 分钟"
+                Text((line.stale ? "旧数据 · " : "") + "近 " + span).foregroundStyle(Palette.text2)
+            }
+        }
+        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+        .frame(height: 19).lineLimit(1)
+    }
+
     private func periods(_ chart: PanelChart, selected: ChartSeries) -> some View {
         let periods = chart.options.filter { $0.group == selected.group }
+        let compare = periods.count > 1 && !(focusReset && selected.key.split(separator: ":").first == provider[...])
         let now = chart.now
         let time = zoom.sampleTime ?? selected.points.last?.time
         return HStack(spacing: 4) {
@@ -184,24 +223,28 @@ struct PanelChartView: View {
             // model switches so old and new digits never overlap.
             ForEach(periods, id: \.period) { item in
                 tab(readout(item, at: time), key: item.key, on: item.key == selected.key,
-                    tint: .hex(periods.count > 1 ? item.comparisonColor : item.color), period: true)
+                    tint: .hex(compare ? item.comparisonColor : item.color), period: true)
             }
             Spacer(minLength: 2)
             if let time {
                 Text((selected.stale ? "旧数据 · " : "") + Burn.clock(time, now: now))
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(Color.hex(periods.count > 1 ? selected.comparisonColor : selected.color)).lineLimit(1)
+                    .foregroundStyle(Color.hex(compare ? selected.comparisonColor : selected.color)).lineLimit(1)
                     .contentTransition(.opacity)
             }
         }
         .animation(animate ? Motion.slide : nil, value: selected.key)
     }
 
-    private func readout(_ item: ChartSeries, at time: Double?) -> String {
-        guard let time, let point = item.points.last(where: { $0.time <= time }) else { return item.period + "  —" }
-        let value = point.value > 0 && point.value < 0.1 ? "<0.1" :
-            point.value.formatted(.number.precision(.fractionLength(0...1)))
-        return item.period + "  " + value + "%"
+    private func readout(_ item: ChartSeries, at time: Double?, prefix: Bool = true) -> String {
+        let label = prefix ? item.period + "  " : ""
+        guard let time, let point = item.points.last(where: { $0.time <= time }) else { return label + "—" }
+        return label + percent(point.value)
+    }
+
+    private func percent(_ value: Double) -> String {
+        if value > 0 && value < 0.1 { return "<0.1%" }
+        return value.formatted(.number.precision(.fractionLength(0...1))) + "%"
     }
 
     private struct TaskKey: Equatable {
@@ -738,17 +781,44 @@ enum Burn {
         return result
     }
 
-    /// Remaining-% axis: `top` at the upper edge, 0% always at the baseline;
-    /// about linear within `width` points of the top, logarithmic beyond.
+    /// The comparison axis runs down to 0% with a logarithmic tail.
+    /// A single-window reset chart uses evenly spaced ticks down to linearFloor.
     struct Scale: Equatable {
         var top = 100.0
         var width = 100.0
+        var linearFloor: Double?
 
-        /// 0 at the top edge, 1 at 0% left.
+        /// 0 at the top edge, 1 at the lower bound.
         func position(_ remaining: Double) -> Double {
+            if let low = linearFloor { return min(1, max(0, (top - remaining) / (top - low))) }
             let depth = top - max(0, min(top, remaining))
             return log1p(depth / width) / log1p(top / width)
         }
+    }
+
+    /// A single selected window shows only recorded history. Fit three or
+    /// four evenly spaced labels without magnifying a flat reading.
+    static func focusedView(_ base: View, line: ChartSeries, rested: Double) -> View {
+        // The engine rounds the chart clock to a grid. A newer sample
+        // can be a few seconds to its right and still belongs in history.
+        var result = dwell(base, rested: rested, lines: [])
+        let latest = max(base.now, line.points.last?.time ?? base.now)
+        result.start += latest - base.now
+        result.now = latest
+        result.end = latest
+        result.axis = nil
+        let values = points(line, in: result).history.map(\.value)
+        if let low = values.min(), let high = values.max() {
+            for step in [5.0, 10, 20, 25, 50] {
+                let bottom = min((low / step).rounded(.down) * step, 100 - 2 * step)
+                let top = max((high / step).rounded(.up) * step, bottom + 2 * step)
+                if top - bottom <= 3 * step {
+                    result.axis = Scale(top: top, width: step, linearFloor: bottom)
+                    break
+                }
+            }
+        }
+        return result
     }
 
     static let spans: [Double] = [10, 30, 60, 120, 300]
@@ -836,7 +906,8 @@ enum Burn {
             }
             history.insert(Point(time: view.start, value: value), at: 0)
         }
-        guard let last = history.last, let rate = line.rate, rate > 0, !line.idle else { return (history, [], nil) }
+        guard view.axis?.linearFloor == nil, let last = history.last, let rate = line.rate, rate > 0, !line.idle
+        else { return (history, [], nil) }
         let exhausts = last.time + last.value / rate * 3600
         let stop = min(min(view.end, line.resetAt ?? view.end), exhausts)
         let seen: Double? = line.resetAt.map { exhausts <= $0 ? exhausts : nil } ?? exhausts
@@ -890,8 +961,9 @@ enum Burn {
         return Scale(top: top, width: chosen)
     }
 
-    /// The top and 0% always; round levels between them, nearest the data first.
+    /// Fixed steps for the detail view, otherwise the top, 0% and round levels nearest the data.
     static func ticks(_ scale: Scale, values: [Double]) -> [Double] {
+        if let low = scale.linearFloor { return Array(stride(from: scale.top, through: low, by: -scale.width)) }
         var ticks = [scale.top, 0]
         let middle = values.isEmpty ? 0.5 : values.map(scale.position).reduce(0, +) / Double(values.count)
         let candidates = levels.filter { 0 < $0 && $0 < scale.top }

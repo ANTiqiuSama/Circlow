@@ -15,6 +15,14 @@ struct PanelModel: Equatable, JSONModel {
     var intelNote: String
     var quotaReset: String
     var sharedReset: Bool
+
+    /// Only an automatic Codex reset. A Claude card needs manual activation.
+    var showsResetDuration: Bool {
+        provider == "codex" && tone != "stale" && tone != "error"
+            && !quotaReset.isEmpty && (1...2).contains(columns.count)
+            && columns.allSatisfy { !$0.planLabel.isEmpty && $0.tag.isEmpty && ($0.fraction ?? 0) > 0 }
+    }
+
     var columns: [QuotaColumn]
     var tps: QuotaColumn?
     var extra: QuotaColumn?
@@ -78,6 +86,8 @@ struct QuotaColumn: Equatable, ListModel {
     var estimate = ""
     var estimateShort = ""
     var estimateFirst = false
+    var exhaustsAt: Double?
+    var lastsUntilReset = false
     /// What the countdown runs to when it is not the window's reset ("重置卡").
     var tag = ""
     /// "scores": a model's score, titled by the scores' glyph and its label.
@@ -101,6 +111,8 @@ struct QuotaColumn: Equatable, ListModel {
         estimate = j["estimate"].string
         estimateShort = j["estimate_short"].string
         estimateFirst = j["estimate_first"].bool
+        exhaustsAt = j["exhausts_at"].double
+        lastsUntilReset = j["lasts_until_reset"].bool
         tag = j["tag"].string
         glyph = j["glyph"].string
         resetAt = j["reset_at"].double

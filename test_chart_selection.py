@@ -53,6 +53,21 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         return self.tray.burn_chart("codex", NOW)
 
     @patch("time.time", return_value=NOW)
+    def test_mac_codex_duration_panel_omits_usage_advice_but_keeps_card_notice(self, _clock):
+        self.tray.compact_resets = False
+        self.tray.agents = []
+        self.tray.snapshots = {"codex": codex()}
+        self.tray.reset_outlook = reset_watch.ResetOutlook("source", "page", 93, 96, fetched_at=NOW,
+                                                           signal_at=NOW-120, deadline=NOW+1800)
+        self.tray.spare_hints = lambda now: (("spare", "codex", "优先用 Codex"),)
+        self.tray.claude_card_hint = lambda now: "Claude 重置卡今天到期"
+        model = self.tray.panel("codex")
+        self.assertIsNotNone(model.quota_plan)
+        self.assertEqual([text for kind, _, text in model.hints if kind == "spare"], ["Claude 重置卡今天到期"])
+        self.tray.reset_outlook = None
+        self.assertIn("优先用 Codex", [text for _, _, text in self.tray.panel("codex").hints])
+
+    @patch("time.time", return_value=NOW)
     def test_windows_reset_hint_requires_a_decision_and_keeps_the_aa_row(self, _clock):
         self.tray.compact_resets = True
         self.tray.agents = []

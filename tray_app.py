@@ -633,7 +633,10 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         advisor = getattr(self, "hint_advisor", None)
         rows = advisor.lookup(hint_data) if advisor is not None else agent_hints.local_hint(hint_data)
         # Quota about to reset unused comes before MiMo's idea, after a stuck session.
-        quota_hints = list(self.spare_hints(now))
+        # The Mac Codex reset panel already shows the balance and time.
+        # Keep actionable notices (including a Claude card) without usage suggestions.
+        duration_panel = provider == "codex" and plan and not self.compact_resets
+        quota_hints = [] if duration_panel else list(self.spare_hints(now))
         notes = {"codex": self.codex_reset_hint(now) if self.compact_resets and reset_watch.ENABLED else "",
                  "claude": self.claude_card_hint(now)}
         if any(notes.values()):

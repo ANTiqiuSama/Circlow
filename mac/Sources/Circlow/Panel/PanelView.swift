@@ -56,7 +56,10 @@ struct PanelView: View {
             header
                 .frame(height: 24)
 
-            if hasTop {
+            if model.showsResetDuration {
+                AnnouncedResetView(model: model, grown: grown)
+                    .padding(.top, 13)
+            } else if hasTop {
                 PanelTop(model: model, grown: grown)
                     .padding(.top, 10)
             }
@@ -64,7 +67,7 @@ struct PanelView: View {
             if model.chart?.hasData == true || !stats.isEmpty {
                 PanelChartView(chart: model.chart, stats: stats, opened: opened, wellHeight: Self.chartHeight,
                                glow: true, panelFill: true, well: Self.well, provider: model.provider,
-                               hasQuotaPlan: !model.quotaReset.isEmpty)
+                               hasQuotaPlan: !model.quotaReset.isEmpty, focusReset: model.showsResetDuration)
                     .padding(.top, 12)
             }
 
@@ -147,7 +150,7 @@ struct PanelView: View {
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(Palette.text)
                 .lineLimit(1)
-            if model.sharedReset {
+            if model.sharedReset && !model.showsResetDuration {
                 Text(model.quotaReset)
                     .font(.system(size: 12))
                     .monospacedDigit()
@@ -215,7 +218,11 @@ private struct GearButton: View {
             .font(.system(size: 15))
             .foregroundStyle(hovering ? Palette.text : Palette.text3)
             .frame(width: 28, height: 28)
-            .overlay(FirstClickTarget(action: action, hover: { hovering = $0 }))
+            .overlay {
+                if DevHooks.snapshotDir == nil {
+                    FirstClickTarget(action: action, hover: { hovering = $0 })
+                }
+            }
             .animation(.easeOut(duration: 0.12), value: hovering)
             .help("打开设置")
             .accessibilityElement()
@@ -405,7 +412,11 @@ private struct ScoreRow: View {
         .contentTransition(.opacity)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: 24)
-        .overlay(FirstClickTarget(action: { actions.openSettings(.iq) }, hover: { hovering = $0 }))
+        .overlay {
+            if DevHooks.snapshotDir == nil {
+                FirstClickTarget(action: { actions.openSettings(.iq) }, hover: { hovering = $0 })
+            }
+        }
         .help(item.text + "\n点击查看模型智商")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.text)

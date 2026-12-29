@@ -43,6 +43,25 @@ private func quotaPlanSmoke() -> Bool {
                                                   "estimate": "重置时约剩 46%"]]]))
     guard let held = PanelTop.readings(card).first?.column, held.tag == "重置卡", held.planLabel.isEmpty,
           held.hasPlan else { return false }
+    var announced = panel
+    announced.provider = "codex"
+    guard announced.showsResetDuration, !card.showsResetDuration else { return false }
+    announced.columns.removeLast()
+    announced.columns[0].resetAt = 40000
+    announced.columns[0].exhaustsAt = 27100
+    guard announced.showsResetDuration,
+          let duration = AnnouncedResetView.runTime(announced.columns[0], now: 1000),
+          duration.hours == 7, duration.minutes == 15,
+          AnnouncedResetView.runTime(announced.columns[0], now: 27100) == nil else { return false }
+    announced.columns[0].exhaustsAt = 40000
+    guard AnnouncedResetView.runTime(announced.columns[0], now: 1000) == nil else { return false }
+    announced.columns[0].exhaustsAt = nil
+    guard AnnouncedResetView.runTime(announced.columns[0], now: 1000) == nil else { return false }
+    announced.columns[0].tag = "重置卡"
+    guard !announced.showsResetDuration else { return false }
+    announced.columns[0].tag = ""
+    announced.tone = "stale"
+    guard !announced.showsResetDuration else { return false }
     let legacy = PanelModel(JSON(any: ["columns": [["label": "3小时", "value": "48"]]]))
     return legacy.quotaReset.isEmpty && PanelTop.readings(legacy).first?.column.hasPlan == false
 }
@@ -133,6 +152,14 @@ private func chartSmoke() -> Bool {
         guard compared.comparing, compared.start == overview.start, compared.end == overview.end,
               compared.now - compared.start == minutes * 60, compared.axis?.top == 100 else { return false }
     }
+    let weekly = ChartSeries(JSON(any: ["key": "codex:weekly", "points": [[19400, 64], [20010, 53]], "rate": 2]))
+    let detail = Burn.focusedView(close, line: weekly, rested: 0)
+    let recorded = Burn.points(weekly, in: detail)
+    guard detail.now == 20010, detail.end == detail.now, detail.now - detail.start == 600,
+          recorded.history.last?.value == 53, recorded.projection.isEmpty, recorded.exhausts == nil,
+          let scale = detail.axis, Burn.ticks(scale, values: []) == [65, 60, 55, 50],
+          scale.position(65) == 0, scale.position(50) == 1,
+          Burn.focusedView(close, line: selected, rested: 9).axis?.top == 100 else { return false }
     let middle = Burn.comparisonView(close, options: chart.options, rested: 0.6)
     guard middle.start < close.start, middle.start > 18200, middle.axis != nil else { return false }
     let opened = Date(timeIntervalSince1970: 20000)

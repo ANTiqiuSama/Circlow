@@ -176,6 +176,7 @@ def reset_plan(snapshot, windows, deadline, now, history, state):
             heading = period + " · " + regular
             hint = names[minutes] + " · " + regular
         estimate, short = "", ""
+        exhausts_at = None
         if history is not None and reset:
             secondary = series[0] == snapshot.provider + ":secondary"
             projection = history.forecast_for(snapshot, now, secondary=secondary, deadline=deadline)
@@ -183,13 +184,14 @@ def reset_plan(snapshot, windows, deadline, now, history, state):
             if projection.before_reset and end and now < end < reset:
                 estimate = "即将用完" if end - now < 60 else "预计" + _clock(end, now) + " 用完"
                 short = _short_exhaustion(end, reset, now)
+                exhausts_at = end
                 runouts.append((end, len(rows)))
             elif (balance := forecast_module.left_at_reset(projection, now, left, reset)) is not None:
                 value = percent_number(balance)
                 estimate = f"重置时约剩 {value}%"
                 if value != percent_number(left):
                     short = f"届时约剩 {value}%"
-        rows.append(agent_panel.PlanReading("" if card else heading, hint, short, estimate))
+        rows.append(agent_panel.PlanReading("" if card else heading, hint, short, estimate, exhausts_at))
     return agent_panel.QuotaPlan(scope + notice, tuple(rows), shared, min(runouts)[1] if runouts else None)
 
 

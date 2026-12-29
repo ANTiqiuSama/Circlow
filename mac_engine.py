@@ -247,7 +247,9 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
         if plan and slot < len(plan.rows):
             row = plan.rows[slot]
             columns[-1].update(plan_label=row.heading, plan_hint=row.hint, estimate=row.estimate,
-                               estimate_short=row.compact, estimate_first=plan.urgent == slot)
+                               estimate_short=row.compact, estimate_first=plan.urgent == slot,
+                               exhausts_at=future_time(row.exhausts_at, now),
+                               lasts_until_reset=bool(row.estimate and row.exhausts_at is None))
     tps = None
     if model.tps_label:
         total = f"{float(model.tps or 0.0):.1f}"

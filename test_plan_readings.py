@@ -53,6 +53,17 @@ def render(scene, scale):
 
 
 class PlanReadingTests(unittest.TestCase):
+    def test_mac_duration_uses_the_forecast_instant_only_for_early_depletion(self):
+        for projection, expected in ((runs_out(1200), NOW + 1200), (runs_out(3600), None),
+                                     (Forecast("unknown", ""), None), (Forecast("idle", "", 0), None)):
+            view = mac_engine.panel_view(card(WEEK, projection), NOW)
+            self.assertEqual(view["columns"][0].get("exhausts_at"), expected)
+            self.assertEqual(view["columns"][0]["reset_at"], DUE)
+            self.assertEqual(view["columns"][0]["lasts_until_reset"], projection.tone == "idle")
+        unknown = mac_engine.panel_view(card(WEEK), NOW)["columns"][0]
+        self.assertIsNone(unknown["exhausts_at"])
+        self.assertFalse(unknown["lasts_until_reset"])
+
     def test_gear_reserves_the_same_slot_with_or_without_a_plan(self):
         base = replace(card(WEEK), intel_note="AA 智能", status="11 个在工作",
                        today_tokens=86400000, today_cost=76.7)
@@ -93,6 +104,7 @@ class PlanReadingTests(unittest.TestCase):
         model = card(BOTH, runs_out(2400), runs_out(1200))
         view = mac_engine.panel_view(model, NOW)
         self.assertTrue(view["shared_reset"])
+        self.assertEqual([c["exhausts_at"] for c in view["columns"]], [NOW + 2400, NOW + 1200])
         short, week = view["columns"]
         self.assertEqual((short["estimate_short"], short["estimate"]), ("约 00:10 用完", "预计明天 00:10 用完"))
         self.assertEqual(week["estimate_short"], "约 23:50 用完")

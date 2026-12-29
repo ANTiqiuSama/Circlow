@@ -100,7 +100,11 @@ empty string, empty list and null.
     // plan_label replaces the usual caption (empty for a reset card: the countdown stays).
     // tag: "重置卡" when the countdown runs to a reset card's last moment; drawn on a rounded tint before the countdown.
     // With a shared reset it names the window instead.
-    // Only estimate_short is printed beside the amount. A missing string leaves no extra space.
+    // Optional exhausts_at is a Unix timestamp only for depletion before reset_at.
+    // The announced Codex reset panel uses it for the live usable duration.
+    // lasts_until_reset is true only for a projected balance at reset.
+    // When both fields are absent, never infer usable time from reset_at.
+    // Other layouts can show estimate_short beside the amount.
     // plan_hint and estimate provide full hover and accessibility text. estimate_first marks
     // only the earliest projected runout, independent of the low balance threshold.
     // window_seconds: the window's length, omitted when unknown. The app compares `fraction` with the share of
