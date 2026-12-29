@@ -268,7 +268,8 @@ struct ReadingColumn: View {
                             figure(String(announced.hours), unit: "小时", color: Palette.text)
                         }
                         if announced.minutes > 0 {
-                            figure(String(announced.minutes), unit: announced.hours > 0 ? "分" : "分钟", color: Palette.text)
+                            figure(String(announced.minutes), unit: announced.hours > 0 ? "分" : "分钟",
+                                   color: Palette.text, digitSize: announced.hours > 0 ? 21 : size)
                         }
                         if !announced.caption.isEmpty {
                             Image(systemName: "arrow.clockwise")
@@ -318,9 +319,9 @@ struct ReadingColumn: View {
     }
 
     @ViewBuilder
-    private func figure(_ value: String, unit: String, color: Color) -> some View {
+    private func figure(_ value: String, unit: String, color: Color, digitSize: CGFloat? = nil) -> some View {
         Text(value.isEmpty ? "—" : value)
-            .font(.digits(size))
+            .font(.digits(digitSize ?? size))
             .foregroundStyle(color)
             .contentTransition(.numericText())
         if !unit.isEmpty {
