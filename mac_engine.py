@@ -219,7 +219,7 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
     engine chose it)."""
     import agent_panel
     import settings_view as view
-    from icon_art import window_shade
+    from icon_art import RESET_GOLD, window_shade
     keys = letter_keys()
     color_of = lambda letter: view.monitor_color(keys.get(letter, ""))  # noqa: E731
     pooled = agent_panel.pooled(model)
@@ -237,10 +237,12 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
         fraction = None if remaining is None else max(0.0, min(1.0, float(remaining) / 100))
         name = model.quota_names[slot] if slot < len(model.quota_names) else ""
         reset_at = future_time(model.quota_resets[slot] if slot < len(model.quota_resets) else None, now)
+        shade = (RESET_GOLD if slot in model.announced_slots and model.tone_of(slot) == "scheduled" else
+                 window_shade(model.letter, slot, remaining, pooled))
         columns.append({"label": label, "name": name if name != label else "", "reset_at": reset_at,
                         "window_seconds": window_seconds(model.quota_minutes[slot] if slot < len(model.quota_minutes) else None),
                         "value": value, "unit": unit, "fraction": fraction, "note": note,
-                        "color": hex_rgb(window_shade(model.letter, slot, remaining, pooled)),
+                        "color": hex_rgb(shade),
                         "tone": model.tone_of(slot),
                         "tag": model.quota_tags[slot] if slot < len(model.quota_tags) else ""})
         plan = model.quota_plan
@@ -276,12 +278,14 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
     forecast, forecast_tone = panel_forecast(model, snapshot)
     forecast_tone = forecast_tone if forecast_tone in view.TONE_COLORS else "unknown"
     banner, banner_alert = panel_banner(model.banner, model.banner_alert)
-    return {"provider": model.provider, "title": model.title, "color": view.monitor_color(model.provider),
+    identity = hex_rgb(RESET_GOLD) if model.reset_announced else view.monitor_color(model.provider)
+    return {"provider": model.provider, "title": model.title, "color": identity,
             "status": model.status, "tone": tone, "tone_color": STATUS_COLORS[tone], "tokens": model.tokens_text,
             "banner": banner, "banner_alert": banner_alert, "intel": intel, "intel_note": model.intel_note if intel or not model.intel else "",
             "columns": columns, "tps": tps, "extra": extra,
             "quota_reset": model.quota_plan.notice if model.quota_plan else "",
             "shared_reset": bool(model.quota_plan and model.quota_plan.shared),
+            "reset_announced": model.reset_announced,
             "forecast": forecast, "forecast_tone": forecast_tone,
             "forecast_color": hex_rgb(view.TONE_COLORS[forecast_tone]),
             "hints": hints, "bubbles": bubbles, "chart": chart_view(model.burn, now)}

@@ -150,8 +150,8 @@ class PlanReadingTests(unittest.TestCase):
         # Same numbers as an ordinary weekly meter: 93% left with 5d 2h to go.
         reset = NOW + 122 * 3600
         model = replace(card(WEEK), quota=(("5天2小时", 93, ""),), quota_resets=(reset,),
-                        quota_tones=("scheduled",))
-        ordinary = replace(model, quota_plan=None, quota_tones=("",))
+                        quota_tones=("scheduled",), reset_announced=True, announced_slots=(0,))
+        ordinary = replace(model, quota_plan=None, quota_tones=("",), reset_announced=False, announced_slots=())
         self.assertEqual(panel.field_top(model), panel.field_top(ordinary))
         for scale in (1, 1.25, 1.5, 2):
             with self.subTest(scale=scale), patch("time.time", return_value=NOW):
@@ -160,6 +160,7 @@ class PlanReadingTests(unittest.TestCase):
                 scene.meters[0].value = 93
                 words = render(scene, scale)
                 self.assertEqual(len(words["5天2小时"]), 1)
+                self.assertEqual(words["5天2小时"][0][1], panel.RESET_GOLD)
                 self.assertNotIn(model.quota_plan.notice, words)
                 self.assertNotIn("剩余", words)
                 self.assertIn(model.forecast, words)
@@ -176,20 +177,27 @@ class PlanReadingTests(unittest.TestCase):
                 mid = round(base + left * scale) + round(round((right - left) * scale) * panel.PACE_EVEN)
                 y = int(base + (panel.METER_TOP + panel.BAR_MID) * scale)
                 self.assertEqual(frame.getpixel((mid, y)), panel.TEXT)
-                self.assertEqual(frame.getpixel((mid - round(4 * scale), y)), panel.quota_shade("C", 0, 93, False))
+                self.assertEqual(frame.getpixel((mid - round(4 * scale), y)), panel.RESET_GOLD)
                 self.assertEqual(frame.getpixel((mid + round(4 * scale), y)), panel.SPARE)
                 gear = panel.gear_center(model, scene.field.value)
                 scene.step(1, gear, True, False)
                 self.assertIn(("settings",), scene.step(1.1, gear, False, False))
+                # Same text with an expired announcement must evict the gold cached header.
+                gold_header = scene.model.render_header(scale)
+                scene.set_model(ordinary, 2)
+                self.assertNotEqual(gold_header, scene.model.render_header(scale))
+                self.assertEqual(render(scene, scale)["5天2小时"][0][1], panel.MUTED_TEXT)
 
     def test_automatic_meter_keeps_low_balance_and_card_exceptions(self):
         base = card(WEEK)
         scene = panel.Scene()
         for tone, text in (("low", "低额度"), ("scheduled", "接近用尽")):
-            model = replace(base, quota=(("1小时", 4, text),), quota_tones=(tone,))
+            model = replace(base, quota=(("1小时", 4, text),), quota_tones=(tone,),
+                            reset_announced=True, announced_slots=(0,))
             scene.set_model(model, 1)
             words = render(scene, 1)
-            self.assertIn(text, words)
+            self.assertEqual(words[text][0][1], panel.CLAY)
+            self.assertEqual(words["1小时"][0][1], panel.RESET_GOLD)
             self.assertFalse(any(w.startswith(("宽裕", "超前")) for w in words))
         for item in (replace(base, provider="claude"), replace(base, quota_tags=("重置卡",))):
             scene.set_model(item, 2)

@@ -68,6 +68,36 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         self.assertIn("优先用 Codex", [text for _, _, text in self.tray.panel("codex").hints])
 
     @patch("time.time", return_value=NOW)
+    def test_official_gold_excludes_probabilities_expired_notices_and_other_providers(self, _clock):
+        self.tray.agents = []
+        self.tray.snapshots = {"codex": codex(), "claude": replace(codex(), provider="claude")}
+        live = reset_watch.ResetOutlook("source", "page", 99, 99, fetched_at=NOW, signal_at=NOW-120,
+                                        deadline=NOW+1800)
+        self.tray.reset_outlook = live
+        model = self.tray.panel("codex")
+        self.assertTrue(model.reset_announced)
+        self.assertEqual(model.announced_slots, (1,))  # The 5h window resets sooner, on its usual schedule.
+        native = mac_engine.panel_view(model, NOW)
+        self.assertEqual(native["color"], "#f1ce79")
+        self.assertNotEqual(native["columns"][0]["color"], "#f1ce79")
+        self.assertEqual(native["columns"][1]["color"], "#f1ce79")
+        self.assertFalse(self.tray.panel("claude").reset_announced)
+        self.tray.reset_outlook = replace(live, deadline=None)
+        undated = self.tray.panel("codex")
+        self.assertTrue(undated.reset_announced)
+        self.assertTrue(mac_engine.panel_view(undated, NOW)["reset_announced"])
+        self.assertEqual(undated.announced_slots, ())
+        self.assertIsNone(undated.quota_plan)
+        for change in (dict(signal_at=None), dict(banked=True), dict(fetched_at=NOW-reset_watch.STALE_SECONDS-1),
+                       dict(deadline=NOW), dict(last_reset_at=NOW-10)):
+            with self.subTest(change=change):
+                self.tray.reset_outlook = replace(live, **change)
+                regular = self.tray.panel("codex")
+                self.assertFalse(regular.reset_announced)
+                self.assertEqual(regular.announced_slots, ())
+                self.assertNotEqual(mac_engine.panel_view(regular, NOW)["color"], "#f1ce79")
+
+    @patch("time.time", return_value=NOW)
     def test_windows_reset_hint_requires_a_decision_and_keeps_the_aa_row(self, _clock):
         self.tray.compact_resets = True
         self.tray.agents = []

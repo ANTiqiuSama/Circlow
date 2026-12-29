@@ -18,7 +18,8 @@ struct PanelTop: View {
         let readings = PanelTop.readings(model)
         HStack(alignment: .top, spacing: Self.gap) {
             QuotaRing(columns: model.columns, grown: grown, size: Self.ring,
-                      showBalance: announcementTime != nil && model.columns.count == 1)
+                      showBalance: announcementTime != nil && model.columns.count == 1,
+                      announcementColor: model.resetAnnounced ? Color.hex(model.color) : nil)
             ForEach(readings) { reading in
                 ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
                               size: readings.count >= 3 ? 30 : 36, grown: grown,
@@ -71,6 +72,7 @@ struct QuotaRing: View {
     let grown: Bool
     var size: CGFloat = 82
     var showBalance = false
+    var announcementColor: Color?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -130,6 +132,9 @@ struct QuotaRing: View {
     private func ringColor(_ column: QuotaColumn) -> Color {
         let color = Color.hex(column.color, Palette.text2)
         if column.tone == "low" { return Palette.warning }
+        if let announcementColor, !["paid", "blocked", "muted"].contains(column.tone) {
+            return announcementColor
+        }
         return column.tone == "blocked" ? color.opacity(0.45) : color
     }
 

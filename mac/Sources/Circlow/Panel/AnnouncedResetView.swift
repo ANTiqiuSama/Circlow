@@ -8,6 +8,7 @@ struct AnnouncedResetView: View {
 
     var body: some View {
         let paired = model.columns.count == 2
+        let tint = Color.hex(model.color, Palette.positive)
         VStack(spacing: 11) {
             TimelineView(.periodic(from: .now, by: 10)) { context in
                 PanelTop(model: model, grown: grown, announcementTime: context.date.timeIntervalSince1970)
@@ -24,10 +25,10 @@ struct AnnouncedResetView: View {
                     .replacingOccurrences(of: "5h 限额 · ", with: "5h "))
             }
             .font(.system(size: 12, weight: .semibold).monospacedDigit())
-            .foregroundStyle(Palette.positive)
+            .foregroundStyle(tint)
             .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 31)
-            .background(Palette.positive.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Palette.positive.opacity(0.12), lineWidth: 0.5))
+            .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(tint.opacity(0.12), lineWidth: 0.5))
             .accessibilityElement(children: .combine)
         }
         .lineLimit(1).minimumScaleFactor(0.75)

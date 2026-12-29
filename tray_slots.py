@@ -16,7 +16,7 @@ except ImportError:   # macOS: the menu bar places its own items; nothing to reo
 import providers as provider_registry
 from quota_sources import save_cached_snapshots
 from tray_icons import make_display_icon
-from reset_watch import planning_deadline
+from reset_watch import automatic_announcement, planning_deadline
 
 log = logging.getLogger("Circlow")
 # Tray order is fixed (providers.TRAY_POSITIONS): Claude Code, Codex (GPT),
@@ -26,8 +26,7 @@ REORDER_MIN_SECONDS = 2          # after a drag, the order is right again within
 
 class IconSlots:
     """Needs from the tray: icons, slots, snapshots, performance, ui_lock,
-    letters, order_checked_at, hidden_slots, tooltip(), build_menu(),
-    reset_level()."""
+    letters, order_checked_at, hidden_slots, tooltip(), build_menu()."""
 
     def update_ui(self) -> None:
         save_cached_snapshots(self.snapshots)
@@ -130,9 +129,10 @@ class IconSlots:
             # POPUPCLOSE (HoverDetails.target_at), and freezing the icon while
             # its panel was open left it on a ring or an old countdown while
             # the panel showed live TPS.
+            now = time.time()
             image = make_display_icon(self.snapshots[provider], letter, self.performance["providers"][provider],
-                                      reset_hint=provider == "codex" and self.reset_level() == "high",
-                                      deadline=planning_deadline(self, provider, time.time()))
+                                      reset_hint=automatic_announcement(self, provider, now) is not None,
+                                      deadline=planning_deadline(self, provider, now))
             # Icon assignment always sends NIM_MODIFY, even for identical pixels.
             # Avoid needless Shell redraws; hover detail updates use a separate HWND.
             # A picture the Shell refused is sent again even when unchanged.

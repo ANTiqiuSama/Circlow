@@ -84,6 +84,7 @@ empty string, empty list and null.
                                     // the three best AA Intelligence Index scores among usable makers, one per maker
   "intel_note": "AA 智能",            // source (the panel shows a glyph, and "旧" after " · "), or status when scores are unavailable
   "quota_reset": "明天 08:00 前重置",  // an announced deadline replaces the generic notice
+  "reset_announced": true,          // live official automatic Codex reset, even before its time is known
   "shared_reset": false,            // true only if two windows share one deadline beside the source title
   "columns": [                      // quota windows, at most 3, then TPS
     {"label": "2 小时 10 分", "name": "每周", "reset_at": 1764667800.0, "window_seconds": 604800,

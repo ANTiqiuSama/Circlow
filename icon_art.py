@@ -17,7 +17,7 @@ One charcoal disc per source, the provider letter in the middle:
 Corner badges (only these three):
 * amber dot, top-right  - stale: the last read failed, the figures are older
                           (the hover panel names the time and the reason).
-* sky-blue dot, top-left - a global Codex reset looks likely.
+* gold ring and dot, top-left - an official Codex reset is pending.
 * d / h / m, top-right   - the unit of a waiting countdown (takes the corner,
                           so a waiting icon shows no stale dot).
 
@@ -271,18 +271,18 @@ def _pace_tick(draw: ImageDraw.ImageDraw, marker: float) -> None:
     draw.line(points, fill=IVORY, width=13)
 
 
-RESET_BLUE = (112, 182, 255, 255)   # "a global reset looks likely" badge
+RESET_GOLD = (241, 206, 121, 255)   # official Codex announcement
 
 
 def _reset_badge(canvas: Image.Image) -> None:
-    """Sky-blue dot at the top-left (opposite the stale dot), knocked out."""
+    """Gold dot at the top-left (opposite the stale dot), knocked out."""
     cx, cy, r, gap = 42, 42, 38, 14
     knock = Image.new("L", canvas.size, 0)
     ImageDraw.Draw(knock).ellipse((cx - r - gap, cy - r - gap, cx + r + gap, cy + r + gap), fill=255)
     alpha = canvas.getchannel("A")
     alpha.paste(0, (0, 0), knock)
     canvas.putalpha(alpha)
-    ImageDraw.Draw(canvas).ellipse((cx - r, cy - r, cx + r, cy + r), fill=_ink(RESET_BLUE))
+    ImageDraw.Draw(canvas).ellipse((cx - r, cy - r, cx + r, cy + r), fill=_ink(RESET_GOLD))
 
 
 @lru_cache(maxsize=128)
@@ -292,7 +292,8 @@ def quota_icon(remaining: float | None, letter: str, stale: bool = False, marker
     draw = ImageDraw.Draw(canvas)
     _disc(draw)
     value = None if remaining is None else max(0.0, min(100.0, remaining))
-    _ring(draw, value, _ink(window_shade(letter, 0, value, False)), _track())
+    shade = RESET_GOLD if reset_hint and letter == "C" else window_shade(letter, 0, value, False)
+    _ring(draw, value, _ink(shade), _track())
     if marker is not None and value is not None:
         _pace_tick(draw, marker)
 
@@ -365,6 +366,8 @@ def ring_icon(values: tuple, letter: str, stale: bool = False, marker: float | N
     outer = (0, 0, CANVAS - 1, CANVAS - 1)
     shades = colors or (POOL_SHADES if len(values) == 3 and letter in POOL_LETTERS
                         else WINDOW_SHADES.get(letter, (accent(letter), accent(letter))))
+    if reset_hint and letter == "C" and len(values) == 2:
+        shades = (RESET_GOLD, (224, 175, 88, 255))
     if len(values) == 3:
         _third_segments(draw, outer, values, shades)
     else:

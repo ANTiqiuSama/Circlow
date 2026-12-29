@@ -15,6 +15,7 @@ struct PanelModel: Equatable, JSONModel {
     var intelNote: String
     var quotaReset: String
     var sharedReset: Bool
+    var resetAnnounced: Bool
 
     /// Only an automatic Codex reset. A Claude card needs manual activation.
     var showsResetDuration: Bool {
@@ -47,6 +48,7 @@ struct PanelModel: Equatable, JSONModel {
         intelNote = j["intel_note"].string
         quotaReset = j["quota_reset"].string
         sharedReset = j["shared_reset"].bool
+        resetAnnounced = j["reset_announced"].bool
         columns = j["columns"].list()
         tps = j["tps"].model()
         extra = j["extra"].model()

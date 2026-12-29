@@ -620,6 +620,11 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         else:
             status, tone = "空闲", "idle"
         plan = reset_plan(snapshot, windows, deadline, now, self.history, state)
+        # A promise can arrive before its deadline is known. Only a window
+        # actually brought forward to that deadline gets a gold countdown.
+        announced = reset_watch.automatic_announcement(self, provider, now)
+        reset_slots = tuple(i for i, window in enumerate(windows)
+                            if announced and deadline and window[2] == deadline)
         # On Windows the top strip belongs to AA. Codex owns the deadline.
         banner, alert, codex = "", "", self.snapshots.get("codex")
         if not self.compact_resets and (plan is None or provider != "codex") and reset_watch.ENABLED and codex is not None:
@@ -668,7 +673,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                                       quota_resets=tuple(window[2] for window in windows),
                                       quota_minutes=tuple(window[3] for window in windows),
                                       plan_tokens=plan_tokens, quota_plan=plan,
-                                      quota_slots=slots,
+                                      quota_slots=slots, reset_announced=announced is not None,
+                                      announced_slots=reset_slots,
                                       quota_tags=tuple(reset_watch.deadline_tag(provider, window[2], deadline)
                                                        for window in windows))
 

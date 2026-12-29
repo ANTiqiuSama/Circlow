@@ -1,4 +1,4 @@
-﻿param([string]$DistPath = (Split-Path -Parent $PSScriptRoot))
+﻿param([string]$DistPath = (Split-Path -Parent $PSScriptRoot), [switch]$Portable)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -17,10 +17,15 @@ if ((Test-Path -LiteralPath (Join-Path $root '.git')) -and (Get-Command git -Err
     if ($revision) { $commit = $revision }
 }
 @{ commit = $commit; date = (Get-Date -Format 'yyyy-MM-dd HH:mm') } | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 $buildInfo
+# A CI runner's checkout path must not become the extraction directory on another PC.
+$runtimeArgs = @()
+if (-not $Portable) {
+    $runtimeArgs = @('--runtime-tmpdir', (Join-Path (Split-Path -Parent $PSScriptRoot) 'runtime-temp'))
+}
 python -X utf8 -m PyInstaller --noconfirm --onefile --windowed `
   --collect-binaries winpty --collect-data winpty --collect-data tzdata `
   --add-data "$claudeReceiver;." --add-data "$buildInfo;." --add-data "$appIcon;." --icon $appIcon `
-  --runtime-tmpdir (Join-Path (Split-Path -Parent $PSScriptRoot) 'runtime-temp') --name Circlow `
+  @runtimeArgs --name Circlow `
   --distpath $DistPath `
   --workpath work/pyinstaller `
   --specpath work `

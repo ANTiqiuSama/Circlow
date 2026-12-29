@@ -23,7 +23,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 from forecast import PACE_EVEN, pace_bar, pace_text, time_left_share
 from detail_card import MARGIN, MUTED_TEXT, SECONDARY_TEXT, SURFACE, TEXT, TRACK, _compose, _wrap, figure_font, ui_font
-from icon_art import AHEAD, AMBER, CLAY, PAID, POOL_SHADES, SPARE, UNIFORM_LETTERS, WINDOW_SHADES, accent, ring_color, window_shade
+from icon_art import AHEAD, AMBER, CLAY, PAID, POOL_SHADES, RESET_GOLD, SPARE, UNIFORM_LETTERS, WINDOW_SHADES, accent, ring_color, window_shade
 
 WIDTH = 420
 PAD = 18
@@ -162,6 +162,10 @@ class PanelModel:
     quota_slots: tuple = ()                      # per column: its colour's index (the pool's), else the column's own
     quota_tags: tuple = ()                       # per column: what its countdown runs to when not its reset ("重置卡")
 
+    # Keep the announcement separate from low-balance and pace indicators.
+    reset_announced: bool = False
+    announced_slots: tuple[int, ...] = ()
+
     def slot_of(self, column: int) -> int:
         return self.quota_slots[column] if column < len(self.quota_slots) else column
 
@@ -233,7 +237,7 @@ class PanelModel:
                       for slot, item in enumerate(self.quota[:MAX_COLUMNS])),
                 (self.banner, self.banner_alert, self.intel, self.intel_note),
                 (self.forecast, self.forecast_tone, self.quota_plan), self.today_label, chart_extra_for(self),
-                self.column_iq, self.tps_label, hint_height(self, scale))
+                self.reset_announced, self.announced_slots, self.column_iq, self.tps_label, hint_height(self, scale))
 
     @property
     def tokens_text(self) -> str:
@@ -1064,8 +1068,9 @@ class Scene:
                                            fill=CLAY if tone == "low" else shade)
                 continue
             reach = max(height, round(width * filled)) if drawn else 0
-            frame.alpha_composite(pace_sprite(width, height, middle, reach, quota_shade(model.letter, model.slot_of(slot), value, pooled(model))),
-                                  (left_px, top))
+            bar_color = (RESET_GOLD if slot in model.announced_slots else
+                         quota_shade(model.letter, model.slot_of(slot), value, pooled(model)))
+            frame.alpha_composite(pace_sprite(width, height, middle, reach, bar_color), (left_px, top))
             if drawn:
                 thick, rise = max(2, round(1.5 * scale)), round((BAR_MARK - BAR_H) / 2 * scale)
                 tick = left_px + middle - thick // 2
@@ -1097,7 +1102,7 @@ class Scene:
                           font=ui_font(max(1, round(SMALL_FONT * scale))), fill=MUTED_TEXT, anchor="lm")
         if model.status_tone == "live":
             p = (self.time % 1.8) / 1.8
-            blit(frame, faded(ring(round((4 + 7 * ease_out_cubic(p)) * scale), max(1, round(1.2 * scale)), model.letter),
+            blit(frame, faded(ring(round((4 + 7 * ease_out_cubic(p)) * scale), max(1, round(1.2 * scale)), model.letter, model.reset_announced),
                               0.8 * (1 - p) ** 1.6), at(PAD + 4), at(PAD + 9 + header_offset(model)))
         if not model.bubbles:
             top = field_top(model)
@@ -1350,11 +1355,12 @@ def caption(text: str, letter: str, max_width: int, expanded: bool, scale: float
 
 
 @lru_cache(maxsize=512)
-def ring(radius: int, stroke: int, letter: str) -> Image.Image:
+def ring(radius: int, stroke: int, letter: str, announced: bool = False) -> Image.Image:
     big = (radius + stroke + 1) * 2 * SUPERSAMPLE
     image = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     inset = SUPERSAMPLE * 1
-    ImageDraw.Draw(image).ellipse((inset, inset, big - inset - 1, big - inset - 1), outline=accent(letter), width=stroke * SUPERSAMPLE)
+    ImageDraw.Draw(image).ellipse((inset, inset, big - inset - 1, big - inset - 1),
+                                 outline=RESET_GOLD if announced else accent(letter), width=stroke * SUPERSAMPLE)
     return image.resize((big // SUPERSAMPLE, big // SUPERSAMPLE), Image.LANCZOS)
 
 
@@ -2125,10 +2131,11 @@ def background(header: tuple, field_px: int, scale: float) -> Image.Image:
 
 
 def _header_model(header: tuple) -> PanelModel:
-    letter, title, status, tone, _tokens, meters, (banner, alert, intel, note), forecast, daily, chart_padding, _iq, show_tps, hints = header
+    (letter, title, status, tone, _tokens, meters, (banner, alert, intel, note), forecast, daily,
+     chart_padding, announced, slots, _iq, show_tps, hints) = header
     return PanelModel("mimo" if daily else "" if show_tps else "gemini", letter, title, status, tuple((label, None, reset) for label, reset, *_ in meters), None, (),
                       tone, banner, forecast[0], forecast[1], banner_alert=alert, quota_plan=forecast[2],
-                      intel=intel, intel_note=note, chart_padding=chart_padding,
+                      intel=intel, intel_note=note, chart_padding=chart_padding, reset_announced=announced, announced_slots=slots,
                       quota_tones=tuple(column_tone for _, _, column_tone, _ in meters), hint_space=hints)
 
 
@@ -2254,7 +2261,8 @@ def pace_sprite(width: int, height: int, middle: int, reach: int, color: tuple) 
 @lru_cache(maxsize=12)
 def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     model = _header_model(header)
-    letter, title, status, tone, tokens, meters, (banner, alert, intel, note), _, daily, _padding, column_iq, show_tps, _hints = header
+    (letter, title, status, tone, tokens, meters, (banner, alert, intel, note), _, daily,
+     _padding, announced, slots, column_iq, show_tps, _hints) = header
     top = field_top(model)
     height = panel_height(model, field_h, scale)
     s = scale
@@ -2264,7 +2272,7 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
     color = accent(letter)
     right = WIDTH - PAD
     y = PAD + header_offset(model)
-    draw.ellipse((px(PAD), px(y + 5), px(PAD + 8), px(y + 13)), fill=color)
+    draw.ellipse((px(PAD), px(y + 5), px(PAD + 8), px(y + 13)), fill=RESET_GOLD if announced else color)
     pill = ui_font(px(11))
     width = draw.textlength(status, font=pill) / s + 18
     pill_right = gear_center(model, field_h)[0] - GEAR_HIT - 3
@@ -2302,7 +2310,8 @@ def _background(header: tuple, field_h: int, scale: float) -> Image.Image:
                             break
                     draw.text((px(left), px(pos)), value, font=face, fill=ink, anchor="lt")
             continue
-        draw.text((px(x + indent), px(y)), label, font=label_font, fill=MUTED_TEXT, anchor="lt")
+        ink = RESET_GOLD if slot_index in slots else MUTED_TEXT
+        draw.text((px(x + indent), px(y)), label, font=label_font, fill=ink, anchor="lt")
         if column_tone != "tps":
             if reset:
                 ink = {"active": accent(letter), "paid": PAID, "blocked": CLAY, "low": CLAY, "warning": CLAY}.get(column_tone, MUTED_TEXT)

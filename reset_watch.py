@@ -422,17 +422,24 @@ def deadline_tag(provider: str, reset: float | None, deadline: float | None) -> 
     return CARD_TAG if by_card(provider) and deadline and reset == deadline else ""
 
 
+def automatic_announcement(tray, provider: str, now: float) -> ResetOutlook | None:
+    """A live Codex reset promise, including one without a known time.
+    Never tint estimates, manual grants or notices awaiting confirmation."""
+    if not ENABLED or provider != "codex":
+        return None
+    outlook = getattr(tray, "reset_outlook", None)
+    if not announced(outlook, now) or outlook.banked or (outlook.deadline and outlook.deadline <= now):
+        return None
+    return outlook
+
+
 def planning_deadline(tray, provider: str, now: float) -> float | None:
     """Forecast against an announced automatic reset or Claude's dated reset
     card, never a probability or a grant without a date."""
     if by_card(provider):
         return card_deadline(tray, now)
-    if not ENABLED or provider != "codex":
-        return None
-    outlook = getattr(tray, "reset_outlook", None)
-    if (announced(outlook, now) and not outlook.banked and outlook.deadline and outlook.deadline > now):
-        return outlook.deadline
-    return None
+    outlook = automatic_announcement(tray, provider, now)
+    return outlook.deadline if outlook else None
 
 
 def badge(outlook: ResetOutlook | None, now: float) -> str:

@@ -10,6 +10,11 @@ on:
       - 'claude_status.ps1'
       - '.github/workflows/windows-tests.yml'
   workflow_dispatch:
+    inputs:
+      portable:
+        description: Build and check a portable Circlow.exe
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,4 +30,20 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
       - name: Run the same test suite as build.ps1
+        if: ${{ !inputs.portable }}
         run: python -X utf8 -m unittest discover -v -p "test_*.py"
+      - name: Test and build portable Windows app
+        if: inputs.portable
+        run: |
+          .\build.ps1 -Portable -DistPath .\outputs
+          $process = Start-Process .\outputs\Circlow.exe -ArgumentList '--check-runtime', 'work/runtime.json' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Runtime check failed' }
+          $report = Get-Content -Raw work/runtime.json | ConvertFrom-Json
+          if (-not ($report.frozen -and $report.base_library_exists -and $report.utf8_ok)) { throw 'Incomplete EXE' }
+          Get-FileHash outputs/Circlow.exe -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        if: inputs.portable
+        with:
+          name: Circlow-Windows-x64
+          path: outputs/Circlow.exe
+          if-no-files-found: error

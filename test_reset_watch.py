@@ -307,14 +307,25 @@ class TrayResetTests(unittest.TestCase):
         from icon_art import quota_icon
         self.assertNotEqual(quota_icon(40, "C").tobytes(), quota_icon(40, "C", reset_hint=True).tobytes())
 
+    def test_gold_single_and_split_codex_rings_keep_normal_cache_separate(self):
+        import icon_art
+        for values in ((80,), (90, 70)):
+            regular = icon_art.ring_icon(values, "C")
+            notice = icon_art.ring_icon(values, "C", reset_hint=True)
+            self.assertIn(icon_art.RESET_GOLD, [color for _, color in notice.getcolors(4096)])
+            self.assertNotIn(icon_art.RESET_GOLD, [color for _, color in regular.getcolors(4096)])
+            # Check the arc itself, outside the top-left badge.
+            self.assertNotEqual(regular.getpixel((60, 32)), notice.getpixel((60, 32)))
+            self.assertIs(regular, icon_art.ring_icon(values, "C"))
+
     def test_reset_badge_is_preserved_while_showing_tps(self):
-        from icon_art import RESET_BLUE
+        from icon_art import RESET_GOLD
         from tray_app import make_display_icon
         performance = {"active_sessions": 1, "display_tps": 50.0}
         normal = make_display_icon(SimpleNamespace(), "C", performance)
         alert = make_display_icon(SimpleNamespace(), "C", performance, reset_hint=True)
         self.assertFalse(normal.tobytes() == alert.tobytes(), "TPS state lost the reset badge")
-        self.assertEqual(alert.getpixel((10, 10))[:3], RESET_BLUE[:3])
+        self.assertEqual(alert.getpixel((10, 10))[:3], RESET_GOLD[:3])
 
 
 class QuotaResetNoticeTests(unittest.TestCase):
