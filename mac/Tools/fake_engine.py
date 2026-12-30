@@ -244,7 +244,7 @@ class Fake:
                 {"label": "购买额度", "value": "58.9", "unit": "K", "fraction": 0.4, "note": "按量付费",
                  "color": "#7ec9a6", "tone": "paid"},
             ]
-            model["tps"] = {"label": "TPS", "value": "41.2", "unit": "tok/s", "note": "本机 5.1"}
+            model["tps"] = {"label": "TPS", "value": "41.2", "unit": "tok/s", "note": "本机 5.1", "delay": ""}
             model["forecast"] = "按当前速度可用到重置"
             model["forecast_tone"] = "ok"
             model["forecast_color"] = "#9fd6a8"
@@ -258,7 +258,7 @@ class Fake:
                 {"label": "5 小时", "value": f"{r['five']:.0f}", "unit": "%", "fraction": r["five"] / 100, "color": COLORS[key]},
                 {"label": "每周", "value": f"{r['week']:.0f}", "unit": "%", "fraction": r["week"] / 100, "color": "#d9917a"},
             ]
-            model["tps"] = {"label": "TPS", "value": "0.0", "unit": "tok/s"}
+            model["tps"] = {"label": "TPS", "value": "139.0", "unit": "tok/s", "delay": "首字 1.1 秒"}
         elif key == "gemini":
             model["columns"] = [
                 {"label": "Claude/GPT · 5 小时", "value": "100", "unit": "%", "fraction": 1.0, "color": "#94a2f0"},

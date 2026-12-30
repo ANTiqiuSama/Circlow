@@ -89,7 +89,8 @@ class PanelTest(unittest.TestCase):
         self.assertEqual((first["label"], first["value"], first["unit"], first["fraction"]), ("2小时", "62", "%", 0.62))
         self.assertEqual((second["value"], second["fraction"]), ("—", None))
         self.assertTrue(first["color"].startswith("#"))
-        self.assertEqual(view["tps"], {"label": "总 TPS", "value": "41.2", "unit": "tok/s", "note": "本机 5.1"})
+        self.assertEqual(view["tps"], {"label": "总 TPS", "value": "41.2", "unit": "tok/s", "note": "本机 5.1", "delay": ""})
+        self.assertEqual(mac_engine.panel_view(self.model(tps_note="首字 1.1 秒"), 1000.0)["tps"]["delay"], "首字 1.1 秒")
         self.assertEqual(view["tone_color"], mac_engine.STATUS_COLORS["live"])
         self.assertIn("$", view["tokens"])
 

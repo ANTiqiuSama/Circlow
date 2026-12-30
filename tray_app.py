@@ -71,7 +71,7 @@ from tray_icons import (  # noqa: F401  (re-exported for callers and tests)
     EXHAUSTED_REMAINING, ERROR_PREFIX_RE, PACED_PROVIDERS, _rounded, countdown_value, exhaustion_text, exhaustion_threshold,
     icon_windows, locked_slots, make_display_icon, make_provider_icon, make_tps_icon, pace_marker, quota_exhausted,
     stale_note, usable_again_at)
-from tps_sources import PERFORMANCE_PATH, TpsMonitor, performance_signature, save_performance
+from tps_sources import PERFORMANCE_PATH, TpsMonitor, first_output_text, performance_signature, save_performance
 import pricing
 import record_safety
 import usage_ledger
@@ -668,6 +668,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                                       quota_tones=tuple(tones), quota_figures=tuple(figures), column_iq=column_iq,
                                       hints=hints,
                                       local_tps=self.local_tps(provider, data),
+                                      tps_note=first_output_text(data.get("first_output_seconds")),
                                       today_tokens=data.get("today_tokens"), today_cost=data.get("today_cost"),
                                       quota_names=tuple(window[0] for window in windows),
                                       quota_resets=tuple(window[2] for window in windows),
@@ -848,7 +849,9 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             return "TPS：等待完整流式计数" if provider == "codex" else "TPS：客户端未提供原生数值"
         basis = "、".join(data.get("basis") or [])
         sample = datetime.fromtimestamp(data["last_sample_at"]).strftime("%H:%M:%S") if data.get("last_sample_at") else "未知"
-        return f"最近生成 TPS：{value:.1f} tok/s（{sample}）\n来源：{basis}"
+        delay = data.get("first_output_seconds")
+        wait = "" if delay is None else f"首字延迟：{delay:.1f} 秒（近期中位数，不计入 TPS）\n"
+        return f"最近生成 TPS：{value:.1f} tok/s（{sample}）\n{wait}来源：{basis}"
 
     def output_rate_line(self, provider: str) -> str:
         data = self.performance["providers"][provider]

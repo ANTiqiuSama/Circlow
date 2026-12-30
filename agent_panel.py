@@ -165,6 +165,7 @@ class PanelModel:
     # Keep the announcement separate from low-balance and pace indicators.
     reset_announced: bool = False
     announced_slots: tuple[int, ...] = ()
+    tps_note: str = ""                           # under the TPS figure: the wait it leaves out ("首字 1.1 秒")
 
     def slot_of(self, column: int) -> int:
         return self.quota_slots[column] if column < len(self.quota_slots) else column
@@ -1100,6 +1101,9 @@ class Scene:
                 # second line when both round to the same displayed rate.
                 draw.text((at(x), at(meter_top + BAR_MID)), f"本机 {model.local_tps:.0f}",
                           font=ui_font(max(1, round(SMALL_FONT * scale))), fill=MUTED_TEXT, anchor="lm")
+            if model.tps_note:       # level with the notes under the bars, below "本机"
+                draw.text((at(x), at(meter_top + RESET_Y)), model.tps_note,
+                          font=ui_font(max(1, round(SMALL_FONT * scale))), fill=MUTED_TEXT, anchor="lt")
         if model.status_tone == "live":
             p = (self.time % 1.8) / 1.8
             blit(frame, faded(ring(round((4 + 7 * ease_out_cubic(p)) * scale), max(1, round(1.2 * scale)), model.letter, model.reset_announced),

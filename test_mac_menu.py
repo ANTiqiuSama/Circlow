@@ -31,6 +31,9 @@ class MacMenuTests(unittest.TestCase):
         self.assertIn("每周 · 剩余 12%", model["quota"][1])
         self.assertIn("剩余 12%", model["summary"])
         self.assertEqual(model["speed"], "生成 TPS 82.2")
+        waited = mac_menu.menu_model("codex", snap, {"active_sessions": 0, "display_tps": 82.25, "first_output_seconds": 1.12},
+                                     "下次刷新约 5 分钟后", now=1000)
+        self.assertEqual(waited["speed"], "最近 TPS 82.2 · 首字 1.1 秒")
         self.assertEqual(mac_menu.status_image(snap, "C", {}).size, (64, 64))
 
     def test_compact_heading_uses_the_same_visible_periods_as_the_card(self):

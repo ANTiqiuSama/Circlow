@@ -257,7 +257,7 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
         total = f"{float(model.tps or 0.0):.1f}"
         local = f"{model.local_tps:.1f}" if model.local_tps is not None else ""
         tps = {"label": model.tps_label, "value": total, "unit": "tok/s",
-               "note": f"本机 {local}" if local and local != total else ""}
+               "note": f"本机 {local}" if local and local != total else "", "delay": model.tps_note}
     extra = None
     if model.provider == "mimo" and model.today_figure is not None:
         number, unit = agent_panel.compact_usage(model.today_figure)

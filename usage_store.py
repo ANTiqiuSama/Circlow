@@ -138,7 +138,8 @@ def _replies(rows: Any, make: Callable) -> Iterable[Any]:
                 continue
             time.localtime(reply.ended_at)
             if any(isinstance(v, bool) or not math.isfinite(v) or v < 0
-                   for v in (reply.ended_at, reply.generation_seconds, reply.native_tps) if v is not None):
+                   for v in (reply.ended_at, reply.generation_seconds, reply.native_tps,
+                             getattr(reply, "first_output_seconds", None)) if v is not None):
                 continue
             if any(_count(v) != v for v in (reply.output_tokens, reply.input_tokens, reply.cached_tokens) if v is not None):
                 continue

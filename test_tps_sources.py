@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tps_sources import JsonlReader, Observation, TpsMonitor, key, logged_model, proto_fields
+from tps_sources import JsonlReader, Observation, TpsMonitor, first_output_text, key, logged_model, proto_fields
 
 
 def vint(value):
@@ -529,26 +529,93 @@ class ClaudeStreamTests(unittest.TestCase):
         self.monitor._claude_record({"type": "api-request", "id": ident, "timestamp": at,
                                      "params": {"model": "claude-opus-5-5"}}, "s", self.now, stream)
 
-    def line(self, stream, mid, ref, at, output, stop=None):
-        message = {"id": mid, "model": "claude-opus-5-5", "stop_reason": stop, "usage": {"output_tokens": output}}
-        self.monitor._claude_record({"type": "assistant", "requestRef": ref, "timestamp": at, "message": message},
-                                    "s", self.now, stream)
+    def line(self, stream, mid, ref, at, output, stop=None, kind="thinking", spent=None, block=0, now=None):
+        """One block of a reply; `spent`: the milliseconds the client measured for it."""
+        message = {"id": mid, "model": "claude-opus-5-5", "stop_reason": stop, "usage": {"output_tokens": output},
+                   "content": [{"type": kind}]}
+        record = {"type": "assistant", "requestRef": ref, "timestamp": at, "message": message, "apiBlockIndex": block}
+        if spent is not None:
+            record["thinkingDurationMs" if kind == "thinking" else "toolInputStreamMs"] = spent
+        self.monitor._claude_record(record, "s", now or self.now, stream)
+
+    def result(self, stream, at, now=None):
+        self.monitor._claude_record({"type": "user", "timestamp": at, "message": {"content": [{"type": "tool_result"}]}},
+                                    "s", now or self.now, stream)
 
     def test_sub_agent_lines_do_not_settle_the_sessions_reply(self):
         t = self.now - 60
         self.request("s", "r1", t)
         self.request("agent-a", "r2", t + 1)
-        self.line("s", "m1", "r1", t + 5, 40)                    # thinking block: count so far
-        self.line("agent-a", "m2", "r2", t + 6, 300)             # the sub-agent writes in between
-        self.line("s", "m1", "r1", t + 10, 1000, "tool_use")      # the session's reply goes on
-        self.line("agent-a", "m2", "r2", t + 11, 500, "end_turn")
+        self.line("s", "m1", "r1", t + 5, 40, spent=3000)        # thinking block: count so far
+        self.line("agent-a", "m2", "r2", t + 6, 300, spent=3000)  # the sub-agent writes in between
+        self.line("s", "m1", "r1", t + 10, 1000, "tool_use", "tool_use", 900, 1)     # the session's reply goes on
+        self.line("agent-a", "m2", "r2", t + 11, 500, "end_turn", "text", block=1)
         self.monitor._claude_flush(self.now)
         self.monitor._claude_record({"type": "user", "timestamp": t + 12, "message": {}}, "s", self.now, "s")
         events = {e.identity: e for e in self.monitor.events}
         session, agent = events[key("claude", "m1")], events[key("claude", "m2")]
-        self.assertEqual((session.output_tokens, session.native_tps, session.stream), (1000, 100.0, ""))
-        self.assertEqual((agent.output_tokens, agent.native_tps, agent.stream, agent.turn_end), (500, 50.0, "agent-a", True))
+        self.assertEqual((session.output_tokens, session.native_tps, session.stream), (1000, 125.0, ""))      # from t + 2 to t + 10
+        self.assertEqual((agent.output_tokens, agent.native_tps, agent.stream, agent.turn_end), (500, 62.5, "agent-a", True))
+        self.assertAlmostEqual(session.first_output_seconds, 2.0, places=3)
         self.assertEqual(len(self.monitor.events), 2)
+
+    def test_tool_results_between_blocks_do_not_end_the_reply_early(self):
+        # As Claude Code writes it: tools run while the reply still streams,
+        # and every block carries the final count.
+        t = self.now - 30
+        self.request("s", "r1", t)
+        self.line("s", "m1", "r1", t + 3, 1200, "tool_use", spent=2000)
+        self.line("s", "m1", "r1", t + 4, 1200, "tool_use", "tool_use", 800, 1)
+        self.result("s", t + 4.1)
+        self.monitor._claude_record({"type": "user", "isMeta": True, "timestamp": t + 4.2, "message": {"content": "[Image: …]"}},
+                                    "s", self.now, "s")
+        self.monitor._claude_flush(self.now + 0.5)
+        self.assertEqual(len(self.monitor.events), 0)             # the write may have been read in halves
+        self.line("s", "m1", "r1", t + 11, 1200, "tool_use", "tool_use", 6900, 2, now=self.now + 1)
+        self.result("s", t + 11.2, now=self.now + 1)
+        self.monitor._claude_flush(self.now + 2)
+        self.assertEqual(len(self.monitor.events), 0)
+        self.monitor._claude_flush(self.now + 2.6)                # quiet: settled without waiting for the next reply
+        self.assertEqual([(e.output_tokens, e.native_tps, round(e.first_output_seconds, 3)) for e in self.monitor.events],
+                         [(1200, 120.0, 1.0)])                    # t + 1 to t + 11, not to t + 4
+
+    def test_the_next_reply_settles_one_that_ended_on_a_tool_result(self):
+        t = self.now - 30                                         # reading back a finished history
+        for index, start in enumerate((t, t + 10)):
+            self.request("s", f"r{index}", start)
+            self.line("s", f"m{index}", f"r{index}", start + 2, 400, "tool_use", spent=1000)
+            self.line("s", f"m{index}", f"r{index}", start + 5, 400, "tool_use", "tool_use", 3000, 1)
+            self.result("s", start + 6)
+        self.assertEqual([e.native_tps for e in self.monitor.events], [100.0])
+
+    def test_a_reply_that_opens_with_a_tool_call_uses_its_streaming_time(self):
+        t = self.now - 20
+        self.request("s", "r1", t)
+        self.line("s", "m1", "r1", t + 5, 600, "end_turn", "tool_use", 4000)
+        self.monitor._claude_flush(self.now)
+        event = self.monitor.events[0]
+        self.assertEqual((event.native_tps, round(event.first_output_seconds, 3)), (150.0, 1.0))
+        self.assertIn("不含首字延迟", event.basis)
+
+    def test_replies_without_a_first_output_time_count_tokens_only(self):
+        t = self.now - 40
+        cases = {"text": dict(kind="text"), "old": dict(), "late": dict(spent=500, block=1), "early": dict(spent=9000),
+                 "bad": dict(spent="x")}
+        for index, (name, block) in enumerate(cases.items()):
+            self.request("s", name, t + index)
+            self.line("s", name, name, t + index + 5, 600, "end_turn", **block)
+            self.monitor._claude_flush(self.now)
+        self.assertEqual([(e.output_tokens, e.native_tps, e.generation_seconds, e.first_output_seconds) for e in self.monitor.events],
+                         [(600, None, None, None)] * len(cases))  # "early": it would begin before its request
+        self.assertIsNone(self.monitor.snapshot(self.now)["providers"]["claude"]["first_output_seconds"])
+
+    def test_the_first_output_wait_is_the_median_of_recent_replies(self):
+        for index, wait in enumerate((1.0, 9.0, 1.2)):
+            self.monitor.add(Observation(f"o{index}", "Claude Code", "s", "claude", "claude-opus-5-6", self.now - 9 + index, 500, 4.0,
+                                         "b", True, 125.0, turn_end=True, first_output_seconds=wait), self.now)
+        providers = self.monitor.snapshot(self.now)["providers"]
+        self.assertEqual((providers["claude"]["first_output_seconds"], providers["codex"]["first_output_seconds"]), (1.2, None))
+        self.assertEqual((first_output_text(1.2), first_output_text(None)), ("首字 1.2 秒", ""))
 
     def observe(self, ident, stream, ended, tokens, seconds, session="s", turn_end=False):
         self.monitor.add(Observation(ident, "Claude Code", session, "claude", "claude-opus-5-5", ended, tokens, seconds,

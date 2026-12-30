@@ -60,7 +60,7 @@ A Windows system-tray and macOS menu bar monitor for local AI quota and token-us
 | C | Codex | 本机 Codex App Server 的 `account/rateLimits/read` | 本地会话的真实输出 token 计数，以及关联的客户端流式时间 | 按账号响应展示一个或两个额度窗口；统计依赖本地日志格式 |
 | X | Grok CLI | 临时 CLI 会话执行 `/usage`，解析 `Weekly limit` 与重置时间 | 直接读取客户端原生 `tokens_per_sec` 和输出计数 | 需要对应 CLI 已安装、已登录；终端输出格式变化会影响解析 |
 | G | Gemini / Antigravity | `agy --print /usage --output-format json`，读取全部额度池（Argon、Claude/GPT、Gemini），外圈显示剩余最少的两个池 | 读取 Antigravity 桌面端或 CLI 本地记录中的输出计数，按模型回复步骤的创建至完成时间计算 TPS（含首字延迟） | 客户端不提供原生 TPS；`agy` 不能直接替换成任意名为 Gemini 的 CLI |
-| A | Claude Code | 使用 status line 和同账号的有效额度缓存，必要时单次查询 `/usage` | 本地 `api-request` 与 `requestRef` 关联真实输出计数，计算每次 API 请求的端到端 TPS | 需要支持额度窗口的订阅账号；未记录请求开始时间的旧会话只统计输出计数 |
+| A | Claude Code | 使用 status line 和同账号的有效额度缓存，必要时单次查询 `/usage` | 本地会话的真实输出 token 计数，除以首个输出开始至输出完成的流式时间；首字延迟单独显示 | 需要支持额度窗口的订阅账号；以正文开头的回复和旧版会话没有记录开始输出的时刻，只统计输出计数 |
 | M | Xiaomi MiMo Token Plan，可选 | 控制台 `/api/v1/tokenPlan/usage`、`/detail`（需登录一次）；或手动 `mimo.json` | 读取 Codex / Claude Code / MiMo Code 本地记录中 `mimo-*` 模型的输入、缓存与输出 token，按价格表换算 Credits | 控制台接口非公开，返回格式依据前端推断，尚缺真实账号验收 |
 
 额度、输出计数和生成速率来自不同信号。能读到额度，不代表同一来源也提供生成 TPS；没有近期记录也不能证明没有使用。
@@ -255,7 +255,7 @@ $env:CODEX_QUOTA_PROVIDERS = 'codex,grok,gemini'
 
 结束时间取客户端日志中最后一个输出项完成的时刻；缺少该日志时退回计数记录的写入时间。少于 16 个 token 或不足 0.3 秒的回复不计算。输出计数可包含思考及工具调用输出。它按完成时取得的计数结算，不使用字符长度、近似分词器或请求整体耗时代替。
 
-所有带流式时长的来源（Codex、MiMo、Gemini），显示值是最近 90 秒内同一来源各次回复按 token 加权的速率（输出 token 总数 ÷ 流式时间总和），避免短小的工具调用回复让数字大幅跳动；只有一次回复时即为该次的值。该值属于最近完成的样本，不是逐 token 更新的服务端瞬时速度。样本超过 5 分钟后失效；缺少完整样本时保留额度显示。一次生成结束后，活动状态约保留 3 秒。
+所有带流式时长的来源（Codex、Claude Code、MiMo、Gemini），显示值是最近 90 秒内同一来源各次回复按 token 加权的速率（输出 token 总数 ÷ 流式时间总和），避免短小的工具调用回复让数字大幅跳动；只有一次回复时即为该次的值。该值属于最近完成的样本，不是逐 token 更新的服务端瞬时速度。样本超过 5 分钟后失效；缺少完整样本时保留额度显示。一次生成结束后，活动状态约保留 3 秒。
 
 **Xiaomi MiMo** 按调用它的客户端分别取值，详情中注明依据：
 
@@ -263,7 +263,7 @@ $env:CODEX_QUOTA_PROVIDERS = 'codex,grok,gemini'
 | --- | --- | --- |
 | MiMo Code | 真实输出 token 数（含思考）÷ 该消息首个输出开始至最后输出结束（思考/文本片段的 `time.start/end`，工具调用以参数流结束为止） | 不含首字延迟和工具执行时间；最接近生成 TPS。生成中的消息会点亮 M 图标 |
 | Codex（模型提供方指向 MiMo） | 与 Codex 相同：真实输出 token 数 ÷ 首个输出项至计数完成的流式时间 | 客户端直连 MiMo 接口，流式时间可用 |
-| Claude Code（`ANTHROPIC_BASE_URL` 指向 MiMo） | 真实输出 token 数 ÷ 请求发出（上一条用户/工具结果记录）至回复结束 | 记录中没有流式时间，只能算**端到端速率**，包含首字延迟，数值偏低；标注“含首字延迟” |
+| Claude Code（`ANTHROPIC_BASE_URL` 指向 MiMo） | 与下文 Claude Code 相同；记录中没有流式时间时，改用真实输出 token 数 ÷ 请求发出至回复结束 | 后一种是**端到端速率**，包含首字延迟，数值偏低；标注“含首字延迟” |
 
 **Gemini / Antigravity** 从本地会话数据库（`~/.gemini/antigravity*/conversations/*.db`）读取每次生成的输出 token（正文 + 思考），用对应模型回复步骤（step_type 15）从创建到完成的时间计算：
 
@@ -279,7 +279,17 @@ Antigravity 有多个独立额度池。程序把 `/usage` 中的桶按模型家�
 
 Gemini 气泡的任务名来自会话数据库中用户消息步骤（step_type 14）的文字，桌面端还会读取 `~/.gemini/antigravity/brain/<会话>/task.md` 的标题；若客户端版本的步骤编号不同，可用 `CODEX_QUOTA_AGY_USER_STEPS=14,…` 指定。`--check-gemini-tps` 的 `user_steps`、`step_columns` 只报告字数与列名，便于核对。经 Codex 桥接使用 Gemini 时，同样采用 Codex 客户端的流式统计。
 
-**Claude Code** 用 `api-request.id` 与回复的 `requestRef` 逐请求关联，计算真实输出 token 数 ÷ API 请求记录至最后输出记录的时间。它包含首字延迟，界面标注为 API 端到端速率；工具执行与用户等待不计入下一次请求时长。同一消息的内容块合并去重，最近多个回复按 token 加权。没有匹配时间字段时保留未知，避免用整个任务耗时代替生成时间。
+**Claude Code** 与 Codex 使用相同口径，不含首字延迟：
+
+```text
+Claude TPS = 真实输出 token 数 / 首个输出开始至最后一个输出块完成的时间
+```
+
+会话记录为每个思考块写有 `thinkingDurationMs`，为每个工具调用写有 `toolInputStreamMs`；首个输出块（`apiBlockIndex` 为 0）的完成时刻减去它的耗时，就是开始输出的时刻。以正文开头的回复没有这个字段，约占 5%，只计输出数，不参与测速。这些字段来自客户端的本地记录格式，官方没有说明；字段缺失时不估算，也不改用请求整体耗时。
+
+**首字延迟**是请求发出（`api-request.id` 与回复的 `requestRef` 逐请求关联）至开始输出的时间，取近期回复的中位数单独显示，不计入 TPS。
+
+Claude Code 会在输出过程中执行工具，工具结果可能夹在同一条回复的内容块之间，整条回复结束后才一起写入记录。遇到工具结果时不立即结算，等这条回复的记录写完再计算，否则结束时间偏早、速率偏高。同一消息的内容块合并去重，最近多个回复按 token 加权。
 
 ### 最近 60 秒输出速率
 
@@ -289,7 +299,7 @@ Gemini 气泡的任务名来自会话数据库中用户消息步骤（step_type 
 
 这是窗口平均吞吐，不能直接当作单个请求的生成 TPS。统计不计输入和缓存 token，也不重复加入已包含在输出总数中的思考 token。
 
-同一 Claude Code 消息的分块记录按消息 ID 合并计数，完成、出现后续消息或静默达到阈值后结算。现有 Codex Gemini 桥接路径做一对一去重。未知模型可能归入“其他模型”，不保证每种第三方桥接记录都能自动识别。
+同一 Claude Code 消息的分块记录按消息 ID 合并计数，完成、出现后续消息或静默达到阈值后结算；工具结果不算后续消息。现有 Codex Gemini 桥接路径做一对一去重。未知模型可能归入“其他模型”，不保证每种第三方桥接记录都能自动识别。
 
 TPS 观察器每秒读取已有本地信号，本身不发送模型生成请求。额度查询会启动对应 CLI 或 App Server，并由客户端处理网络访问和登录状态。
 

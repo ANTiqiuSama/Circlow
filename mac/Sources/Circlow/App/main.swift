@@ -27,13 +27,13 @@ private func quotaPlanSmoke() -> Bool {
                                "plan_label": "明天 08:00 前重置", "estimate": "重置时约剩 35%",
                                "plan_hint": "周额度 · 官方预告 明天 08:00 前重置", "estimate_short": "届时约剩 35%"]
     let panel = PanelModel(JSON(any: ["columns": [short, week], "quota_reset": "明天 08:00 前重置",
-                                      "tps": ["label": "TPS", "value": "70"]]))
+                                      "tps": ["label": "TPS", "value": "70", "delay": "首字 1.1 秒"]]))
     let columns = PanelTop.readings(panel).map(\.column)
     guard !panel.sharedReset, columns.map(\.planLabel) == ["5h · 23:50 重置", panel.quotaReset],
           columns.last?.planHint.contains("官方预告") == true,
           columns.map(\.estimateShort) == ["约 23:41 用完", "届时约剩 35%"],
           columns.map(\.estimate) == ["预计 23:41 用完", "重置时约剩 35%"],
-          columns.map(\.estimateFirst) == [true, false], PanelTop.spareTPS(panel) != nil,
+          columns.map(\.estimateFirst) == [true, false], PanelTop.spareTPS(panel)?.delay == "首字 1.1 秒",
           QuotaRing.focus(columns, now: 1000)?.resetAt == 1500 else { return false }
     let both = PanelModel(JSON(any: ["columns": [["plan_label": "5h"], ["plan_label": "每周"]],
                                      "quota_reset": "23:50 前重置", "shared_reset": true]))

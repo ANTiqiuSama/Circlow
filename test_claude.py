@@ -539,15 +539,16 @@ class TranscriptTests(unittest.TestCase):
         now = time.time()
         self.monitor.poll(now)
         reply = self.assistant('msg-measured', 500, now - 1, stop='end_turn', model='claude-opus-5-5')
-        reply['requestRef'] = 'request-2'
+        reply['message']['content'] = [{'type': 'thinking', 'thinking': ''}]
+        reply.update(requestRef='request-2', apiBlockIndex=0, thinkingDurationMs=4000)
         self.write({'type':'user', 'timestamp': now - 60, 'message':{}},
                    {'type':'api-request', 'id':'request-2', 'timestamp':now - 6, 'params':{'model':'claude-opus-5-5'}},
                    reply, reply)
         value = self.monitor.poll(now)['providers']['claude']
-        self.assertEqual(value['display_tps'], 100.0)
+        self.assertEqual(value['display_tps'], 125.0)             # 4 s of output; the 1 s before it is the wait
+        self.assertEqual(value['first_output_seconds'], 1.0)
         self.assertEqual(value['output_tokens_60'], 500)
-        self.assertIn('本次 API 请求', value['display_basis'])
-        self.assertIn('含首字延迟', value['display_basis'])
+        self.assertIn('不含首字延迟', value['display_basis'])
 
     def test_completed_reply_replay_does_not_leave_a_generating_session(self):
         now = time.time()

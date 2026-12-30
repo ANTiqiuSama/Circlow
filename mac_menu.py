@@ -45,7 +45,7 @@ from agent_panel import compact_usage
 from forecast import reset_distance
 from quota_sources import QuotaSnapshot, collect, load_cached_snapshots, mimo_snapshot, mimo_tracker, placeholder, save_cached_snapshots
 from refresh_scheduler import RefreshScheduler
-from tps_sources import TpsMonitor, save_performance
+from tps_sources import TpsMonitor, first_output_text, save_performance
 from quota_windows import percent_number, window_tones, planned_reset
 from reset_watch import by_card, planning_deadline
 from tray_icons import locked_slots, make_display_icon, quota_depleted, reset_clock, stale_note, used_up_until
@@ -128,6 +128,8 @@ def menu_model(provider: str, snapshot: QuotaSnapshot, performance: dict, refres
     speed = ("" if provider == "gemini" else
              f"生成 TPS {float(tps):.1f}" if active and tps is not None else
              f"最近 TPS {float(tps):.1f}" if tps is not None else "TPS 暂无样本")
+    if speed and tps is not None:
+        speed = " · ".join(filter(None, (speed, first_output_text(performance.get("first_output_seconds")))))
     updated = (datetime.fromtimestamp(snapshot.updated_at).astimezone().strftime("%m-%d %H:%M")
                if snapshot.updated_at else "尚未读取")
     summary = f"{snapshot.label} · " + (f"剩余 {percent_number(snapshot.display_remaining)}%" if snapshot.display_remaining is not None else "额度未知")

@@ -24,6 +24,8 @@ struct PanelChartView: View {
     let chart: PanelChart?
     /// Small figures on the top line, left to right.
     let stats: [String]
+    /// The wait for the first output, before those figures when the line has room for it.
+    var delay = ""
     /// When the panel came up: the view widens from then on.
     var opened: Date = .distantPast
     /// The well's inner width (the legend wraps to it).
@@ -267,6 +269,10 @@ struct PanelChartView: View {
         // The row's gaps (8 between items, at least 6 of spacer) on top of
         // the measured widths, and a little slack for rounding.
         let showTag = tag != nil && firstRowEnd + tagWidth + statsWidth + 12 <= width
+        let delayText = delay.isEmpty || statsText.isEmpty ? delay : delay + " · "
+        let delayWidth = delayText.isEmpty ? 0 : Burn.measure(delayText, size: 11, digits: true)
+        let showDelay = firstRowEnd + (showTag ? tagWidth : 0) + statsWidth + delayWidth + 12 <= width
+        let figures = (showDelay ? delayText : "") + statsText
         let rows = (legend.map(\.row).max() ?? -1) + 1
         return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -278,8 +284,8 @@ struct PanelChartView: View {
                         .foregroundStyle(tag.color.map { Color.hex($0) } ?? Palette.text3)
                         .lineLimit(1)
                 }
-                if !statsText.isEmpty {
-                    Text(statsText)
+                if !figures.isEmpty {
+                    Text(figures)
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(Palette.text2)
                         .lineLimit(1)

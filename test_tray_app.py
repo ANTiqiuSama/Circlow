@@ -505,6 +505,9 @@ class HoverTests(unittest.TestCase):
                          "来源：", "重置时间：", "距离重置：", "更新时间："):
             self.assertIn(expected, text)
         self.assertGreater(len(text), 127)
+        self.assertNotIn("首字延迟", text)
+        tray.performance["providers"]["codex"]["first_output_seconds"] = 1.12
+        self.assertIn("首字延迟：1.1 秒", tray.hover_text("codex"))
 
 
 class FeatureIntegrationTests(unittest.TestCase):

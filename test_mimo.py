@@ -654,6 +654,16 @@ class MimoTpsTests(unittest.TestCase):
         self.assertEqual(item.native_tps, 50.0)
         self.assertIn("含首字延迟", item.basis)
 
+    def test_claude_code_routed_to_mimo_prefers_its_streaming_time(self):
+        self.monitor._claude_record({"type": "user", "timestamp": self.now - 11, "message": {}}, "sess", self.now)
+        message = {"id": "m3", "model": "mimo-v2.6-pro", "stop_reason": "end_turn", "usage": {"output_tokens": 500},
+                   "content": [{"type": "thinking"}]}
+        self.monitor._claude_record({"type": "assistant", "timestamp": self.now - 1, "message": message, "apiBlockIndex": 0,
+                                     "thinkingDurationMs": 5000}, "sess", self.now)
+        self.monitor._claude_flush(self.now)
+        self.assertEqual(self.monitor.events[-1].native_tps, 100.0)
+        self.assertIn("不含首字延迟", self.monitor.events[-1].basis)
+
     def test_real_claude_models_still_have_no_invented_tps(self):
         self.monitor._claude_record({"type": "user", "timestamp": self.now - 11, "message": {}}, "sess", self.now)
         message = {"id": "m2", "model": "claude-opus-4", "stop_reason": "end_turn", "usage": {"output_tokens": 500}}

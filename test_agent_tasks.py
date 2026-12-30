@@ -424,6 +424,16 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(mine.header, replace(mine, local_tps=80.0).header)
         self.assertEqual((shared.tps_label, mine.tps_label), ("TPS", "总 TPS"))
         self.assertEqual(replace(mine, provider="gemini").tps_label, "")
+        # The wait for the first output has its own line below, so the two never overlap.
+        noted = replace(mine, tps_note="首字 1.1 秒")
+        scene = agent_panel.Scene()
+        scene.set_model(noted, 0)
+        frame = scene.render(1)
+        self.assertEqual(noted.header, mine.header)
+        line = (x, y - 7, x + 40, y + 7)
+        self.assertEqual(frame.crop(line).tobytes(), frames[1].crop(line).tobytes())
+        below = (x, round(top + agent_panel.RESET_Y), x + 60, round(top + agent_panel.RESET_Y) + 13)
+        self.assertNotEqual(frame.crop(below).tobytes(), frames[1].crop(below).tobytes())
 
     def test_daily_usage_switches_units_and_promotes_rounded_boundaries(self):
         cases = [(None, ("—", "")), (0, ("0", "")), (999, ("999", "")), (1000, ("1", "K")),

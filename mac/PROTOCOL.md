@@ -111,7 +111,9 @@ empty string, empty list and null.
     // window_seconds: the window's length, omitted when unknown. The app compares `fraction` with the share of
     // the window still left: the bar's middle is an even pace, past it is to spare. No bar without both.
   ],
-  "tps": {"label": "TPS", "value": "41.2", "unit": "tok/s", "note": "本机 5.1"},   // or null
+  "tps": {"label": "TPS", "value": "41.2", "unit": "tok/s", "note": "本机 5.1", "delay": "首字 1.1 秒"},   // or null
+                                    // delay: how long recent replies waited for their first output, which the rate
+                                    // leaves out (Claude Code); empty when unknown. Shown only where it fits
   "extra": {"label": "今日 token", "value": "12.4", "unit": "M", "note": "3.43B Credits"},   // or null
                                     // a model's score has "glyph": "scores", drawn for the dot; label is then the model, name says whose index
                                     // MiMo: the account's tokens today with their Credits as the note

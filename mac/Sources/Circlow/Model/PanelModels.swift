@@ -94,6 +94,8 @@ struct QuotaColumn: Equatable, ListModel {
     var tag = ""
     /// "scores": a model's score, titled by the scores' glyph and its label.
     var glyph = ""
+    /// TPS only: the wait for the first output, which the rate leaves out ("首字 1.1 秒"). Empty on older engines.
+    var delay = ""
     /// When the window resets (Unix seconds), nil when unknown.
     var resetAt: Double?
     /// How long the window is, nil when unknown (its bar compares the quota with the time left).
@@ -117,6 +119,7 @@ struct QuotaColumn: Equatable, ListModel {
         lastsUntilReset = j["lasts_until_reset"].bool
         tag = j["tag"].string
         glyph = j["glyph"].string
+        delay = j["delay"].string
         resetAt = j["reset_at"].double
         windowSeconds = j["window_seconds"].double
         value = j["value"].string

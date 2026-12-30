@@ -21,6 +21,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 import psutil
@@ -40,6 +41,7 @@ SLOW_DISCOVERY_SECONDS = 30     # Process list and full-history globbing.
 HOT_SECONDS = 3600              # A record that grew this recently is checked between polls (stirred).
 PROVIDER_NAMES = {"codex": "Codex", "grok": "Grok", "gemini": "Gemini", "claude": "Claude Code", "mimo": "Xiaomi MiMo", "other": "其他模型"}
 CLAUDE_IDLE_FLUSH = 30          # Emit an unfinished Claude message after this much silence.
+CLAUDE_SETTLE_SECONDS = 1.5     # A reply with a tool result is whole after this much silence.
 CLAUDE_STALE_ACTIVITY = 90      # Drop "generating" when a session went quiet this long.
 
 
@@ -185,6 +187,7 @@ class Observation:
     cached_tokens: int | None = None     # cache-hit input
     stream: str = ""                     # the session's sub-agent that wrote it ("": the session itself)
     turn_end: bool = False               # the reply ended the turn: that stream stopped generating
+    first_output_seconds: float | None = None    # request sent to first output; not part of generation_seconds
 
 
 class JsonlReader:
@@ -559,11 +562,19 @@ class TpsMonitor:
         # Any later record of the same stream means its earlier messages are
         # final. Not another stream's: a sub-agent's line used to settle the
         # session's reply half written, and the rest of it was then dropped.
+        # Nor a tool result: tools run while the reply is still streaming, so
+        # their results lie between its blocks. Settling there ended a third of
+        # the replies early, with all of their tokens (_claude_flush does it).
+        # isMeta: the client's own note beside a result (an image's size, a skill).
         message = record.get("message") or {}
         current = message.get("id") if kind == "assistant" else None
+        tool_result = kind == "user" and (bool(record.get("isMeta")) or has_tool_result(message))
         for mid, pending in list(self.claude_pending.items()):
             if pending["stream"] == stream and mid != current:
-                self._claude_emit(mid, now)
+                if tool_result:
+                    pending["tool_done"] = True
+                else:
+                    self._claude_emit(mid, now)
         if kind == "user":
             self.claude_last_input[stream] = moment
             if moment > now - 120:
@@ -574,10 +585,13 @@ class TpsMonitor:
         output = number(usage.get("output_tokens"))
         if output is None or not current or model == "<synthetic>":
             return
-        pending = self.claude_pending.setdefault(current, {
-            "session": session, "stream": stream, "model": model, "last": moment, "output": 0, "stop": None, "seen_at": now,
-            "input": 0, "cached": 0, "requested": self.claude_last_input.get(stream),
-        })
+        if current not in self.claude_pending:
+            self.claude_pending[current] = {
+                "session": session, "stream": stream, "model": model, "last": moment, "output": 0, "stop": None, "seen_at": now,
+                "input": 0, "cached": 0, "requested": self.claude_last_input.get(stream),
+                "first_output": claude_first_output(record, moment), "tool_done": False,
+            }
+        pending = self.claude_pending[current]
         request_start = self.claude_request_starts.get((stream, str(record.get("requestRef") or "")))
         if request_start is not None:
             pending["api_requested"] = request_start
@@ -601,22 +615,32 @@ class TpsMonitor:
             return
         provider = provider_for(pending["model"])
         provider = provider if provider != "other" else "claude"   # Claude Code sessions default to Claude
-        tps, basis, seconds = None, "Claude Code 输出计数（缺少本次 API 请求时间）", None
-        requested = pending.get("api_requested") or (pending.get("requested") if provider == "mimo" else None)
-        if requested and pending["output"] >= MIN_TPS_TOKENS:
-            # Claude Code routed to MiMo: the transcript has no streaming times,
-            # only when the request input was written and when the reply ended.
-            elapsed = pending["last"] - requested
-            if MIN_TPS_SECONDS <= elapsed <= 600:
-                tps, seconds = round(pending["output"] / elapsed, 1), elapsed
-                basis = ("Claude Code API 端到端速率（真实输出 token ÷ 本次 API 请求至输出完成，含首字延迟）"
-                         if pending.get("api_requested") else
-                         "Claude Code 端到端速率（真实输出token数÷请求发出至回复结束，含首字延迟，偏低）")
+        tps, basis, seconds, delay = None, "Claude Code 输出计数（本次回复未记录开始输出的时刻）", None, None
+        began, api_requested = pending.get("first_output"), pending.get("api_requested")
+        if began is not None and api_requested is not None:
+            delay = began - api_requested
+            if delay < 0:            # output cannot begin before its request: no usable time
+                began = delay = None
+        requested = (api_requested or pending.get("requested")) if provider == "mimo" else None
+        if pending["output"] >= MIN_TPS_TOKENS:
+            if began is not None:
+                # The same span as Codex: first output to last, without the wait before it.
+                elapsed = pending["last"] - began
+                if elapsed >= MIN_TPS_SECONDS:
+                    tps, seconds = round(pending["output"] / elapsed, 1), elapsed
+                    basis = "Claude Code 流式时间（真实输出token数÷首个输出开始至最后输出完成，含思考和工具调用输出，不含首字延迟）"
+            elif requested:
+                # Claude Code routed to MiMo without streaming times: only when
+                # the request was sent and when the reply ended.
+                elapsed = pending["last"] - requested
+                if MIN_TPS_SECONDS <= elapsed <= 600:
+                    tps, seconds = round(pending["output"] / elapsed, 1), elapsed
+                    basis = "Claude Code 端到端速率（真实输出token数÷请求发出至回复结束，含首字延迟，偏低）"
         stream = pending.get("stream", pending["session"])
         self.add(Observation(key("claude", mid), "Claude Code", pending["session"], provider, pending["model"],
                              pending["last"], pending["output"], seconds, basis, True, tps,
                              pending.get("input", 0), pending.get("cached", 0),
-                             "" if stream == pending["session"] else stream, pending["stop"] == "end_turn"), now)
+                             "" if stream == pending["session"] else stream, pending["stop"] == "end_turn", delay), now)
         if pending["stop"] == "end_turn":
             if pending["last"] > now - 3:
                 self.activity[pending["session"]] = (provider, pending["last"], "刚完成生成")
@@ -625,7 +649,10 @@ class TpsMonitor:
 
     def _claude_flush(self, now: float):
         for mid, pending in list(self.claude_pending.items()):
-            if pending["stop"] == "end_turn" or now - pending["seen_at"] >= CLAUDE_IDLE_FLUSH:
+            # Claude Code writes a finished reply's records together, tool
+            # results among them; the short wait covers a write read in halves.
+            quiet = now - pending["seen_at"]
+            if pending["stop"] == "end_turn" or quiet >= (CLAUDE_SETTLE_SECONDS if pending["tool_done"] else CLAUDE_IDLE_FLUSH):
                 self._claude_emit(mid, now)
         waiting = {pending["session"] for pending in self.claude_pending.values()}
         for session, (provider, moment, state) in list(self.activity.items()):
@@ -1397,8 +1424,9 @@ class TpsMonitor:
                 if held:
                     latest = max(held, key=lambda e: e.ended_at)
                     generation, basis_text = latest.native_tps, f"{latest.basis}；仍在工作，保留上次测得的速率"
-            providers[provider] = {"label": label, "active_sessions": active, "generation_tps": generation, "output_tps_60": round(output / 60, 2), "output_tokens_60": output, "generation_samples": len(samples), "basis": [basis_text] if latest else ["客户端暂未提供可核验TPS"], "models": sorted({e.model for e in samples}), "sources": sorted(sources.get(provider, ())), "last_sample_at": latest.ended_at if latest else None, "display_tps": generation, "display_model": latest.model if latest else None, "display_basis": basis_text if latest else "客户端暂未取得TPS", "today_tokens": today.get(provider, 0), "today_cost": round(spent.get(provider, 0.0), 4)}
-        return {"generated_at": now, "window_seconds": 60, "providers": providers, "total_output_tps_60": round(sum(p["output_tokens_60"] for p in providers.values()) / 60, 2), "software": self.software, "source_health": self.health, "measurement_note": "Grok直读CLI原生TPS；Codex使用客户端真实输出token数÷首个输出项至计数完成的流式时间，含思考及工具调用输出，完成时结算。使用时显示最近完成的TPS，缺少完整计数时保留额度；不使用字符数或近似分词器。60秒输出速率为已报告输出数之和÷60，不计输入/缓存，不重复加思考token。"}
+            delays = [e.first_output_seconds for e in samples or ([latest] if latest else []) if e.first_output_seconds is not None]
+            providers[provider] = {"label": label, "active_sessions": active, "generation_tps": generation, "first_output_seconds": round(median(delays), 2) if delays else None, "output_tps_60": round(output / 60, 2), "output_tokens_60": output, "generation_samples": len(samples), "basis": [basis_text] if latest else ["客户端暂未提供可核验TPS"], "models": sorted({e.model for e in samples}), "sources": sorted(sources.get(provider, ())), "last_sample_at": latest.ended_at if latest else None, "display_tps": generation, "display_model": latest.model if latest else None, "display_basis": basis_text if latest else "客户端暂未取得TPS", "today_tokens": today.get(provider, 0), "today_cost": round(spent.get(provider, 0.0), 4)}
+        return {"generated_at": now, "window_seconds": 60, "providers": providers, "total_output_tps_60": round(sum(p["output_tokens_60"] for p in providers.values()) / 60, 2), "software": self.software, "source_health": self.health, "measurement_note": "Grok直读CLI原生TPS；Codex和Claude Code使用客户端真实输出token数÷首个输出开始至输出完成的流式时间，含思考及工具调用输出，不含首字延迟，完成时结算。使用时显示最近完成的TPS，缺少完整计数时保留额度；不使用字符数或近似分词器。60秒输出速率为已报告输出数之和÷60，不计输入/缓存，不重复加思考token。"}
 
 
 def today_start(now: float) -> float:
@@ -1412,6 +1440,29 @@ def today_start(now: float) -> float:
 def reply_tokens(observation: Observation) -> int:
     """Every token a reply moved: uncached input, cache hits and output."""
     return max(0, observation.output_tokens) + max(0, observation.input_tokens or 0) + max(0, observation.cached_tokens or 0)
+
+
+def has_tool_result(message: dict) -> bool:
+    content = message.get("content")
+    return isinstance(content, list) and any(isinstance(block, dict) and block.get("type") == "tool_result" for block in content)
+
+
+def claude_first_output(record: dict, moment: float) -> float | None:
+    """When a Claude reply's output began: the end of its first block less
+    the time the client measured for that block (thinking, or a tool call's
+    arguments). None for a reply that opens with text, which has no such
+    time, and for one first read after its first block."""
+    content = (record.get("message") or {}).get("content")
+    if record.get("apiBlockIndex") not in (None, 0) or not isinstance(content, list) or not content or not isinstance(content[0], dict):
+        return None
+    field = {"thinking": "thinkingDurationMs", "redacted_thinking": "thinkingDurationMs", "tool_use": "toolInputStreamMs"}.get(content[0].get("type"))
+    spent = number(record.get(field)) if field else None
+    return None if spent is None else moment - spent / 1000
+
+
+def first_output_text(seconds: float | None) -> str:
+    """"首字 1.1 秒": how long replies waited for their first output; empty when unknown."""
+    return "" if seconds is None else f"首字 {seconds:.1f} 秒"
 
 
 def stream_rate(samples: list[Observation], latest: Observation) -> tuple[float | None, str | None]:
