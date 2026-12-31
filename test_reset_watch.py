@@ -64,6 +64,34 @@ class LiveRadarTests(unittest.TestCase):
             reset_watch.save(path, result)
             self.assertEqual(reset_watch.load(path), result)
 
+    def test_expired_reply_cannot_hide_a_live_announcement(self):
+        now = reset_watch._when("2026-12-31T17:35:00Z")
+        reply = dict(self.post, occurredAt="2026-12-31T05:36:44Z", resetType="banked")
+        for expiry in (self.post["occurredAt"], "2026-12-31T15:00:00Z"):
+            reply["signalExpiresAt"] = expiry
+            for posts in ([reply, self.post], [self.post, reply]):
+                data = dict(self.radar, tiboRelevantPosts=posts, events=[reply])
+                result, errors = fetch_outlook(lambda _: {"data": data}, now)
+                self.assertFalse(errors)
+                self.assertEqual(result.signal_at, reset_watch._when(self.post["occurredAt"]))
+                self.assertEqual(reset_watch.badge(result, now), "官方重置")
+                self.assertIsNone(result.deadline)
+                self.assertFalse(result.banked)
+                self.assertFalse(reset_watch.pending(result, None, reset_watch._when(self.post["signalExpiresAt"])))
+
+    def test_latest_valid_update_wins_and_confirmed_reset_clears_all(self):
+        now = reset_watch._when("2026-12-31T17:35:00Z")
+        due = "2026-12-31T23:00:00Z"
+        update = dict(self.post, occurredAt="2026-12-31T05:36:44Z",
+                      forecastSignal={"stage": "scheduled", "scheduledFor": due})
+        data = dict(self.radar, tiboRelevantPosts=[self.post], events=[update])
+        result, _ = fetch_outlook(lambda _: {"data": data}, now)
+        self.assertEqual(result.deadline, reset_watch._when(due))
+        data["events"].append({"kind": "reset", "occurredAt": "2026-12-31T17:30:00Z"})
+        done, _ = fetch_outlook(lambda _: {"data": data}, now, previous=result)
+        self.assertFalse(reset_watch.announced(done, now))
+        self.assertIsNone(done.deadline)
+
     def test_no_other_provider_on_outage_or_false_announcement(self):
         get = Mock(side_effect=OSError("offline"))
         result, errors = fetch_outlook(get, self.now)

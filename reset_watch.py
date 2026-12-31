@@ -11,7 +11,7 @@ import os
 import re
 import time
 import urllib.request
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -139,8 +139,10 @@ RADAR_PAGE = f"https://{RADAR_NAME}/"
 UNDATED_LABEL = "官方重置"
 
 
-def parse_willcodexreset(data: dict) -> ResetOutlook:
+def parse_willcodexreset(data: dict, now: float | None = None) -> ResetOutlook:
     data = data.get("data") or {}
+    if now is None:
+        now = _when(data.get("updatedAt"))
     resets = [event for event in data.get("events") or [] if event.get("kind") == "reset"]
     latest = max(resets, key=lambda event: _when(event.get("occurredAt")) or 0, default=None)
     outlook = ResetOutlook(RADAR_NAME, RADAR_PAGE, _percent(data.get("probability24h")),
@@ -160,13 +162,16 @@ def parse_willcodexreset(data: dict) -> ResetOutlook:
                 # horizon nor the signal's expiry gives a reset time.
                 if signal.get("scheduledFor") and (not due or due <= at):
                     continue
-                outlook.signal_at, outlook.deadline = at, due
-                outlook.signal_expires_at = _when(event.get("signalExpiresAt"))
-                _classify_post(outlook, str(event.get("detail") or ""), str(signal.get("scope") or ""))
-                outlook.banked |= event.get("resetType") == "banked"
-                outlook.next_round |= signal.get("followsReset") is True
-                outlook.promise = str(event.get("detail") or "")[:80]
-                # The extraction confidence is not a 24-hour reset probability.
+                # A follow-up may already be expired, even at publication.
+                # Validate it before replacing the still-active original.
+                detail = str(event.get("detail") or "")
+                candidate = replace(outlook, signal_at=at, deadline=due, promise=detail[:80],
+                                    signal_expires_at=_when(event.get("signalExpiresAt")))
+                _classify_post(candidate, detail, str(signal.get("scope") or ""))
+                candidate.banked |= event.get("resetType") == "banked"
+                candidate.next_round |= signal.get("followsReset") is True
+                if pending(candidate, outlook.last_reset_at, now if now is not None else at):
+                    outlook = candidate
     return outlook
 
 
@@ -339,6 +344,8 @@ def fetch_outlook(get: Callable[[str], dict] = _get_json, now: float | None = No
         try:
             if url == WILLRESET:
                 return url, (willreset or WillResetFeed()).read(get, now), None
+            if parse is parse_willcodexreset:
+                return url, parse(get(url), now), None
             return url, parse(get(url)), None
         except Exception as error:   # network, JSON or layout change: the other sources still count
             return url, None, f"{url}: {type(error).__name__}: {error}"
