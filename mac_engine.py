@@ -26,7 +26,7 @@ import time
 import app_identity
 from providers import tray_positions
 from quota_windows import percent_number, window_tones, planned_reset
-from reset_watch import deadline_tag, planning_deadline
+from reset_watch import UNDATED_LABEL, deadline_tag, planning_deadline
 
 PROTOCOL = 1
 EXIT_RUNNING = 3                     # another copy of 环流 holds the instance lock
@@ -252,6 +252,8 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
                                estimate_short=row.compact, estimate_first=plan.urgent == slot,
                                exhausts_at=future_time(row.exhausts_at, now),
                                lasts_until_reset=bool(row.estimate and row.exhausts_at is None))
+        elif model.reset_announced and slot in model.announced_slots and label == UNDATED_LABEL:
+            columns[-1].update(plan_label=label, plan_hint="已预告，时间待定")
     tps = None
     if model.tps_label:
         total = f"{float(model.tps or 0.0):.1f}"

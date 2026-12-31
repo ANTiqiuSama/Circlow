@@ -380,9 +380,11 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             return stale_note(snapshot, time.time()), "warn"
         if snapshot is not None and snapshot.pools:
             return self.pool_forecast(provider)
+        now = time.time()
+        notice = reset_watch.automatic_announcement(self, provider, now)
+        undated = notice is not None and not notice.deadline
         state, empty = self.exhausted_state(provider)
         if state:
-            now = time.time()
             minutes = (snapshot.window_minutes, snapshot.secondary_window_minutes)
             names = "、".join(window_label(minutes[slot]) or "当前" for slot in empty)
             deadline = reset_watch.planning_deadline(self, provider, now)
@@ -390,6 +392,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             stamps = [resets[slot] for slot in empty]
             until = max(stamps) if all(stamp and stamp > now for stamp in stamps) else None
             back = f"{reset_distance(until, now)}后恢复" if until else "恢复时间未知"
+            if undated:
+                back = "官方重置时间待定"
             if deadline and until == deadline:
                 back = (f"可用重置卡恢复（{reset_distance(until, now)}内有效）" if reset_watch.by_card(provider)
                         else f"预告在 {reset_distance(until, now)}内重置")
@@ -402,6 +406,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                 stamps = [resets[i] for i in shown]
                 until = max(stamps) if all(stamp and stamp > now for stamp in stamps) else None
                 reset = f"{reset_distance(until, now)}后重置" if until else "重置时间未知"
+                if undated:
+                    reset = "官方重置时间待定"
                 if deadline and until == deadline:
                     reset = (f"重置卡 {reset_distance(until, now)}内有效" if reset_watch.by_card(provider)
                              else f"预告在 {reset_distance(until, now)}内重置")
@@ -415,8 +421,16 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                 return f"{names}额度已用完，仍在工作；{back}", "warn"
             spare = f"；可用免费重置 {snapshot.reset_credits} 次" if snapshot.reset_credits else ""
             return f"{names}额度已用完，{back}{spare}", "danger"
-        now = time.time()
         items = self.window_outlooks(provider, now)
+        if undated:
+            # A run-out estimate still makes sense. Its distance from the
+            # next automatic reset is unknown until the time is published.
+            soonest = min(((f.exhausts_at, label, f.tone) for label, f, *_ in items
+                           if f and f.before_reset and f.exhausts_at and f.exhausts_at > now), default=None)
+            if soonest:
+                at, label, tone = soonest
+                return f"按近期用量，{label}额度约 {duration_text(at-now)}后用完，重置时间待定", tone
+            return "重置时间待定，使用进度仍按常规周期计算", "unknown"
         if not items:
             return "", "unknown"
         if provider == "codex" and self.codex_quota_mode():
@@ -625,6 +639,12 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         announced = reset_watch.automatic_announcement(self, provider, now)
         reset_slots = tuple(i for i, window in enumerate(windows)
                             if announced and deadline and window[2] == deadline)
+        if announced and not deadline and quota:
+            # Label the weekly column once. Keep the real account windows
+            # intact for pace, charts and the ordinary reset in details.
+            slot = next((i for i, window in enumerate(windows) if window[3] == 10080), 0)
+            quota[slot] = (reset_watch.badge(announced, now), *quota[slot][1:])
+            reset_slots = (slot,)
         # On Windows the top strip belongs to AA. Codex owns the deadline.
         banner, alert, codex = "", "", self.snapshots.get("codex")
         if not self.compact_resets and (plan is None or provider != "codex") and reset_watch.ENABLED and codex is not None:
@@ -1435,7 +1455,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
 
     def open_reset_page(self, _icon=None, _item=None) -> None:
         outlook = getattr(self, "reset_outlook", None)
-        os.startfile(outlook.page if outlook else "https://codex-reset.com/")  # type: ignore[attr-defined]
+        os.startfile(outlook.page if outlook else reset_watch.RADAR_PAGE)  # type: ignore[attr-defined]
 
     def notify(self, provider: str, title: str, message: str) -> None:
         try:
@@ -1472,7 +1492,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if reset_watch.announced(outlook, now):
             if ((not previous or (previous.signal_at, previous.deadline) != (outlook.signal_at, outlook.deadline))
                     and (not outlook.deadline or now < outlook.deadline)):
-                self.notify("codex", "Codex 官方预告", reset_watch.panel_line(outlook, now) + "。实际恢复以账户读数为准。")
+                self.notify("codex", "Codex " + reset_watch.badge(outlook, now),
+                            reset_watch.panel_line(outlook, now) + "。实际恢复以账户读数为准。")
         elif not self.compact_resets and level == "high" and getattr(self, "reset_alerted", "unknown") != "high":
             message = f"社区预测 24 小时内全局重置概率 {outlook.prob_24}%（{outlook.source}）。"
             if remaining is not None and remaining < 30:
@@ -1482,10 +1503,9 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         self.update_ui()
 
     def reset_loop(self) -> None:
-        willreset = reset_watch.WillResetFeed()
         while not self.stop_event.is_set():
             now = time.time()
-            outlook, errors = reset_watch.fetch_outlook(previous=self.reset_outlook, willreset=willreset)
+            outlook, errors = reset_watch.fetch_outlook(previous=self.reset_outlook)
             if errors:
                 log.info("codex reset outlook source errors: %s", " | ".join(errors)[:600])
             if outlook is not None:
