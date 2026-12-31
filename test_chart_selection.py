@@ -86,10 +86,7 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
         undated = self.tray.panel("codex")
         self.assertTrue(undated.reset_announced)
         self.assertTrue(mac_engine.panel_view(undated, NOW)["reset_announced"])
-        self.assertEqual(undated.announced_slots, (1,))
-        self.assertEqual(undated.quota[1][0], "官方重置")
-        self.assertEqual(undated.quota_resets, (NOW+600, NOW+86000))
-        self.assertNotEqual(undated.quota[0][0], "官方重置")
+        self.assertEqual(undated.announced_slots, ())
         self.assertIsNone(undated.quota_plan)
         for change in (dict(signal_at=None), dict(banked=True), dict(fetched_at=NOW-reset_watch.STALE_SECONDS-1),
                        dict(deadline=NOW), dict(last_reset_at=NOW-10)):
@@ -99,45 +96,6 @@ class ChartSelectionTests(PanelFixture, unittest.TestCase):
                 self.assertFalse(regular.reset_announced)
                 self.assertEqual(regular.announced_slots, ())
                 self.assertNotEqual(mac_engine.panel_view(regular, NOW)["color"], "#f1ce79")
-
-    @patch("time.time", return_value=NOW)
-    def test_undated_official_week_has_no_invented_countdown(self, _clock):
-        self.tray.agents = []
-        week = QuotaSnapshot("codex", "Codex", 10080, 39, 61, NOW+6*86400, NOW, False, None)
-        self.tray.snapshots = {"codex": week}
-        self.tray.reset_outlook = reset_watch.ResetOutlook("willcodexreset.com", reset_watch.RADAR_PAGE,
-                                                          89, 99, fetched_at=NOW, signal_at=NOW-120,
-                                                          signal_expires_at=NOW+36000)
-        self.tray.compact_resets = True
-        model = self.tray.panel("codex")
-        self.assertEqual(model.quota[0][:2], ("官方重置", 61))
-        self.assertEqual(model.quota_resets, (week.resets_at,))
-        self.assertIsNone(model.quota_plan)
-        self.assertIn("时间待定", self.tray.reset_detail(NOW))
-        self.assertIn("重置时间待定", model.forecast)
-        with patch.object(self.tray, "window_outlooks", return_value=[
-                ("每周", tray_app.Forecast("danger", "", 60, NOW+1800, True), 61, week.resets_at, 10080)]):
-            message, tone = self.tray.headline_forecast("codex")
-            self.assertEqual(tone, "danger")
-            self.assertIn("用完", message)
-            self.assertIn("时间待定", message)
-            self.assertNotIn("早于重置", message)
-        self.tray.snapshots["codex"] = replace(week, remaining_percent=0, used_percent=100)
-        self.assertIn("已用完", self.tray.headline_forecast("codex")[0])
-        self.assertIn("时间待定", self.tray.headline_forecast("codex")[0])
-        self.tray.snapshots["codex"] = week
-        self.assertFalse(self.tray._menu_time("codex")[1])
-        scene = panel.Scene()
-        scene.set_model(model, 0)
-        from test_plan_readings import render
-        for scale in (1, 1.25, 1.5, 2):
-            self.assertEqual(render(scene, scale)["官方重置"][0][1], panel.RESET_GOLD)
-        self.tray.compact_resets = False
-        native = mac_engine.panel_view(self.tray.panel("codex"), NOW)
-        self.assertEqual(native["columns"][0]["plan_label"], "官方重置")
-        self.assertEqual(native["columns"][0]["reset_at"], week.resets_at)
-        self.assertFalse(native["quota_reset"])
-        self.assertIn("时间待定", native["banner"])
 
     @patch("time.time", return_value=NOW)
     def test_windows_reset_hint_requires_a_decision_and_keeps_the_aa_row(self, _clock):

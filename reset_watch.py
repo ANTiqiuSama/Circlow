@@ -1,7 +1,10 @@
-"""Codex reset notices and community forecasts.
+"""Community forecasts of OpenAI's early, global Codex usage resets.
 
-The live tray follows Will Codex Reset. Other readers remain available for
-explicit comparisons. No account data is sent to the public feeds.
+OpenAI's Codex team occasionally resets everyone's Codex usage limits ahead of
+schedule (announced by @thsottiaux on X).  Independent community trackers
+publish a 24 h / 48 h probability for the next such reset.  This module reads
+those public, key-free JSON endpoints; it sends no account data.  The figures
+are community estimates, not an OpenAI schedule.
 """
 from __future__ import annotations
 
@@ -11,7 +14,7 @@ import os
 import re
 import time
 import urllib.request
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -46,7 +49,6 @@ class ResetOutlook:
 
     banked: bool = False                   # requires redemption, not an automatic reset
     next_round: bool = False               # a previous reset and a new promise in the same post
-    signal_expires_at: float | None = None  # retires a notice without scheduling a reset
 
     def level(self, now: float | None = None) -> str:
         """Prioritize active announcements, then classify available estimates."""
@@ -134,44 +136,24 @@ def parse_codex_reset(data: dict) -> ResetOutlook:
     return outlook
 
 
-RADAR_NAME = "willcodexreset.com"
-RADAR_PAGE = f"https://{RADAR_NAME}/"
-UNDATED_LABEL = "官方重置"
-
-
-def parse_willcodexreset(data: dict, now: float | None = None) -> ResetOutlook:
+def parse_willcodexreset(data: dict) -> ResetOutlook:
     data = data.get("data") or {}
-    if now is None:
-        now = _when(data.get("updatedAt"))
     resets = [event for event in data.get("events") or [] if event.get("kind") == "reset"]
     latest = max(resets, key=lambda event: _when(event.get("occurredAt")) or 0, default=None)
-    outlook = ResetOutlook(RADAR_NAME, RADAR_PAGE, _percent(data.get("probability24h")),
+    outlook = ResetOutlook("willcodexreset.com", "https://willcodexreset.com/", _percent(data.get("probability24h")),
                            _percent(data.get("probability48h")), _when(latest.get("occurredAt")) if latest else None,
                            str(latest.get("id")) if latest else None, str(latest.get("title") or "")[:80] if latest else "")
-    # Historical posts are still in the payload after a withdrawal.
-    if data.get("hasAnnouncedReset") is False:
-        return outlook
     for key in ("tiboRelevantPosts", "events", "tiboPosts"):
         for event in data.get(key) or ():
             signal = event.get("forecastSignal") or {}
             if event.get("kind") != "tibo" or signal.get("stage") != "scheduled":
                 continue
             at, due = _when(event.get("occurredAt")), _when(signal.get("scheduledFor"))
-            if at and at > (outlook.signal_at or 0):
-                # A scheduled post can just say "tomorrow". Neither the
-                # horizon nor the signal's expiry gives a reset time.
-                if signal.get("scheduledFor") and (not due or due <= at):
-                    continue
-                # A follow-up may already be expired, even at publication.
-                # Validate it before replacing the still-active original.
-                detail = str(event.get("detail") or "")
-                candidate = replace(outlook, signal_at=at, deadline=due, promise=detail[:80],
-                                    signal_expires_at=_when(event.get("signalExpiresAt")))
-                _classify_post(candidate, detail, str(signal.get("scope") or ""))
-                candidate.banked |= event.get("resetType") == "banked"
-                candidate.next_round |= signal.get("followsReset") is True
-                if pending(candidate, outlook.last_reset_at, now if now is not None else at):
-                    outlook = candidate
+            if at and due and due > at and at > (outlook.signal_at or 0):
+                outlook.signal_at, outlook.deadline = at, due
+                _classify_post(outlook, str(event.get("detail") or ""), str(signal.get("scope") or ""))
+                outlook.promise = str(event.get("detail") or "")[:80]
+                # The extraction confidence is not a 24-hour reset probability.
     return outlook
 
 
@@ -241,12 +223,12 @@ class WillResetFeed:
             raise ValueError(f"{self.failure}; {BACKUP_OUTLOOK}: {error}") from error
 
 
-SOURCES = ((RADAR_PAGE + "api/reset-radar", parse_willcodexreset),)
-COMPARISON_SOURCES = (
+# Small documented payloads first; willcodexreset.com's radar is ~1 MB.
+SOURCES: list[tuple[str, Callable[[dict], ResetOutlook]]] = [
     (WILLRESET, parse_willreset),
     ("https://codex-reset.com/api/forecast", parse_codex_reset),
-    *SOURCES,
-)
+    ("https://willcodexreset.com/api/reset-radar", parse_willcodexreset),
+]
 SIGNAL_SECONDS = 24 * 3600       # undated promise
 CONFIRM_SECONDS = 3600           # wait for reports after the announced deadline
 
@@ -269,8 +251,6 @@ def pending(outlook: ResetOutlook, last_reset: float | None, now: float) -> bool
             return False
     if outlook.deadline:
         return at < outlook.deadline and now < outlook.deadline + CONFIRM_SECONDS
-    if outlook.signal_expires_at is not None:
-        return now < outlook.signal_expires_at
     return now - at < SIGNAL_SECONDS
 
 
@@ -320,7 +300,6 @@ def combine(outlooks: list[ResetOutlook], now: float, previous: ResetOutlook | N
                           lead.promise, now, readings=readings)
     if signal:
         result.signal_at, result.deadline = signal.signal_at, signal.deadline
-        result.signal_expires_at = signal.signal_expires_at
         result.signal_percent = signal.signal_percent
         result.banked = signal.banked or any(o.banked and o.signal_at == signal.signal_at for o in outlooks)
         result.next_round = signal.next_round
@@ -331,12 +310,12 @@ def combine(outlooks: list[ResetOutlook], now: float, previous: ResetOutlook | N
 
 def fetch_outlook(get: Callable[[str], dict] = _get_json, now: float | None = None,
                   previous: ResetOutlook | None = None, *,
-                  willreset: WillResetFeed | None = None, sources=SOURCES) -> tuple[ResetOutlook | None, list[str]]:
-    """Only an explicit comparison may consult other forecasters."""
+                  willreset: WillResetFeed | None = None) -> tuple[ResetOutlook | None, list[str]]:
+    """Every source, read in parallel and combined; plus the errors seen.
+    One site's estimate alone was misleading: one model ignored an official
+    "reset day today" post that another raised to 89 %."""
     from concurrent.futures import ThreadPoolExecutor
     now = time.time() if now is None else now
-    if sources == SOURCES and previous and previous.source != RADAR_NAME:
-        previous = None
     errors, answers = [], []
 
     def read(source):
@@ -344,14 +323,12 @@ def fetch_outlook(get: Callable[[str], dict] = _get_json, now: float | None = No
         try:
             if url == WILLRESET:
                 return url, (willreset or WillResetFeed()).read(get, now), None
-            if parse is parse_willcodexreset:
-                return url, parse(get(url), now), None
             return url, parse(get(url)), None
         except Exception as error:   # network, JSON or layout change: the other sources still count
             return url, None, f"{url}: {type(error).__name__}: {error}"
 
-    with ThreadPoolExecutor(max_workers=len(sources)) as pool:
-        for url, outlook, error in pool.map(read, sources):
+    with ThreadPoolExecutor(max_workers=len(SOURCES)) as pool:
+        for url, outlook, error in pool.map(read, SOURCES):
             if error:
                 errors.append(error)
             elif outlook.prob_24 is None and not outlook.last_reset_at and not pending(outlook, outlook.last_reset_at, now):
@@ -365,9 +342,7 @@ def fetch_outlook(get: Callable[[str], dict] = _get_json, now: float | None = No
 
 def load(path: Path) -> ResetOutlook | None:
     try:
-        outlook = ResetOutlook(**json.loads(path.read_text(encoding="utf-8")))
-        # Never flash an old aggregate deadline on startup, even offline.
-        return outlook if outlook.source == RADAR_NAME and outlook.page == RADAR_PAGE else None
+        return ResetOutlook(**json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError, TypeError):
         return None
 
@@ -390,7 +365,7 @@ def panel_line(outlook: ResetOutlook | None, now: float) -> str:
         if outlook.deadline:
             when = datetime.fromtimestamp(outlook.deadline).strftime("%m/%d %H:%M")
             return f"Codex {when} 前重置" if now < outlook.deadline else "Codex 重置等待确认"
-        return "Codex 已预告，时间待定"
+        return "Codex 已预告重置"
     if reported(outlook, now):
         when = datetime.fromtimestamp(outlook.last_reset_at).strftime("%H:%M")
         return f"Codex {when} 重置记录"
@@ -472,6 +447,4 @@ def badge(outlook: ResetOutlook | None, now: float) -> str:
         return "社区报告"
     if not announced(outlook, now):
         return ""
-    if not outlook.deadline and not outlook.banked:
-        return UNDATED_LABEL
     return "待核实" if outlook.deadline and now >= outlook.deadline else "官方预告"

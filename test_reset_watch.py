@@ -30,92 +30,6 @@ SCHEDULE_RADAR = {"data": {"probability24h": 89, "probability48h": 99, "tiboRele
      "forecastSignal": {"stage": "scheduled", "scheduledFor": DUE, "confidence": 0.98}}]}}
 
 
-class LiveRadarTests(unittest.TestCase):
-    def setUp(self):
-        self.post = {"kind": "tibo", "occurredAt": "2026-12-31T04:13:28Z",
-                     "signalExpiresAt": "2027-01-01T08:00:00Z",
-                     "forecastSignal": {"stage": "scheduled", "window": "tomorrow",
-                                        "confidence": 0.99, "horizon": "within_48h"}}
-        self.now = reset_watch._when(self.post["occurredAt"]) + 300
-        self.radar = dict(SCHEDULE_RADAR["data"], hasAnnouncedReset=True, events=[self.post])
-
-    def test_live_radar_replaces_mixed_cache_without_importing_another_deadline(self):
-        old = reset_watch.combine([parse_codex_reset(SCHEDULE), parse_willcodexreset(RADAR)],
-                                  reset_watch._when(POSTED) + 60)
-        old = replace(old, fetched_at=self.now-10, signal_at=self.now-300, deadline=self.now+7200)
-        get = Mock(return_value={"data": self.radar})
-        result, errors = fetch_outlook(get, self.now, previous=old)
-        get.assert_called_once_with("https://willcodexreset.com/api/reset-radar")
-        self.assertFalse(errors)
-        self.assertEqual(result.source, "willcodexreset.com")
-        self.assertEqual((result.prob_24, result.prob_48), (89, 99))
-        self.assertEqual(result.signal_at, self.now-300)
-        self.assertEqual(reset_watch.badge(result, self.now), "官方重置")
-        self.assertIn("时间待定", panel_line(result, self.now))
-        self.assertIsNone(result.deadline)
-        self.assertIsNone(reset_watch.planning_deadline(SimpleNamespace(reset_outlook=result), "codex", self.now))
-        self.assertTrue(reset_watch.pending(result, None, self.now+86400))
-        self.assertFalse(reset_watch.pending(result, None, reset_watch._when(self.post["signalExpiresAt"])))
-        self.assertFalse(reset_watch.pending(result, self.now, self.now))
-        with TemporaryDirectory() as folder:
-            path = Path(folder) / "reset.json"
-            reset_watch.save(path, old)
-            self.assertIsNone(reset_watch.load(path))
-            reset_watch.save(path, result)
-            self.assertEqual(reset_watch.load(path), result)
-
-    def test_expired_reply_cannot_hide_a_live_announcement(self):
-        now = reset_watch._when("2026-12-31T17:35:00Z")
-        reply = dict(self.post, occurredAt="2026-12-31T05:36:44Z", resetType="banked")
-        for expiry in (self.post["occurredAt"], "2026-12-31T15:00:00Z"):
-            reply["signalExpiresAt"] = expiry
-            for posts in ([reply, self.post], [self.post, reply]):
-                data = dict(self.radar, tiboRelevantPosts=posts, events=[reply])
-                result, errors = fetch_outlook(lambda _: {"data": data}, now)
-                self.assertFalse(errors)
-                self.assertEqual(result.signal_at, reset_watch._when(self.post["occurredAt"]))
-                self.assertEqual(reset_watch.badge(result, now), "官方重置")
-                self.assertIsNone(result.deadline)
-                self.assertFalse(result.banked)
-                self.assertFalse(reset_watch.pending(result, None, reset_watch._when(self.post["signalExpiresAt"])))
-
-    def test_latest_valid_update_wins_and_confirmed_reset_clears_all(self):
-        now = reset_watch._when("2026-12-31T17:35:00Z")
-        due = "2026-12-31T23:00:00Z"
-        update = dict(self.post, occurredAt="2026-12-31T05:36:44Z",
-                      forecastSignal={"stage": "scheduled", "scheduledFor": due})
-        data = dict(self.radar, tiboRelevantPosts=[self.post], events=[update])
-        result, _ = fetch_outlook(lambda _: {"data": data}, now)
-        self.assertEqual(result.deadline, reset_watch._when(due))
-        data["events"].append({"kind": "reset", "occurredAt": "2026-12-31T17:30:00Z"})
-        done, _ = fetch_outlook(lambda _: {"data": data}, now, previous=result)
-        self.assertFalse(reset_watch.announced(done, now))
-        self.assertIsNone(done.deadline)
-
-    def test_no_other_provider_on_outage_or_false_announcement(self):
-        get = Mock(side_effect=OSError("offline"))
-        result, errors = fetch_outlook(get, self.now)
-        self.assertIsNone(result)
-        self.assertEqual(len(errors), 1)
-        get.assert_called_once_with("https://willcodexreset.com/api/reset-radar")
-        for change in ({"hasAnnouncedReset": False},
-                       {"events": [dict(self.post, forecastSignal={"stage": "watch"})]},
-                       {"events": [dict(self.post, signalExpiresAt=self.post["occurredAt"])]}):
-            result, _ = fetch_outlook(lambda _: {"data": dict(self.radar, **change)}, self.now)
-            self.assertFalse(reset_watch.announced(result, self.now))
-
-    def test_precise_schedule_and_manual_grant(self):
-        due = "2026-12-31T23:00:00Z"
-        event = dict(self.post, forecastSignal={"stage": "scheduled", "scheduledFor": due})
-        for kind in ("usage", "banked"):
-            data = dict(self.radar, events=[dict(event, resetType=kind)])
-            result, _ = fetch_outlook(lambda _: {"data": data}, self.now)
-            self.assertEqual(result.deadline, reset_watch._when(due))
-            tray = SimpleNamespace(reset_outlook=result)
-            self.assertEqual(reset_watch.planning_deadline(tray, "codex", self.now),
-                             None if kind == "banked" else result.deadline)
-
-
 class ResetWatchTests(unittest.TestCase):
     def test_dated_announcement_wins_over_baseline_with_either_feed(self):
         due = reset_watch._when(DUE)
@@ -135,7 +49,7 @@ class ResetWatchTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "reset.json"
             reset_watch.save(path, both)
-            self.assertIsNone(reset_watch.load(path))  # mixed forecasts stay out of the live tray
+            self.assertEqual(reset_watch.load(path), both)
 
     def test_same_post_can_confirm_last_reset_and_announce_tomorrows(self):
         post = dict(SCHEDULE["official_signal"], summary="All done. Tomorrow, we reset again.")
@@ -182,8 +96,7 @@ class ResetWatchTests(unittest.TestCase):
     def test_nested_signal_and_no_probability_response(self):
         data = {"reset_outlook": {"mode": "announced", "display_signal": SCHEDULE["official_signal"]}}
         now = reset_watch._when(POSTED) + 5
-        result, errors = fetch_outlook(lambda url: data if "codex-reset" in url else {}, now,
-                                       sources=reset_watch.COMPARISON_SOURCES)
+        result, errors = fetch_outlook(lambda url: data if "codex-reset" in url else {}, now)
         self.assertEqual(len(errors), 2)
         self.assertIsNone(result.prob_24)
         self.assertTrue(reset_watch.announced(result, now))
@@ -220,14 +133,13 @@ class ResetWatchTests(unittest.TestCase):
             return CODEX_RESET if "codex-reset" in url else RADAR
 
         for elapsed in (0, reset_watch.RECHECK_SECONDS - 1):
-            result, errors = fetch_outlook(get, now + elapsed, willreset=feed, sources=reset_watch.COMPARISON_SOURCES)
+            result, errors = fetch_outlook(get, now + elapsed, willreset=feed)
             self.assertEqual(errors, [])
             self.assertEqual([r["source"] for r in result.readings],
                              ["quotaresetwatch.com", "codex-reset.com", "willcodexreset.com"])
             self.assertEqual((result.prob_24, result.prob_48), (39, 61))
         self.assertEqual(calls.count(reset_watch.WILLRESET), 1)
-        result, errors = fetch_outlook(get, now + reset_watch.RECHECK_SECONDS, willreset=feed,
-                                       sources=reset_watch.COMPARISON_SOURCES)
+        result, errors = fetch_outlook(get, now + reset_watch.RECHECK_SECONDS, willreset=feed)
         self.assertEqual(errors, [])
         self.assertEqual(result.readings[0]["source"], "willreset.com")
         self.assertEqual(len(result.readings), 3)
@@ -257,7 +169,7 @@ class ResetWatchTests(unittest.TestCase):
             if url == reset_watch.BACKUP_OUTLOOK:
                 raise OSError("offline")
             return SCHEDULE if "codex-reset" in url else SCHEDULE_RADAR
-        result, errors = fetch_outlook(get, reset_watch._when(POSTED) + 60, sources=reset_watch.COMPARISON_SOURCES)
+        result, errors = fetch_outlook(get, reset_watch._when(POSTED) + 60)
         self.assertEqual(len(errors), 1)
         self.assertIn("outdated WillReset", errors[0])
         self.assertIn("offline", errors[0])
@@ -269,7 +181,7 @@ class ResetWatchTests(unittest.TestCase):
             if "willreset.com" in url:
                 raise OSError("offline")
             return CODEX_RESET if "codex-reset" in url else RADAR
-        outlook, errors = fetch_outlook(get, now=100.0, sources=reset_watch.COMPARISON_SOURCES)
+        outlook, errors = fetch_outlook(get, now=100.0)
         self.assertEqual(outlook.source, "2 个来源")
         self.assertEqual((outlook.prob_24, outlook.prob_48), (round((45 + 12) / 2), 50))
         self.assertEqual([r["source"] for r in outlook.readings], ["codex-reset.com", "willcodexreset.com"])
@@ -277,10 +189,9 @@ class ResetWatchTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertEqual(panel_line(outlook, 100.0), "Codex 重置 28%")
         self.assertFalse(reset_watch.announced(outlook, 100.0))
-        single, _ = fetch_outlook(lambda url: CODEX_RESET if "codex-reset" in url else {}, now=100.0,
-                                  sources=reset_watch.COMPARISON_SOURCES)
+        single, _ = fetch_outlook(lambda url: CODEX_RESET if "codex-reset" in url else {}, now=100.0)
         self.assertEqual((single.source, single.prob_24), ("codex-reset.com", 45))
-        none, errors = fetch_outlook(lambda url: {}, now=100.0, sources=reset_watch.COMPARISON_SOURCES)
+        none, errors = fetch_outlook(lambda url: {}, now=100.0)
         self.assertIsNone(none)
         self.assertEqual(len(errors), 3)
 
@@ -293,10 +204,9 @@ class ResetWatchTests(unittest.TestCase):
         self.assertEqual((parsed.prob_24, parsed.signal_percent), (22, 93))
         self.assertIn("reset day", parsed.promise)
         soon = parsed.signal_at + 3600
-        outlook, _ = fetch_outlook(lambda url: promised if "codex-reset" in url else {}, now=soon,
-                                   sources=reset_watch.COMPARISON_SOURCES)
+        outlook, _ = fetch_outlook(lambda url: promised if "codex-reset" in url else {}, now=soon)
         self.assertEqual((outlook.prob_24, outlook.prob_48), (93, 93))
-        self.assertEqual(panel_line(outlook, soon), "Codex 已预告，时间待定")
+        self.assertEqual(panel_line(outlook, soon), "Codex 已预告重置")
         self.assertTrue(reset_watch.announced(outlook, soon))
         self.assertEqual(reset_watch.effective(parsed, None, parsed.signal_at + 2 * 86400)[:2], (22, 39))   # a day later
         self.assertEqual(reset_watch.effective(parsed, parsed.signal_at + 60, soon)[:2], (22, 39))         # reset happened
