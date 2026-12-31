@@ -492,13 +492,24 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(scheduler.due["grok"], IDLE["grok"])
 
     def test_reset_date_that_just_passed_is_not_moved_to_next_year(self):
-        from datetime import datetime, timedelta
+        from datetime import datetime
         from cli_usage import parse_reset
-        for offset, expect_shift in ((timedelta(hours=-2), 0), (timedelta(days=2), 0), (timedelta(days=-10), 1)):
-            moment = (datetime.now() + offset).replace(second=0, microsecond=0)
-            text = f"Weekly limit: 100%\nNext reset: {moment.strftime('%B')} {moment.day}, {moment.strftime('%H:%M')}"
-            expected = moment.replace(year=moment.year + expect_shift)
-            self.assertEqual(parse_reset(text), int(expected.timestamp()), text)
+        # A December date read in January is handled separately from a
+        # date earlier in the same year. Exercise both on every CI run.
+        ordinary = datetime(2026, 6, 15, 12)
+        january = datetime(2027, 1, 1, 1)
+        for now, expected in (
+                (ordinary, datetime(2026, 6, 15, 10)),
+                (ordinary, datetime(2026, 6, 17, 12)),
+                (ordinary, datetime(2027, 6, 5, 12)),
+                (datetime(2026, 12, 31, 12), datetime(2027, 1, 2, 12)),
+                (january, datetime(2026, 12, 31, 23)),
+                (january, datetime(2026, 12, 22, 1))):
+            text = f"Weekly limit: 100%\nNext reset: {expected:%B} {expected.day}, {expected:%H:%M}"
+            with self.subTest(now=now, text=text), patch("cli_usage.datetime", wraps=datetime) as clock, \
+                    patch("cli_usage.time.time", return_value=now.timestamp()):
+                clock.now.return_value = now
+                self.assertEqual(parse_reset(text), int(expected.timestamp()), text)
 
     def test_codex_used_up_keeps_normal_cadence_then_fast_after_reset(self):
         scheduler = RefreshScheduler(("codex",), 0)
