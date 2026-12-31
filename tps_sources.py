@@ -241,6 +241,8 @@ class TpsMonitor:
         self.claude_root = self.home / ".claude" if home else providers.claude_home()
         self.recent_work: list[dict[str, Any]] = []     # agent_tasks.AgentNotes.work, for the hover hint
         self.claude_pending: dict[str, dict[str, Any]] = {}
+        # A Claude session and its sub-agents can finish independently.
+        self.claude_activity: dict[tuple[str, str], tuple[str, float, str]] = {}
         self.claude_last_input: dict[str, float] = {}   # stream -> last user / tool-result record
         self.claude_request_starts: dict[tuple[str, str], float] = {}
         self.claude_streams: dict[tuple[str, str], Path] = {}   # (session, sub-agent) -> its record file
@@ -555,7 +557,7 @@ class TpsMonitor:
             if moment > now - 120:
                 model = (record.get("params") or {}).get("model", "")
                 provider = provider_for(model)
-                self.activity[session] = (provider if provider != "other" else "claude", moment, "请求中")
+                self.claude_activity[session, stream] = (provider if provider != "other" else "claude", moment, "请求中")
             return
         if kind not in ("assistant", "user"):
             return
@@ -578,7 +580,7 @@ class TpsMonitor:
         if kind == "user":
             self.claude_last_input[stream] = moment
             if moment > now - 120:
-                self.activity[session] = ("claude", moment, "请求中")
+                self.claude_activity[session, stream] = ("claude", moment, "请求中")
             return
         model = message.get("model") or ""
         usage = message.get("usage") or {}
@@ -607,14 +609,21 @@ class TpsMonitor:
         pending["seen_at"] = now
         if moment > now - 120:
             kind = provider_for(model)
-            self.activity[session] = (kind if kind != "other" else "claude", moment, "生成中")
+            self.claude_activity[session, stream] = (kind if kind != "other" else "claude", moment, "生成中")
 
     def _claude_emit(self, mid: str, now: float):
         pending = self.claude_pending.pop(mid, None)
-        if not pending or pending["output"] <= 0:
+        if not pending:
             return
         provider = provider_for(pending["model"])
         provider = provider if provider != "other" else "claude"   # Claude Code sessions default to Claude
+        stream = pending["stream"]
+        slot = (pending["session"], stream)
+        if pending["stop"] == "end_turn" and slot in self.claude_activity:
+            if self.claude_activity[slot][1] <= pending["last"]:
+                self.claude_activity[slot] = (provider, pending["last"], "刚完成生成")
+        if pending["output"] <= 0:
+            return
         tps, basis, seconds, delay = None, "Claude Code 输出计数（本次回复未记录开始输出的时刻）", None, None
         began, api_requested = pending.get("first_output"), pending.get("api_requested")
         if began is not None and api_requested is not None:
@@ -636,16 +645,10 @@ class TpsMonitor:
                 if MIN_TPS_SECONDS <= elapsed <= 600:
                     tps, seconds = round(pending["output"] / elapsed, 1), elapsed
                     basis = "Claude Code 端到端速率（真实输出token数÷请求发出至回复结束，含首字延迟，偏低）"
-        stream = pending.get("stream", pending["session"])
         self.add(Observation(key("claude", mid), "Claude Code", pending["session"], provider, pending["model"],
                              pending["last"], pending["output"], seconds, basis, True, tps,
                              pending.get("input", 0), pending.get("cached", 0),
                              "" if stream == pending["session"] else stream, pending["stop"] == "end_turn", delay), now)
-        if pending["stop"] == "end_turn":
-            if pending["last"] > now - 3:
-                self.activity[pending["session"]] = (provider, pending["last"], "刚完成生成")
-            elif self.activity.get(pending["session"], (None, 0))[1] <= pending["last"]:
-                self.activity.pop(pending["session"], None)
 
     def _claude_flush(self, now: float):
         for mid, pending in list(self.claude_pending.items()):
@@ -654,11 +657,21 @@ class TpsMonitor:
             quiet = now - pending["seen_at"]
             if pending["stop"] == "end_turn" or quiet >= (CLAUDE_SETTLE_SECONDS if pending["tool_done"] else CLAUDE_IDLE_FLUSH):
                 self._claude_emit(mid, now)
-        waiting = {pending["session"] for pending in self.claude_pending.values()}
-        for session, (provider, moment, state) in list(self.activity.items()):
-            claude_session = self.context.get(session, {}).get("source") == "Claude Code"
-            if (provider == "claude" or claude_session) and state != "刚完成生成" and session not in waiting and now - moment > CLAUDE_STALE_ACTIVITY:
-                self.activity.pop(session, None)
+        # Count a session once. A live stream wins over a sibling's final
+        # three-second display, regardless of the order files were read.
+        waiting = {(p["session"], p["stream"]) for p in self.claude_pending.values()}
+        for session, _ in self.claude_activity:
+            self.activity.pop(session, None)
+        for slot, marker in list(self.claude_activity.items()):
+            session, _ = slot
+            _, moment, state = marker
+            done = state == "刚完成生成"
+            if slot not in waiting and now - moment >= (3 if done else CLAUDE_STALE_ACTIVITY):
+                del self.claude_activity[slot]
+                continue
+            current = self.activity.get(session)
+            if not current or (not done, moment) > (current[2] != "刚完成生成", current[1]):
+                self.activity[session] = marker
 
     def _mimocode_databases(self) -> list[Path]:
         roots = [self.home / ".local/share/mimocode"]
@@ -940,11 +953,18 @@ class TpsMonitor:
             uncached = max(0, (number(usage.get("input_tokens"), 0) or 0) - cached)  # OpenAI input includes cache hits
             self.add(Observation(identity, source, session, provider_for(model), model, moment, int(output), seconds, basis, True, client_tps,
                                  int(uncached), int(cached)), now)
+            # Token usage ends one response. The turn can still be running
+            # tools or waiting for its next response. A tail read on startup
+            # may have missed task_started but still contain the tool call.
+            note = self.notes.notes.get(session)
+            ongoing = (note and note.working) or (context.get("response_has_tool_call") and not (note and note.ended_at))
             context["response_has_tool_call"] = False
             context["response_has_reasoning"] = False
             self.completed_at[session] = max(moment, previous)
             if self.activity.get(session, (None, 0, None))[1] <= moment:
-                if moment > now - 3:
+                if provider_for(model) == "codex" and ongoing and moment > now - 600:
+                    self.activity[session] = ("codex", moment, "客户端工作中")
+                elif moment > now - 3:
                     self.activity[session] = (provider_for(model), moment, "刚完成生成")
                 else:
                     self.activity.pop(session, None)

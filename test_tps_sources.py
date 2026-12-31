@@ -103,6 +103,36 @@ class TpsTests(unittest.TestCase):
         self.monitor._codex_record({"timestamp": self.now - 5, "type": "event_msg", "payload": {"type": "task_complete"}}, "s", self.now)
         self.assertIn("s", self.monitor.activity)
 
+    def test_codex_keeps_the_speed_icon_between_replies_until_task_end(self):
+        from quota_sources import QuotaSnapshot
+        from tray_icons import make_display_icon, make_tps_icon
+        item = QuotaSnapshot("codex", "Codex", 10080, 40, 60, self.now+86400, self.now, False, None)
+        for end in ("task_complete", "turn_aborted", "error"):
+            with self.subTest(end=end):
+                monitor = TpsMonitor(home=self.home)
+                monitor.context["s"] = {"source": "Codex", "model": "gpt-6.1-sol"}
+                monitor.client_stream_starts["s"] = [self.now-4]
+                def record(row):
+                    monitor.notes.codex("s", row)
+                    monitor._codex_record(row, "s", self.now)
+                record({"type": "event_msg", "timestamp": self.now-6, "payload": {"type": "task_started"}})
+                record(self.event(output=600))
+                live = monitor.poll(self.now+8)["providers"]["codex"]
+                self.assertEqual(live["active_sessions"], 1)
+                self.assertIsNotNone(live["display_tps"])
+                self.assertEqual(make_display_icon(item, "C", live), make_tps_icon(live, "C"))
+                record({"type": "event_msg", "timestamp": self.now+9, "payload": {"type": end}})
+                idle = monitor.poll(self.now+10)["providers"]["codex"]
+                self.assertEqual(idle["active_sessions"], 0)
+                self.assertNotEqual(make_display_icon(item, "C", idle), make_tps_icon(live, "C"))
+
+    def test_codex_tool_reply_read_mid_turn_survives_the_gap_but_expires(self):
+        self.monitor._codex_record({"timestamp": self.now-2, "type": "response_item",
+                                   "payload": {"type": "function_call"}}, "s", self.now)
+        self.monitor._codex_record(self.event(), "s", self.now)
+        self.assertEqual(self.monitor.poll(self.now+8)["providers"]["codex"]["active_sessions"], 1)
+        self.assertEqual(self.monitor.poll(self.now+601)["providers"]["codex"]["active_sessions"], 0)
+
     def test_finished_generation_recovers_idle_after_three_seconds(self):
         self.monitor.activity["s"] = ("codex", self.now - 1, "刚完成生成")
         self.monitor.last_discovery = self.now
@@ -541,6 +571,31 @@ class ClaudeStreamTests(unittest.TestCase):
     def result(self, stream, at, now=None):
         self.monitor._claude_record({"type": "user", "timestamp": at, "message": {"content": [{"type": "tool_result"}]}},
                                     "s", now or self.now, stream)
+
+    def test_one_claude_stream_ending_does_not_hide_the_other_streams_speed(self):
+        from quota_sources import QuotaSnapshot
+        from tray_icons import make_display_icon, make_tps_icon
+        t = self.now
+        self.request("s", "parent", t-10)
+        self.request("agent-a", "child", t-9)
+        self.line("s", "m1", "parent", t-6, 500, "tool_use", spent=2000)
+        self.line("agent-a", "m2", "child", t-1, 400, "end_turn", spent=2000)
+        item = QuotaSnapshot("claude", "Claude", 300, 40, 60, t+900, t, False, None)
+        live = self.monitor.poll(t+5)["providers"]["claude"]
+        self.assertEqual(live["active_sessions"], 1)
+        self.assertIsNotNone(live["display_tps"])
+        self.assertEqual(make_display_icon(item, "A", live), make_tps_icon(live, "A"))
+        self.line("s", "m3", "parent", t+6, 500, "end_turn", spent=2000, now=t+6)
+        self.assertEqual(self.monitor.poll(t+7)["providers"]["claude"]["active_sessions"], 1)
+        self.assertEqual(self.monitor.poll(t+10)["providers"]["claude"]["active_sessions"], 0)
+
+    def test_claude_child_stays_active_after_parent_and_expires_if_silent(self):
+        t = self.now
+        self.request("agent-a", "child", t-4)
+        self.line("s", "parent", "r1", t-1, 400, "end_turn", spent=2000)
+        self.assertEqual(self.monitor.poll(t+5)["providers"]["claude"]["active_sessions"], 1)
+        self.assertEqual(self.monitor.poll(t+95)["providers"]["claude"]["active_sessions"], 0)
+        self.assertFalse(self.monitor.claude_activity)
 
     def test_sub_agent_lines_do_not_settle_the_sessions_reply(self):
         t = self.now - 60
