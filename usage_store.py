@@ -20,6 +20,7 @@ from threading import Lock
 from typing import Any, Callable, Iterable
 
 import pricing
+from local_files import replace_settings
 from forecast import duration_text, forecast, same_window
 
 USAGE_PATH = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "Circlow" / "usage.json.gz"
@@ -280,7 +281,7 @@ class UsageStore:
                 temporary = self.path.with_suffix(".tmp")
                 with gzip.open(temporary, "wt", encoding="utf-8", compresslevel=6) as handle:
                     json.dump(payload, handle, separators=(",", ":"), ensure_ascii=False)
-                temporary.replace(self.path)
+                replace_settings(temporary, self.path)
                 return True
             except OSError:
                 self.dirty = True
@@ -584,7 +585,7 @@ class WeeklyLedger:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.path.with_suffix(".tmp")
             temporary.write_text(json.dumps({"windows": self.weeks}, separators=(",", ":")), encoding="utf-8")
-            temporary.replace(self.path)
+            replace_settings(temporary, self.path)
         except OSError:
             pass
 

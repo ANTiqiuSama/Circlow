@@ -15,6 +15,8 @@ import shutil
 import sys
 from pathlib import Path
 
+from local_files import retry_locked
+
 APP_NAME = "Circlow"                 # files, folders, the logger, mutexes
 DISPLAY_NAME = "环流"                 # what people read
 FULL_NAME = f"{DISPLAY_NAME} {APP_NAME}"
@@ -76,7 +78,7 @@ def migrate_data_dir(root: Path | None = None) -> str:
     if new.exists() or new.is_symlink() or not (old.exists() or old.is_symlink()):
         return ""
     try:
-        os.rename(old, new)
+        retry_locked(os.rename, old, new)
         return "renamed"
     except OSError:
         pass
