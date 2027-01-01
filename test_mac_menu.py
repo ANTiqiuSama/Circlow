@@ -191,7 +191,7 @@ class MacMenuTests(unittest.TestCase):
         snap = self.snapshot(remaining_percent=0.0, used_percent=100.0, resets_at=now + 4 * 3600 + 32 * 60,
                              credits_balance=59_800.0)
         rows = mac_menu.quota_rows(snap, now)
-        self.assertEqual(rows[0], "5 小时 · 已用完 · 购买额度 59.8K · 4小时32分钟后重置")
+        self.assertEqual(rows[0], "5 小时 · 已用完 · 积分余额 59.8K · 4小时32分钟后重置")
         self.assertIn("等待重置生效", mac_menu.quota_rows(self.snapshot(resets_at=now - 5), now)[0])
 
     def test_stale_menu_line_says_when_and_why(self):

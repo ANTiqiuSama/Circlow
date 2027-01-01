@@ -81,9 +81,9 @@ def paid_text(snapshot: QuotaSnapshot) -> str:
     """Codex used up but running on purchased credits: show what is left."""
     balance = snapshot.credits_balance
     if balance == float("inf"):
-        return "购买额度 无限"
+        return "积分余额 无限"
     number, unit = compact_usage(balance)
-    return f"购买额度 {number}{unit}"
+    return f"积分余额 {number}{unit}"
 
 
 def quota_rows(snapshot: QuotaSnapshot, now: float | None = None, deadline=None, history=None) -> list[str]:

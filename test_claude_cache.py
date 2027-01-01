@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import accounts
+from local_files import replace_settings
 import quota_sources as q
 from refresh_scheduler import RefreshScheduler
 
@@ -41,7 +42,7 @@ class UsageCacheTests(unittest.TestCase):
         data = {"oauthAccount": {"accountUuid": "a"}, "cachedUsageUtilization": self.answer}
         path = self.root / ".claude.json"
         path.with_suffix(".tmp").write_text(json.dumps(data))
-        path.with_suffix(".tmp").replace(path)
+        replace_settings(path.with_suffix(".tmp"), path)
 
     def test_fresh_dual_window_and_original_timestamp_survive_repeated_looks(self):
         with patch.object(q, "WATCHED", {"claude"}), patch.dict(q.HOVER_STARTED, {"claude": self.now}):

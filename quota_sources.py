@@ -51,7 +51,7 @@ class QuotaSnapshot:
     today_used: float | None = None          # MiMo Credits, not a daily quota
     today_date: str | None = None            # local date; do not reuse yesterday's total
     today_count: float | None = None         # MiMo: the account's tokens on today_date; None when not known
-    credits_balance: float | None = None     # Codex purchased credits left; None when not reported
+    credits_balance: float | None = None     # Codex credit balance; None when not reported
     reset_credits: int | None = None         # Codex free full resets (5 h + weekly) available
     reset_card_until: float | None = None    # Claude: when its unused reset card expires; 0 without one, None when not read
     held: bool = False                       # a doubtful reading set aside (not a failed read)
@@ -182,7 +182,7 @@ def _percent(value: Any) -> float | None:
 
 
 def _codex_credits(data: Any, has: str, balance: str) -> float | None:
-    """Purchased credits left: 0 without credits, inf when unlimited, None if not reported."""
+    """Credit balance: 0 without credits, inf when unlimited, None if not reported."""
     if not isinstance(data, dict) or not isinstance(data.get(has), bool):
         return None
     if data.get("unlimited") is True:

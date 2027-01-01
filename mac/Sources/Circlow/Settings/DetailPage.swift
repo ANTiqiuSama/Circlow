@@ -46,6 +46,10 @@ struct DetailPage: View {
                 .surfaceCard(radius: 12)
             }
 
+            if !model.credits.value.isEmpty {
+                CreditCard(credits: model.credits).id(model.credits.owner)
+            }
+
             if !model.metrics.isEmpty {
                 LazyVGrid(columns: FillColumns.make(width: width, minimum: 170, items: model.metrics.count),
                           alignment: .leading, spacing: 12) {
@@ -144,6 +148,49 @@ private struct WindowCard: View {
         .opacity(window.tone == "muted" ? 0.55 : 1)
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .surfaceCard(radius: 14)
+    }
+}
+
+private struct CreditCard: View {
+    let credits: CreditDetails
+    @Environment(\.appActions) private var actions
+    @LocalState private var editing = false
+    @LocalState private var dates = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("积分总余额").font(.headline)
+                Text(credits.value).font(.figure(19))
+                Spacer()
+                if !credits.owner.isEmpty && !editing {
+                    Button(credits.dates.isEmpty ? "登记到期日" : "编辑到期日") {
+                        dates = credits.dates
+                        editing = true
+                    }.glassButtonStyle()
+                }
+            }
+            Text(credits.summary).foregroundStyle(credits.urgent ? Palette.warning : Palette.text)
+            if !credits.projection.isEmpty { Text(credits.projection).foregroundStyle(Palette.text2) }
+            if editing {
+                Text("多个日期用逗号分隔，清空可取消。仅本机在到期前 7、3、1 天和当天提醒。")
+                    .foregroundStyle(Palette.text2)
+                HStack {
+                    TextField("YYYY-MM-DD", text: $dates)
+                    Button("取消") { editing = false }
+                    Button("保存") {
+                        actions.send(["cmd": "save_credit_dates", "owner": credits.owner, "dates": dates])
+                        editing = false
+                    }
+                }
+            } else {
+                Text("优先使用套餐额度。总余额可能含多笔积分，到期金额以账户为准。")
+                    .foregroundStyle(Palette.text2)
+            }
+        }
+        .font(.system(size: 13))
+        .padding(16)
         .surfaceCard(radius: 14)
     }
 }

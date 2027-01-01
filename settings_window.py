@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 
 import accounts
 import agent_tasks
+from local_files import replace_settings
 from forecast import PACE_EVEN, pace_bar
 from reset_watch import planning_deadline
 from icon_art import SPARE
@@ -96,7 +97,7 @@ def save_summary(config: dict, enabled: bool) -> None:
     temporary.write_text(json.dumps({**values, "enabled": enabled}, ensure_ascii=False, indent=2), encoding="utf-8")
     if os.name == "posix":
         os.chmod(temporary, 0o600)          # it holds the API key: readable by this user only
-    os.replace(temporary, path)
+    replace_settings(temporary, path)
 
 
 PAGES = (("overview", "概览"), ("sources", "来源"), ("iq", "模型智商"), ("tasks", "任务"), ("general", "常规"))
@@ -1430,6 +1431,9 @@ class SettingsWindow:
         self.overview_providers.pack(fill="x")
         self.overview_rows = {}
         self.overview_keys = ()
+        self.overview_credit = self.para(board.inner, size=9, color=view.GREEN, cursor="hand2")
+        self.overview_credit.bind("<ButtonRelease-1>", lambda _: self.show_detail("codex"))
+        self.keyboard_action(self.overview_credit, lambda: self.show_detail("codex"))
 
     def _metric_strip(self, parent, command=None):
         tk, S = self.tk, self.S
@@ -1576,6 +1580,14 @@ class SettingsWindow:
             self._repaint(inner, ui_motion.blend(view.SURFACE, color, .13) if working else view.SURFACE, skip=bar)
             if str(bar.cget("bg")) != (color if working else str(inner.cget("bg"))):
                 bar.configure(bg=color if working else str(inner.cget("bg")))
+        credits = view.credit_details(self.app, self.app.snapshots["codex"], time.time()) if "codex" in keys else None
+        if credits and (credits.balance or credits.dates):
+            self.set_text(self.overview_credit, f"Codex 积分 {credits.value}  ·  {credits.due}  ›",
+                          fg=view.WARN if credits.urgent else view.GREEN)
+            if not self.overview_credit.winfo_manager():
+                self.overview_credit.pack(fill="x", pady=(self.S(5), 0))
+        elif self.overview_credit.winfo_manager():
+            self.overview_credit.pack_forget()
 
     def _repaint(self, widget, bg, skip=None):
         """Give a frame and everything in it one background (a row picked out or let go)."""
@@ -1699,7 +1711,8 @@ class SettingsWindow:
         self.detail_quota_rows = []
         self.detail_forecast = self.para(hero.inner, size=10, color=view.INK_2)
         self.detail_reset = self.para(hero.inner, size=9, color=view.INK_3)
-        facts = tk.Frame(page, bg=view.BG)
+        self._credit_card(page)
+        facts = self.detail_facts = tk.Frame(page, bg=view.BG)
         facts.pack(fill="x", padx=(0, S(self.MONITOR_EDGE)), pady=(S(18), S(16)))
         self.label(facts, "今日用量", 11, weight="bold").pack(anchor="w", pady=(0, S(8)))
         self.detail_metrics = self._metric_strip(facts)
@@ -1711,6 +1724,77 @@ class SettingsWindow:
         self.detail_diag_toggle.pack(anchor="w", pady=(S(8), 0))
         self.detail_diagnostics = self.panel(facts, padx=16, pady=10, radius=8).inner
         self.detail_diagnostics.rows = []
+
+    def _credit_card(self, page):
+        tk, S = self.tk, self.S
+        self.credit_card = self.panel(page, padx=15, pady=11, radius=8)
+        body = self.credit_card.inner
+        head = tk.Frame(body, bg=view.SURFACE)
+        head.pack(fill="x")
+        self.label(head, "积分总余额", 11, weight="bold").pack(side="left")
+        self.credit_value = self.label(head, size=17, color=view.GREEN, weight="bold")
+        self.credit_value.pack(side="left", padx=S(12))
+        self.credit_edit = self.link(head, "登记到期日", self._edit_credits)
+        self.credit_due = self.para(body, size=10, color=view.INK)
+        self.credit_due.pack(fill="x", pady=(S(3), 0))
+        self.credit_pace = self.para(body, size=9, color=view.INK_2)
+        self.credit_help = self.para(body, size=9, color=view.INK_3)
+        self.credit_help.pack(fill="x", pady=(S(3), 0))
+        self.credit_form = tk.Frame(body, bg=view.SURFACE)
+        self.credit_input = tk.StringVar()
+        self.button(self.credit_form, "保存", self._save_credits).pack(side="right")
+        self.button(self.credit_form, "取消", self.credit_form.pack_forget).pack(side="right", padx=S(6))
+        self.credit_entry = self.entry(self.credit_form, self.credit_input)
+        self.credit_entry.pack(side="left", fill="x", expand=True)
+        self.credit_entry.field.bind("<Return>", lambda _: self._save_credits())
+        self.credit_entry.field.bind("<Escape>", lambda _: self.credit_form.pack_forget())
+        self.credit_owner = None
+
+    def _edit_credits(self):
+        self.credit_input.set(", ".join(self.credits.dates))
+        self.credit_form.pack(fill="x", pady=(self.S(6), 0))
+        self.credit_entry.field.focus_set()
+        self.refresh_live()
+
+    def _save_credits(self):
+        try:
+            self.app.save_credit_dates(self.credit_owner, self.credit_input.get())
+        except (OSError, ValueError) as error:
+            self.say(f"未能保存：{error}")
+            return
+        self.credit_form.pack_forget()
+        self.say("已更新本机的积分到期提醒")
+        self.refresh_live()
+
+    def _fill_credits(self, snapshot, now):
+        data = self.credits = view.credit_details(self.app, snapshot, now)
+        if not data or self.credit_owner != snapshot.account:
+            self.credit_form.pack_forget()
+            self.credit_owner = snapshot.account if data else None
+        if not data:
+            self.credit_card.pack_forget()
+            return
+        if not self.credit_card.winfo_manager():
+            self.credit_card.pack(before=self.detail_facts, fill="x", padx=(0, self.S(self.MONITOR_EDGE)),
+                                  pady=(self.S(12), 0))
+        if data.editable:
+            self.set_text(self.credit_edit, "编辑到期日" if data.dates else "登记到期日")
+            if not self.credit_edit.winfo_manager():
+                self.credit_edit.pack(side="right")
+        else:
+            self.credit_edit.pack_forget()
+        self.set_text(self.credit_value, data.value)
+        self.set_text(self.credit_due, data.summary, fg=view.WARN if data.urgent or data.broken else view.INK)
+        self.set_text(self.credit_pace, data.projection)
+        if data.projection:
+            if not self.credit_pace.winfo_manager():
+                self.credit_pace.pack(before=self.credit_help, fill="x", pady=(self.S(3), 0))
+        else:
+            self.credit_pace.pack_forget()
+        tip = "优先使用套餐额度。总余额可能含多笔积分，到期金额以账户为准。"
+        if self.credit_form.winfo_manager():
+            tip = "按邮件填写 YYYY-MM-DD，多个日期用逗号分隔，清空可取消。仅本机在到期前 7、3、1 天和当天提醒。"
+        self.set_text(self.credit_help, tip)
 
     def show_detail(self, provider, slide="forward"):
         if provider not in getattr(self.app, "snapshots", {}):
@@ -1848,11 +1932,11 @@ class SettingsWindow:
         self._fill_detail_quota(view.detail_quota_rows(snapshot, now, deadline, getattr(self.app, "history", None)), provider,
                                 [tones.get(row[4][0]) for row in view.detail_windows(snapshot, now)])
 
-        forecast, tone = ("", "unknown")
-        if snapshot.display_remaining is not None and not (snapshot.stale or snapshot.error or snapshot.held):
-            forecast, tone = self.app.headline_forecast(provider)
-        if forecast and tone in ("warn", "danger"):
-            self.set_text(self.detail_forecast, forecast, fg=view.hex_color(view.TONE_COLORS[tone]))
+        self._fill_credits(snapshot, now)
+        forecast, tone = view.detail_outlook(self.app, snapshot, now)
+        if forecast:
+            shade = view.hex_color(view.TONE_COLORS[tone]) if tone in view.TONE_COLORS else view.INK_2
+            self.set_text(self.detail_forecast, forecast, fg=shade)
             if not self.detail_forecast.winfo_manager():
                 self.detail_forecast.pack(fill="x", pady=(self.S(5), 0))
         elif self.detail_forecast.winfo_manager():

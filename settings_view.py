@@ -44,6 +44,33 @@ def percent(value: float) -> str:
     return percent_number(value, 1) + "%"
 
 
+def detail_outlook(tray, snapshot, now):
+    """Include comfortable windows, using the same reset and rate as the tray."""
+    if snapshot.display_remaining is None or snapshot.stale or snapshot.error or snapshot.held:
+        return "", "unknown"
+    text, tone = tray.headline_forecast(snapshot.provider)
+    if snapshot.provider == "codex" and hasattr(tray, "window_outlooks"):
+        items = tray.window_outlooks("codex", now)
+        rates = []
+        for label, prediction, remaining, reset, minutes in items:
+            if not prediction or not prediction.rate_per_hour or not remaining or (reset and reset <= now):
+                continue
+            per_day = (minutes or 0) >= 1440
+            rate = prediction.rate_per_hour * (24 if per_day else 1)
+            window = "周额度" if label == "每周" else label + "额度"
+            rates.append(f"{window}{'日均' if per_day else '每小时'}约用 {percent(rate)}")
+        if rates:
+            text = "，".join(rates) + "。" + text
+    return text, tone
+
+
+def credit_details(tray, snapshot, now):
+    watch = getattr(tray, "credit_watch", None)
+    if snapshot.provider == "codex" and watch is not None:
+        return watch.view(snapshot, now)
+    return None
+
+
 def mix(top, amount, base=CARD_RGB):
     """Opaque blend onto the card: draw calls replace pixels, they do not composite."""
     return tuple(round(b + (t - b) * amount) for b, t in zip(base[:3], top[:3])) + (255,)
@@ -244,8 +271,8 @@ def overview_metrics(snapshots, history, outputs, names, now, active=(), last=No
                               f"{name} · {percent(start)} → {percent(end)}", provider=provider)
     if runs:
         eta, name, provider, remaining, basis, paid = min(runs, key=lambda item: (item[-1], item[0]))
-        value = ("免费额度已用完" if paid else "额度已用完") if remaining <= 0 else f"约 {duration_text(eta - now)}后用完"
-        context = (f"{name} · 可用付费额度" if paid else name) if remaining <= 0 else f"{name} · {basis}"
+        value = ("套餐额度已用完" if paid else "额度已用完") if remaining <= 0 else f"约 {duration_text(eta - now)}后用完"
+        context = (f"{name} · 可用积分" if paid else name) if remaining <= 0 else f"{name} · {basis}"
         focus = OverviewMetric("预计用尽" if remaining > 0 else "额度状态", value, context, WARN, provider)
     elif resets:
         reset, name, provider = min(resets, key=lambda item: item[0])

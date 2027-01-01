@@ -28,6 +28,7 @@ except ImportError:   # macOS: mac_menu drives QuotaTray headless with its own i
     pystray = hover_details = HoverDetails = HoverIcon = None
 from PIL import Image
 
+import accounts
 import agent_panel
 import agent_tasks
 import agent_hints
@@ -53,6 +54,7 @@ import session_links
 import launchers
 import sync_hub
 import codex_upkeep
+from credit_watch import CreditWatch
 from local_sync import LocalSync, PERFORMANCE_SAVE_SECONDS  # noqa: F401
 from quota_charts import (ChartData, detail_windows, menu_summary, panel_windows, provider_letter, reset_plan,
                           weekly_series_name, window_label)  # noqa: F401
@@ -281,6 +283,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         self.stop_event = threading.Event()
         self.wake = threading.Event()
         self.history = QuotaHistory()
+        self.credit_watch = CreditWatch((record_root or DATA_DIR) / "codex_credits.json")
         self.scheduler = RefreshScheduler(PROVIDERS, time.time())
         self.usage = UsageStore()
         self.weekly = WeeklyLedger()
@@ -407,7 +410,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                              else f"预告在 {reset_distance(until, now)}内重置")
                 return f"{low}，{'低额度' if low_slots else '接近用尽'}，{reset}", "warn"
             if state == "paid":
-                using = "正在用购买的额度" if self.source_working(provider) else "可用购买的额度继续"
+                using = "可用积分继续"
                 return f"{names}额度已用完，{using}；{back}", "warn"
             if state == "inferred":
                 return f"{names}额度已用完，仍有输出，可能使用额外额度；{back}", "warn"
@@ -572,7 +575,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                 key = window_series(provider, snapshot.window_minutes, bool(original))
                 slot = positions.get(key)
                 if slot is not None:
-                    note = ("购买额度" if state == "paid" else "可能额外额度" if state == "inferred"
+                    note = ("积分余额" if state == "paid" else "可能额外额度" if state == "inferred"
                             else "接近用尽" if state in ("near", "near_working") else "已用完")
                     if state == "paid" and balance is not None:
                         # The credits left replace the "0 %" figure itself.
@@ -597,7 +600,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if snapshot is not None and (snapshot.stale or snapshot.held):
             status, tone = "待核对" if snapshot.held else "旧数据", "stale"
         elif state == "paid":
-            status, tone = ("购买额度运行" if working or self.source_working(provider) else "可用购买额度"), "paid"
+            status, tone = ("可用积分", "paid")
         elif state == "inferred":
             status, tone = "可能使用额外额度", "paid"
         elif state == "working":
@@ -648,6 +651,10 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if any(notes.values()):
             quota_hints = ([("spare", key, note) for key, note in notes.items() if note]
                            + [row for row in quota_hints if not notes.get(row[1])])[:2]
+        if provider == "codex" and snapshot and getattr(self, "credit_watch", None):
+            credits = self.credit_watch.view(snapshot, now)
+            if credits.urgent or (credits.balance and credits.balance != float("inf")):
+                quota_hints.insert(0, ("spare", provider, f"积分总余额 {credits.value} · {credits.due}"))
         rows = [row for row in rows if row[0] == "stuck"] + quota_hints + [row for row in rows if row[0] != "stuck"]
         hints = tuple((kind, provider_letter(source) if source else "M", text) for kind, source, text in rows)
         today_used = plan_tokens = None
@@ -1121,6 +1128,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                     if self.history is not None:
                         self.history.save()         # the samples of the last minute, if any
                     self.note_weeks()
+                    self.check_credits(now)
                     if now - self.__dict__.setdefault("cleaned_at", now) >= TEMPORARY_MIN_AGE:
                         self.cleaned_at = now       # the start-up cleaning, for a tray left running for days
                         clean_stale_temporaries()
@@ -1437,11 +1445,29 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         outlook = getattr(self, "reset_outlook", None)
         os.startfile(outlook.page if outlook else "https://codex-reset.com/")  # type: ignore[attr-defined]
 
-    def notify(self, provider: str, title: str, message: str) -> None:
+    def save_credit_dates(self, account, dates):
+        snapshot = self.snapshots.get("codex")
+        if not snapshot or not account or snapshot.account != account or accounts.key("codex") != account:
+            raise ValueError("Codex 账号已变化，请刷新后重试")
+        self.credit_watch.configure(account, dates, time.time())
+
+    def check_credits(self, now):
+        snapshot = self.snapshots.get("codex")
+        if not snapshot or not snapshot.account or not getattr(self, "record_root", None):
+            return
+        try:
+            if accounts.key("codex") == snapshot.account:
+                self.credit_watch.tick(snapshot, now, lambda title, body: self.notify("codex", title, body))
+        except (ValueError, OSError):
+            log.exception("Cannot update Codex credit reminders")
+
+    def notify(self, provider: str, title: str, message: str) -> bool:
         try:
             self.icons[provider].notify(message[:250], title[:60])
+            return True
         except Exception:
             log.exception("notification failed")
+            return False
 
     TEST_NOTICE = ("环流 · 测试通知", "通知工作正常：额度重置和全局重置预测会这样提醒你。")
 

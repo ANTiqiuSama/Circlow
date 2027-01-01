@@ -215,7 +215,7 @@ def menu_summary(snapshot, now: float, history=None) -> str:
     elif snapshot.stale or (known and snapshot.error):
         parts.append("旧数据")
     elif snapshot.provider == "codex" and any(left <= 0 for _, left in known) and (snapshot.credits_balance or 0) > 0:
-        parts.append("有购买额度")
+        parts.append("有可用积分")
     return " · ".join(parts)
 
 
@@ -503,7 +503,7 @@ class ChartData:
         if empty:
             if not any(reset and reset > due for reset in empty):
                 return ""
-            note = "，可用购买额度" if (item.credits_balance or 0) > 0 else ""
+            note = "，可用积分" if (item.credits_balance or 0) > 0 else ""
             return f"Codex 订阅额度已用完{note}，预告 {when} 前重置"
         # Keep a regular reset that occurs before the announcement.
         affected = [row for row in rows if row[2] and row[2] > due and row[3] in (300, 10080)]

@@ -338,6 +338,10 @@ def overview_view(tray, now: float, minutes: int, events, daily) -> dict:
         snapshot = tray.snapshots[key]
         working = key in active
         note, warning = view.overview_source_note(snapshot, working, now)
+        credits = view.credit_details(tray, snapshot, now)
+        credit_note = ""
+        if credits and (credits.balance or credits.dates):
+            credit_note = f"积分 {credits.value} · {credits.due.split(' · ')[0]}"
         tones = window_tones(snapshot, now, getattr(tray, "history", None))
         due = deadlines[key]
         rows = [{"label": label, "tag": deadline_tag(key, planned_reset(reset_at, due), due),
@@ -347,7 +351,8 @@ def overview_view(tray, now: float, minutes: int, events, daily) -> dict:
                  "reset_at": future_time(planned_reset(reset_at, due), now), "window_seconds": window_seconds(minutes)}
                 for label, remaining, reset_at, minutes, series in summary_windows(snapshot, now, getattr(tray, "history", None))]
         sources.append({"key": key, "name": names[key], "color": view.monitor_color(key), "working": working,
-                        "note": note, "warn": warning, "rows": rows})
+                        "note": note, "warn": warning, "rows": rows, "credit_note": credit_note,
+                        "credit_urgent": bool(credits and credits.urgent)})
     chart_events = events
     store = getattr(tray, "usage", None)
     if minutes > 1440 and store is not None:
@@ -404,9 +409,8 @@ def detail_view(tray, provider: str, now: float) -> dict | None:
     status, shade = view.detail_status(snapshot)
     if reason == "正在刷新":
         status, shade = "正在刷新", view.GREEN
-    forecast, tone = "", "unknown"
-    if snapshot.display_remaining is not None and not (snapshot.stale or snapshot.error or snapshot.held):
-        forecast, tone = tray.headline_forecast(provider)
+    forecast, tone = view.detail_outlook(tray, snapshot, now)
+    credits = view.credit_details(tray, snapshot, now)
     data = tray.performance.get("providers", {}).get(provider, {})
     store = getattr(tray, "usage", None)
     output = replies = 0
@@ -434,7 +438,10 @@ def detail_view(tray, provider: str, now: float) -> dict | None:
             "status": status, "status_color": hex_rgb(shade),
             "options": [[key, view.PROVIDER_NAMES.get(key, key)] for key in tray_positions(tray.snapshots)],
             "windows": windows,
-            "forecast": forecast if tone in ("warn", "danger") else "",
+            "forecast": forecast,
+            "credits": ({"value": credits.value, "summary": credits.summary, "projection": credits.projection,
+                         "urgent": credits.urgent, "dates": ", ".join(credits.dates),
+                         "owner": snapshot.account if credits.editable else ""} if credits else {}),
             "forecast_color": hex_rgb(view.TONE_COLORS.get(tone, view.INK_2)),
             "metrics": [{"title": "今日输出 · 本机", "value": f"{view.tokens_text(output)} tokens"},
                         {"title": "今日回复 · 本机", "value": f"{replies:,} 次"},
@@ -798,6 +805,12 @@ class Engine:
             return None
         self.tray.save_mimo_manual(total, end, str(command.get("used") or "").strip(), str(command.get("name") or "").strip())
         self.say("✓ 已保存手动套餐", now)
+
+    def cmd_save_credit_dates(self, command, now):
+        if not isinstance(command.get("dates"), str):
+            raise ValueError("请填写到期日或清空日期")
+        self.tray.save_credit_dates(command.get("owner"), command["dates"])
+        self.say("已更新本机的积分到期提醒", now)
 
     def cmd_test_notify(self, command, now):
         self.tray.test_notification()

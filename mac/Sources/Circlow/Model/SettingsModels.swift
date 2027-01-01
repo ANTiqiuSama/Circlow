@@ -85,6 +85,8 @@ struct SourceQuota: Equatable, ListModel {
     var note: String
     var warn: Bool
     var rows: [QuotaRow]
+    var creditNote: String
+    var creditUrgent: Bool
 
     init(_ j: JSON) {
         key = j["key"].string
@@ -94,6 +96,8 @@ struct SourceQuota: Equatable, ListModel {
         note = j["note"].string
         warn = j["warn"].bool
         rows = j["rows"].list()
+        creditNote = j["credit_note"].string
+        creditUrgent = j["credit_urgent"].bool
     }
 }
 
@@ -226,6 +230,7 @@ struct DetailModel: Equatable, JSONModel {
     var statusColor: String
     var options: [KeyName]
     var windows: [DetailWindow]
+    var credits: CreditDetails
     var forecast: String
     var forecastColor: String
     var metrics: [Metric]
@@ -239,10 +244,25 @@ struct DetailModel: Equatable, JSONModel {
         statusColor = j["status_color"].string
         options = KeyName.pairs(j["options"])
         windows = j["windows"].list()
+        credits = CreditDetails(j["credits"])
         forecast = j["forecast"].string
         forecastColor = j["forecast_color"].string
         metrics = j["metrics"].list()
         groups = j["groups"].list()
+    }
+}
+
+struct CreditDetails: Equatable, JSONModel {
+    let value, summary, projection, dates, owner: String
+    let urgent: Bool
+
+    init(_ j: JSON) {
+        value = j["value"].string
+        summary = j["summary"].string
+        projection = j["projection"].string
+        dates = j["dates"].string
+        owner = j["owner"].string
+        urgent = j["urgent"].bool
     }
 }
 

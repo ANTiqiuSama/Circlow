@@ -869,7 +869,7 @@ class AgentPanelTests(PanelFixture, unittest.TestCase):
         self.tray.snapshots["codex"] = codex
         model = self.tray.panel("codex")
         self.assertEqual(model.figure_of(0), ("59.8", "K"))
-        self.assertEqual((model.quota[0][2], model.tone_of(0)), ("购买额度", "paid"))
+        self.assertEqual((model.quota[0][2], model.tone_of(0)), ("积分余额", "paid"))
         self.assertIsNone(model.figure_of(1))                      # the weekly window keeps its %
         scene = agent_panel.Scene()
         scene.set_model(model, 0)

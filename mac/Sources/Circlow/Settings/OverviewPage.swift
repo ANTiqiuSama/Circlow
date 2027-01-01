@@ -170,6 +170,11 @@ struct SourceCardFace: View {
                              tone: source.warn ? Palette.warning : (source.working ? color : Palette.text2),
                              live: source.working)
                 }
+                if !source.creditNote.isEmpty {
+                    Text(source.creditNote)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(source.creditUrgent ? Palette.warning : Palette.text2)
+                }
             }
             .fixedSize()
             if source.rows.isEmpty {

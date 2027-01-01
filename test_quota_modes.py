@@ -42,7 +42,7 @@ class QuotaModeTests(unittest.TestCase):
                     self.reading(five, week, provider)
                     model = self.tray.panel(provider)
                     self.assertNotIn("额度模式", model.status)
-                    self.assertNotIn("购买额度", model.status)
+                    self.assertNotIn("积分余额", model.status)
                     self.assertIn("在工作", model.status)
                     self.assertFalse(any(model.quota_figures))
                     self.assertNotIn("已用完", model.forecast)
@@ -64,7 +64,7 @@ class QuotaModeTests(unittest.TestCase):
         self.assertIsNotNone(model.figure_of(0))
         self.assertIsNone(model.figure_of(1))
         self.assertEqual(model.quota[1][1], 6)
-        self.assertNotIn("购买额度", model.quota[1][2])
+        self.assertNotIn("积分余额", model.quota[1][2])
         self.assertNotIn("每周额度已用完", model.forecast)
         self.assertNotIn("4天", model.forecast)  # only the empty 5-hour window must recover
 
@@ -144,13 +144,13 @@ class QuotaModeTests(unittest.TestCase):
             with self.subTest(five=five, week=week):
                 rows = mac_menu.quota_rows(self.reading(five, week), self.now)
                 self.assertTrue(all("剩余" in row for row in rows))
-                self.assertFalse(any("已用完" in row or "购买额度" in row for row in rows))
+                self.assertFalse(any("已用完" in row or "积分余额" in row for row in rows))
 
     def test_mac_menu_marks_only_actual_zero_as_purchased(self):
         rows = mac_menu.quota_rows(self.reading(0, 6), self.now)
-        self.assertIn("购买额度", rows[0])
+        self.assertIn("积分余额", rows[0])
         self.assertIn("剩余 6%", rows[1])
-        self.assertNotIn("购买额度", rows[1])
+        self.assertNotIn("积分余额", rows[1])
 
     def test_legacy_and_current_synced_readings_use_same_mode_decision(self):
         snapshot = self.reading()

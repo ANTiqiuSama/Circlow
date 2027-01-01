@@ -16,6 +16,7 @@ from threading import Lock
 from typing import Any, Iterable
 
 from quota_windows import pool_series as pool_window_series, planned_reset, quota_depleted, window_series
+from local_files import replace_settings
 
 HISTORY_PATH = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "Circlow" / "history.json"
 KEEP_SECONDS = 31 * 86400       # The retention period is independent of the live forecast horizon.
@@ -542,7 +543,7 @@ class QuotaHistory:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.path.with_suffix(".tmp")
             temporary.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-            temporary.replace(self.path)
+            replace_settings(temporary, self.path)
         except OSError:
             with self.lock:
                 self.dirty = True
