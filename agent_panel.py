@@ -126,6 +126,14 @@ class QuotaPlan:
 
 
 @dataclass(frozen=True)
+class CreditMeter:
+    balance: float | None
+    fraction: float | None
+    note: str
+    urgent: bool
+
+
+@dataclass(frozen=True)
 class PanelModel:
     provider: str
     letter: str
@@ -166,6 +174,7 @@ class PanelModel:
     reset_announced: bool = False
     announced_slots: tuple[int, ...] = ()
     tps_note: str = ""                           # under the TPS figure: the wait it leaves out ("首字 1.1 秒")
+    credit_meter: CreditMeter | None = None      # independent of plan windows, reset forecasts and TPS
 
     def slot_of(self, column: int) -> int:
         return self.quota_slots[column] if column < len(self.quota_slots) else column
@@ -177,8 +186,12 @@ class PanelModel:
         return self.quota_tones[slot] if slot < len(self.quota_tones) else ""
 
     def columns(self):
-        return meter_columns(min(MAX_COLUMNS, len(self.quota)) + (self.provider == "mimo"),
+        return meter_columns(min(MAX_COLUMNS, len(self.quota)) + bool(self.extra_label),
                              self.provider != "gemini", bool(self.column_iq))
+
+    @property
+    def extra_label(self) -> str:
+        return "积分余额" if self.credit_meter else self.today_label
 
     def time_left_of(self, slot: int, now: float) -> float | None:
         """The share of a window's time still left (0..1), which its quota is
@@ -229,7 +242,7 @@ class PanelModel:
                     return f"每周 · {row.heading}"
                 return row.heading
             if (len(self.quota) == 1 and self.quota_names and self.quota_minutes
-                    and self.quota_minutes[0] == 10080 and self.provider not in ("gemini", "codex", "grok")
+                    and self.quota_minutes[0] == 10080 and (self.credit_meter or self.provider not in ("gemini", "codex", "grok"))
                     and self.quota_names[0] and self.quota_names[0] != label):
                 return f"{self.quota_names[0]} · {label}"
             return label
@@ -237,7 +250,7 @@ class PanelModel:
                 tuple((title(slot, item[0]), item[2] if len(item) > 2 else "", self.tone_of(slot), tag(slot))
                       for slot, item in enumerate(self.quota[:MAX_COLUMNS])),
                 (self.banner, self.banner_alert, self.intel, self.intel_note),
-                (self.forecast, self.forecast_tone, self.quota_plan), self.today_label, chart_extra_for(self),
+                (self.forecast, self.forecast_tone, self.quota_plan), self.extra_label, chart_extra_for(self),
                 self.reset_announced, self.announced_slots, self.column_iq, self.tps_label, hint_height(self, scale))
 
     @property
@@ -1083,6 +1096,21 @@ class Scene:
                 offset = draw.textlength(name + " ", font=ui_font(max(1, round(SMALL_FONT * scale)), "bold")) if name else 0
                 draw.text((at(x) + offset, at(meter_top + RESET_Y)), note, font=face,
                           fill=SPARE if pace_bar(value, left) >= PACE_EVEN else AHEAD, anchor="lt")
+        if model.credit_meter:
+            meter = model.credit_meter
+            x, end = columns[-2]
+            color = CLAY if meter.urgent else PAID
+            number, unit = compact_usage(meter.balance)
+            blit_at(frame, figure(number, unit, color, color, scale), at(x), at(meter_top + FIGURE_Y))
+            width, height = round((end - x) * scale), max(1, round(BAR_H * scale))
+            top = int(at(meter_top + BAR_MID)) - height // 2
+            if meter.fraction is not None:
+                extent = max(height, round(width * meter.fraction)) if meter.fraction else 0
+                frame.alpha_composite(pace_sprite(width, height, width, extent, color), (round(at(x)), top))
+            face = ui_font(max(1, round(SMALL_FONT * scale)))
+            note = forecast_text(meter.note, width, face, draw)
+            draw.text((at(x), at(meter_top + RESET_Y)), note, font=face,
+                      fill=color if meter.urgent else SECONDARY_TEXT, anchor="lt")
         if model.provider == "mimo":
             number, unit = compact_usage(None if model.today_figure is None else self.today_usage.value)
             blit_at(frame, figure(number, unit, accent(model.letter), SECONDARY_TEXT, scale),
@@ -2137,7 +2165,8 @@ def background(header: tuple, field_px: int, scale: float) -> Image.Image:
 def _header_model(header: tuple) -> PanelModel:
     (letter, title, status, tone, _tokens, meters, (banner, alert, intel, note), forecast, daily,
      chart_padding, announced, slots, _iq, show_tps, hints) = header
-    return PanelModel("mimo" if daily else "" if show_tps else "gemini", letter, title, status, tuple((label, None, reset) for label, reset, *_ in meters), None, (),
+    provider = "codex" if daily == "积分余额" else "mimo" if daily else "" if show_tps else "gemini"
+    return PanelModel(provider, letter, title, status, tuple((label, None, reset) for label, reset, *_ in meters), None, (),
                       tone, banner, forecast[0], forecast[1], banner_alert=alert, quota_plan=forecast[2],
                       intel=intel, intel_note=note, chart_padding=chart_padding, reset_announced=announced, announced_slots=slots,
                       quota_tones=tuple(column_tone for _, _, column_tone, _ in meters), hint_space=hints)

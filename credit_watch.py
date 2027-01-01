@@ -66,6 +66,30 @@ class CreditView:
     span: float
     editable: bool
     broken: bool
+    peak: float
+
+    @property
+    def fraction(self):
+        if self.balance is None or not self.peak or not math.isfinite(self.balance):
+            return None
+        return min(1.0, self.balance / self.peak)
+
+    @property
+    def meter_note(self):
+        if self.balance is None:
+            return "待读取"
+        if self.dates:
+            return self.due.split(" · ")[0]
+        return f"本机峰值 {number(self.peak)}"
+
+    @property
+    def reminder(self):
+        if not self.days or not self.balance or not math.isfinite(self.balance):
+            return ""
+        if len(self.dates) > 1:
+            return f"最近一笔还剩 {self.days} 天 · 已登记 {len(self.dates)} 个到期日"
+        target = math.ceil(self.balance / self.horizon)
+        return f"还有 {self.days} 天 · 用完总余额需日均 {target:,} 积分"
 
     @property
     def value(self):
@@ -140,7 +164,10 @@ class CreditWatch:
                 if (any(stage not in STAGES for stage in sent.values())
                         or any(a[0] >= b[0] or a[1] < b[1] for a, b in zip(samples, samples[1:]))):
                     raise ValueError
-                self.accounts[key] = dict(dates=dates, samples=samples, sent=sent,
+                peak = float(row.get("peak", samples[0][1] if samples else 0))
+                if not math.isfinite(peak) or peak < 0:
+                    raise ValueError
+                self.accounts[key] = dict(dates=dates, samples=samples, sent=sent, peak=peak,
                                           ask=bool(row.get("ask")))
         except FileNotFoundError:
             pass
@@ -157,7 +184,7 @@ class CreditWatch:
         replace_settings(temp, self.path)
 
     def _row(self, key):
-        return self.accounts.setdefault(key, dict(dates=[], samples=[], sent={}, ask=False))
+        return self.accounts.setdefault(key, dict(dates=[], samples=[], sent={}, ask=False, peak=0))
 
     def configure(self, key, text, now):
         if not key:
@@ -193,7 +220,8 @@ class CreditWatch:
                     and samples[-1][0] - samples[0][0] >= DAY):
                 span = (samples[-1][0] - samples[0][0]) / DAY
                 pace = (samples[0][1] - value) / span
-            return CreditView(value, dates, days, horizon, pace, span, bool(key) and not self.broken, self.broken)
+            peak = max(row.get("peak", 0), value if value and math.isfinite(value) else 0)
+            return CreditView(value, dates, days, horizon, pace, span, bool(key) and not self.broken, self.broken, peak)
 
     def _record(self, row, snapshot, value):
         at = snapshot.updated_at
@@ -216,6 +244,8 @@ class CreditWatch:
                 samples = []
         elif value and not row["dates"]:
             row["ask"] = True
+        # Keep the scale stable as the rate estimator's seven-day window moves.
+        row["peak"] = max(row["peak"], value)
         row["samples"] = [s for s in samples if at - s[0] <= 7 * DAY] + [[at, value]]
         return True
 

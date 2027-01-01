@@ -38,6 +38,48 @@ class CreditTests(unittest.TestCase):
         self.watch.tick(snapshot, now, self.notice)
         return self.watch.view(snapshot, now)
 
+    def test_meter_uses_account_peak_even_beyond_the_rate_window(self):
+        self.tick(at(1), balance=800)
+        self.watch = CreditWatch(self.path)
+        self.assertEqual(self.tick(at(10), balance=200).fraction, .25)
+        self.assertEqual(self.tick(at(11), balance=200, account="b").fraction, 1)
+        self.assertEqual(self.tick(at(12), balance=0).fraction, 0)
+        self.assertIsNone(self.tick(at(13), balance=None).fraction)
+        self.assertIsNone(self.tick(at(14), stale=True).fraction)
+        self.assertEqual(self.tick(at(15), balance=900).peak, 900)
+
+    def test_credit_meter_beside_week_and_tps_does_not_replace_zero_plan(self):
+        import agent_panel
+        now = at(18)
+        self.watch.configure("a", "2030-01-20", at(1))
+        self.tick(at(1), balance=1000)
+        tray = tray_app.QuotaTray.__new__(tray_app.QuotaTray)
+        tray.credit_watch = self.watch
+        tray.agents = []
+        tray.performance = {"providers": {"codex": {"display_tps": 123}}}
+        tray.agent_groups = SimpleNamespace(compose=lambda agents: [])
+        tray.tps_monitor = SimpleNamespace(events=[])
+        tray.history = None
+        with patch("time.time", return_value=now):
+            for left in (81, 0):
+                tray.snapshots = {"codex": reading(now, left=left)}
+                model = tray.panel("codex")
+                self.assertEqual(len(model.columns()), 3)
+                self.assertEqual(model.quota[0][1], left)
+                self.assertIsNone(model.figure_of(0))
+                self.assertEqual(model.credit_meter.fraction, .5)
+                self.assertEqual(model.credit_meter.note, "01/20 到期")
+                self.assertEqual(model.tps, 123)
+                panel = mac_engine.panel_view(model, now)
+                self.assertEqual(len(panel["columns"]), 1)
+                self.assertEqual(panel["extra"]["tone"], "credits")
+                self.assertEqual(panel["extra"]["fraction"], .5)
+                self.assertEqual(panel["tps"]["value"], "123.0")
+                scene = agent_panel.Scene()
+                scene.set_model(model, 0)
+                for scale in (1, 1.25, 2):
+                    self.assertIsNotNone(scene.render(scale))
+
     def test_dates_and_clearing(self):
         self.watch.configure("a", "2030-01-21，2030-01-20, 2030-01-20", at(2))
         self.assertEqual(self.tick(at(3)).dates, ("2030-01-20", "2030-01-21"))

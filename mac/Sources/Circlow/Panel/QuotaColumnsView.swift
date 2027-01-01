@@ -24,7 +24,7 @@ struct PanelTop: View {
                 ReadingColumn(column: reading.column, auxiliary: reading.auxiliary,
                               size: readings.count >= 3 ? 30 : 36, grown: grown,
                               namesWeek: model.columns.count == 1 && !reading.auxiliary
-                                  && model.provider != "codex" && model.provider != "grok",
+                                  && (model.provider != "codex" || model.extra?.tone == "credits") && model.provider != "grok",
                               announced: reading.auxiliary ? nil : announcementTime.map {
                                   AnnouncedResetView.reading(reading.column, now: $0)
                               }, paired: model.columns.count == 2)
@@ -44,11 +44,12 @@ struct PanelTop: View {
         }
     }
 
-    /// Every quota window (at most three), then the extra figure and TPS
-    /// until there are two readings.
+    /// Credits and TPS fit beside a single plan window. Keep credit
+    /// balances outside the reset ring and its forecast.
     static func readings(_ model: PanelModel) -> [Reading] {
         var out = model.columns.filter { !$0.isEmpty }.prefix(3).map { Reading(column: $0, auxiliary: false) }
-        for aux in [model.extra, model.tps].compactMap({ $0 }).filter({ !$0.isEmpty }) where out.count < 2 {
+        let capacity = model.extra?.tone == "credits" ? 3 : 2
+        for aux in [model.extra, model.tps].compactMap({ $0 }).filter({ !$0.isEmpty }) where out.count < capacity {
             out.append(Reading(column: aux, auxiliary: true))
         }
         return out
@@ -237,7 +238,8 @@ struct ReadingColumn: View {
     var body: some View {
         let muted = column.tone == "muted"
         let low = column.tone == "low"
-        let balanceOnly = muted || low || column.tone == "scheduled" || column.hasPlan
+        let credits = column.tone == "credits"
+        let balanceOnly = credits || muted || low || column.tone == "scheduled" || column.hasPlan
         let color = muted ? Palette.text3 : low ? Palette.warning : Color.hex(column.color, Palette.text2)
         let blocked = column.tone == "blocked"
         let active = column.tone == "active"
@@ -312,7 +314,7 @@ struct ReadingColumn: View {
             .minimumScaleFactor(0.6)
             .animation(Motion.fill, value: column.value)
             .padding(.top, 17)
-            if let fraction = column.fraction, !auxiliary {
+            if let fraction = column.fraction, !auxiliary || credits {
                 BarTrack(value: grown ? fraction : 0, color: blocked ? color.opacity(0.45) : color,
                          resetAt: column.resetAt, windowSeconds: column.windowSeconds, balanceOnly: balanceOnly)
                     .opacity(muted ? 0.55 : 1)
@@ -345,6 +347,9 @@ struct ReadingColumn: View {
     /// then a note from the engine (bought credit); without a reset time,
     /// the window's name.
     private func caption(now: Double) -> Text {
+        if column.tone == "credits" {
+            return Text(column.label + (column.note.isEmpty ? "" : " · " + column.note))
+        }
         if let announced {
             let name = column.windowSeconds == 604800 ? "每周" : "5 小时"
             if announced.caption.isEmpty { return Text(paired ? name : "重置倒计时") }

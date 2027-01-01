@@ -259,7 +259,12 @@ def panel_view(model, now: float, snapshot=None, intel: list[dict] | None = None
         tps = {"label": model.tps_label, "value": total, "unit": "tok/s",
                "note": f"本机 {local}" if local and local != total else "", "delay": model.tps_note}
     extra = None
-    if model.provider == "mimo" and model.today_figure is not None:
+    if model.credit_meter:
+        meter = model.credit_meter
+        number, unit = agent_panel.compact_usage(meter.balance)
+        extra = {"label": model.extra_label, "value": number, "unit": unit, "note": meter.note,
+                 "tone": "credits", "fraction": meter.fraction, "color": "#F28A72" if meter.urgent else "#F2BE5C"}
+    elif model.provider == "mimo" and model.today_figure is not None:
         number, unit = agent_panel.compact_usage(model.today_figure)
         extra = {"label": model.today_label, "value": number, "unit": unit, "note": model.today_note}
     elif model.column_iq:
@@ -440,6 +445,7 @@ def detail_view(tray, provider: str, now: float) -> dict | None:
             "windows": windows,
             "forecast": forecast,
             "credits": ({"value": credits.value, "summary": credits.summary, "projection": credits.projection,
+                         "fraction": credits.fraction, "peak": f"{credits.peak:,.2f}",
                          "urgent": credits.urgent, "dates": ", ".join(credits.dates),
                          "owner": snapshot.account if credits.editable else ""} if credits else {}),
             "forecast_color": hex_rgb(view.TONE_COLORS.get(tone, view.INK_2)),

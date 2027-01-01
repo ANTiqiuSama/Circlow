@@ -171,6 +171,11 @@ private struct CreditCard: View {
                     }.glassButtonStyle()
                 }
             }
+            if let fraction = credits.fraction {
+                ProgressView(value: fraction)
+                    .tint(credits.urgent ? Palette.warning : Palette.positive)
+                    .help("本机记录的最高余额 " + credits.peak)
+            }
             Text(credits.summary).foregroundStyle(credits.urgent ? Palette.warning : Palette.text)
             if !credits.projection.isEmpty { Text(credits.projection).foregroundStyle(Palette.text2) }
             if editing {

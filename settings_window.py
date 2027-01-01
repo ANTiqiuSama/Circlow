@@ -1735,6 +1735,8 @@ class SettingsWindow:
         self.credit_value = self.label(head, size=17, color=view.GREEN, weight="bold")
         self.credit_value.pack(side="left", padx=S(12))
         self.credit_edit = self.link(head, "登记到期日", self._edit_credits)
+        self.credit_track = tk.Frame(body, bg=view.hex_color(view.TRACK_RGB), height=S(5))
+        self.credit_fill = tk.Frame(self.credit_track, bg=view.GREEN)
         self.credit_due = self.para(body, size=10, color=view.INK)
         self.credit_due.pack(fill="x", pady=(S(3), 0))
         self.credit_pace = self.para(body, size=9, color=view.INK_2)
@@ -1784,6 +1786,13 @@ class SettingsWindow:
         else:
             self.credit_edit.pack_forget()
         self.set_text(self.credit_value, data.value)
+        if data.fraction is None:
+            self.credit_track.pack_forget()
+        else:
+            if not self.credit_track.winfo_manager():
+                self.credit_track.pack(before=self.credit_due, fill="x", pady=(self.S(5), self.S(2)))
+            self.credit_fill.configure(bg=view.WARN if data.urgent else view.GREEN)
+            self.credit_fill.place(x=0, y=0, relwidth=data.fraction, relheight=1)
         self.set_text(self.credit_due, data.summary, fg=view.WARN if data.urgent or data.broken else view.INK)
         self.set_text(self.credit_pace, data.projection)
         if data.projection:
@@ -1792,6 +1801,8 @@ class SettingsWindow:
         else:
             self.credit_pace.pack_forget()
         tip = "优先使用套餐额度。总余额可能含多笔积分，到期金额以账户为准。"
+        if data.fraction is not None:
+            tip = f"进度条按本机记录的最高余额 {data.peak:,.2f} 计算。优先使用套餐额度，到期金额以账户为准。"
         if self.credit_form.winfo_manager():
             tip = "按邮件填写 YYYY-MM-DD，多个日期用逗号分隔，清空可取消。仅本机在到期前 7、3、1 天和当天提醒。"
         self.set_text(self.credit_help, tip)

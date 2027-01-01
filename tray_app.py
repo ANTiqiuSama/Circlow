@@ -566,6 +566,11 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
             if pooled:
                 tones.append("active" if pools[slots[index]].get("key") in in_use else "")
         state, empty = self.exhausted_state(provider)
+        credits = credit_meter = None
+        if provider == "codex" and snapshot and getattr(self, "credit_watch", None):
+            credits = self.credit_watch.view(snapshot, now)
+            if credits.peak and credits.balance != float("inf"):
+                credit_meter = agent_panel.CreditMeter(credits.balance, credits.fraction, credits.meter_note, credits.urgent)
         figures: list = [None] * len(quota)
         if state:
             balance = snapshot.credits_balance
@@ -575,6 +580,11 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                 key = window_series(provider, snapshot.window_minutes, bool(original))
                 slot = positions.get(key)
                 if slot is not None:
+                    if state == "paid" and credit_meter:
+                        # Keep the plan at zero. Credits have their own scale and expiry.
+                        quota[slot] = quota[slot][:2] + ("已用完",)
+                        tones[slot] = "blocked"
+                        continue
                     note = ("积分余额" if state == "paid" else "可能额外额度" if state == "inferred"
                             else "接近用尽" if state in ("near", "near_working") else "已用完")
                     if state == "paid" and balance is not None:
@@ -591,7 +601,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                 tones = [""] * len(windows)
             for i, (_, _, _, _, keys) in enumerate(windows):
                 effect = display.get(keys[0])
-                if not effect or tones[i] == "paid":
+                if not effect or tones[i] == "paid" or (credit_meter and tones[i] == "blocked"):
                     continue
                 tones[i] = effect
                 caption = "受周额度限制" if effect == "muted" else "低额度"
@@ -651,10 +661,8 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
         if any(notes.values()):
             quota_hints = ([("spare", key, note) for key, note in notes.items() if note]
                            + [row for row in quota_hints if not notes.get(row[1])])[:2]
-        if provider == "codex" and snapshot and getattr(self, "credit_watch", None):
-            credits = self.credit_watch.view(snapshot, now)
-            if credits.urgent or (credits.balance and credits.balance != float("inf")):
-                quota_hints.insert(0, ("spare", provider, f"积分总余额 {credits.value} · {credits.due}"))
+        if credits and credits.reminder:
+            quota_hints.insert(0, ("spare", provider, credits.reminder))
         rows = [row for row in rows if row[0] == "stuck"] + quota_hints + [row for row in rows if row[0] != "stuck"]
         hints = tuple((kind, provider_letter(source) if source else "M", text) for kind, source, text in rows)
         today_used = plan_tokens = None
@@ -673,7 +681,7 @@ class QuotaTray(ChartData, LocalSync, IconSlots):
                                       tone, banner, forecast, forecast_tone, today_used,
                                       self.burn_chart(provider, now), alert, intel, intel_note,
                                       quota_tones=tuple(tones), quota_figures=tuple(figures), column_iq=column_iq,
-                                      hints=hints,
+                                      hints=hints, credit_meter=credit_meter,
                                       local_tps=self.local_tps(provider, data),
                                       tps_note=first_output_text(data.get("first_output_seconds")),
                                       today_tokens=data.get("today_tokens"), today_cost=data.get("today_cost"),

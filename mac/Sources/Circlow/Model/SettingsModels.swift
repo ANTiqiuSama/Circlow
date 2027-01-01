@@ -255,11 +255,15 @@ struct DetailModel: Equatable, JSONModel {
 struct CreditDetails: Equatable, JSONModel {
     let value, summary, projection, dates, owner: String
     let urgent: Bool
+    let fraction: Double?
+    let peak: String
 
     init(_ j: JSON) {
         value = j["value"].string
         summary = j["summary"].string
         projection = j["projection"].string
+        fraction = j["fraction"].double
+        peak = j["peak"].string
         dates = j["dates"].string
         owner = j["owner"].string
         urgent = j["urgent"].bool
